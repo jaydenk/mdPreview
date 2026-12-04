@@ -116,11 +116,27 @@ struct TerminalTests {
         #expect(try await pty.waitForExit(timeout: timeout) == 0)
     }
 
-    @Test("A lone ESC becomes the Escape key after the escape delay")
+    @Test("A lone ESC becomes the Escape key, no sooner than the escape delay")
     func loneEscape() async throws {
         let pty = try await startCheck()
+        let sentAt = ContinuousClock.now
         try pty.send(escape)
         _ = try await pty.waitForOutput(containing: "KEY escape", timeout: timeout)
+        // The key is seen here after the tool reported it, so this can only overstate the delay.
+        #expect(ContinuousClock.now - sentAt >= KeyDecoder.escapeDelay)
+        try pty.send("q")
+        #expect(try await pty.waitForExit(timeout: timeout) == 0)
+    }
+
+    @Test("A sequence whose ESC arrives on its own is still one key when the rest follows quickly")
+    func splitSequence() async throws {
+        let pty = try await startCheck()
+        try pty.send(escape)
+        // Long enough for the ESC to be read on its own, well inside the 50 ms escape delay.
+        try await Task.sleep(for: .milliseconds(10))
+        try pty.send("[A")
+        let output = try await pty.waitForOutput(containing: "KEY up", timeout: timeout)
+        #expect(!output.contains("KEY escape"))
         try pty.send("q")
         #expect(try await pty.waitForExit(timeout: timeout) == 0)
     }

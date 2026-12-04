@@ -228,6 +228,11 @@ final class Terminal {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.flushGeneration == generation else { return }
+                // The rest of a sequence may already be waiting to be read (the main queue was
+                // busy when it arrived); then the read source will deliver it and schedule a
+                // new flush, so do not cut the sequence short now.
+                var pending = pollfd(fd: self.descriptor, events: Int16(POLLIN), revents: 0)
+                if poll(&pending, 1, 0) > 0 && pending.revents & Int16(POLLIN) != 0 { return }
                 self.deliver(self.decoder.flush())
             }
         }
