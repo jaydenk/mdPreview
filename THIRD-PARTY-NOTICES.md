@@ -43,7 +43,7 @@ IN THE SOFTWARE.
 ```
 BSD 3-Clause License
 
-Copyright (c) 2006-2019, Ivan Sagalaev.
+Copyright (c) 2006, Ivan Sagalaev.
 All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
