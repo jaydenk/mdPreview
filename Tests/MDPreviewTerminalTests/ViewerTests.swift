@@ -332,6 +332,40 @@ struct ViewerTests {
         try await pty.quit()
     }
 
+    @Test("A file replaced by one that cannot be read before Space keeps the read failure notice")
+    func replacedByUnreadableBeforeSpace() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let pty = try workspace.open([file.path])
+        let offset = pty.offset
+        try pty.send("\t\t")
+        try await pty.waitForScreen(after: offset, "the first task focused") {
+            $0.row(containing: "[ ] Apples")?.hasPrefix("> ") == true
+        }
+
+        // Over the 16 MiB limit: the tick refuses it as a changed file, and the reload cannot read it.
+        pty.signal(SIGSTOP)
+        try await pty.waitForStop(of: pty.processID, timeout: timeout)
+        let replacement = Data(repeating: 0x61, count: DocumentLoader.maximumByteCount + 1)
+        let temporary = try workspace.write(".plan.md.new", replacement)
+        #expect(rename(temporary.path, file.path) == 0)
+        let spaceOffset = pty.offset
+        try pty.send(" ")
+        pty.signal(SIGCONT)
+
+        // The first frame with either notice is the one drawn for the Space.
+        let notices = ["File changed — try again", "Cannot read file"]
+        let output = try await pty.waitForOutput(describedAs: "a notice after Space", timeout: timeout) { output in
+            rawFrames(in: output, after: spaceOffset).contains { $0.last.map { row in notices.contains { plain(row).contains($0) } } ?? false }
+        }
+        let frame = try #require(rawFrames(in: output, after: spaceOffset).first {
+            $0.last.map { row in notices.contains { plain(row).contains($0) } } ?? false
+        })
+        #expect(plain(try #require(frame.last)).contains("Cannot read file"))
+        #expect(try Data(contentsOf: file) == replacement)
+        try await pty.quit()
+    }
+
     @Test("Space on a read-only file leaves it unchanged and says so")
     func readOnlyFile() async throws {
         let workspace = try Workspace()
@@ -671,6 +705,20 @@ struct ViewerTests {
         try pty.send("c")
         try await pty.waitForScreen(after: offset, "the copy notice") { $0.statusBar.contains(notice) }
         #expect(try String(contentsOf: workspace.clipboardFile, encoding: .utf8) == code)
+        try await pty.quit()
+    }
+
+    @Test("A copy that fails says so instead of claiming it copied")
+    func failedCopy() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", "# Code\n\n```\nalpha\n```\n\nAfter.\n")
+        let unwritable = workspace.directory.appendingPathComponent("missing/clipboard.txt").path
+        let pty = try workspace.open([file.path], environment: ["MDPREVIEW_CLIPBOARD_FILE": unwritable])
+        try await pty.waitForScreen("the document") { $0.row(containing: "After.") != nil }
+        let offset = pty.offset
+        try pty.send("c")
+        let rows = try await pty.waitForScreen(after: offset, "the failure notice") { $0.statusBar.contains("Could not copy") }
+        #expect(!rows.statusBar.contains("Copied"))
         try await pty.quit()
     }
 

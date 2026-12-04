@@ -164,8 +164,8 @@ final class Controller {
             Self.log.notice("Tick refused (\(String(describing: error), privacy: .public)) for \(file.path, privacy: .private)")
             switch error {
             case .fileChanged:
-                reload()
-                setNotice("File changed — try again")
+                // A failed reload has said so already: keep that notice.
+                if reload() { setNotice("File changed — try again") }
             case .notWritable: setNotice("Cannot tick: file is read-only")
             case .fileMissing: setNotice("File removed")
             case .notUTF8: setNotice("Cannot tick: file is not valid UTF-8")
@@ -177,7 +177,11 @@ final class Controller {
     private func copy(_ index: Int) {
         guard layout.codeBlocks.indices.contains(index) else { return }
         let text = layout.codeBlocks[index].text
-        clipboard.copy(text)
+        guard clipboard.copy(text) else {
+            Self.log.error("Copying a code block to the clipboard failed")
+            setNotice("Could not copy")
+            return
+        }
         setNotice(Self.copiedNotice(for: text))
     }
 
@@ -205,20 +209,23 @@ final class Controller {
 
     // MARK: - The document
 
-    /// Reads the file again. On failure the document on screen stays. A document equal to the
-    /// one shown (a change to metadata only, or a tick already reflected) changes nothing.
-    private func reload() {
-        guard let file else { return }
+    /// Reads the file again; false (with the notice `Cannot read file`) when it cannot be read.
+    /// On failure the document on screen stays. A document equal to the one shown (a change to
+    /// metadata only, or a tick already reflected) changes nothing.
+    @discardableResult
+    private func reload() -> Bool {
+        guard let file else { return false }
         let loaded: LoadedDocument
         do {
             loaded = try DocumentLoader.load(file)
         } catch {
             Self.log.notice("Reload failed (\(String(describing: error), privacy: .public)) for \(file.path, privacy: .private)")
             setNotice("Cannot read file")
-            return
+            return false
         }
         if loaded.document != document { show(loaded.document) }
         watcher?.markSeen(loaded.identity)
+        return true
     }
 
     /// Shows a new version of the document, keeping the reader's place and focus.
