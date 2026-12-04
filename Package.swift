@@ -14,7 +14,12 @@ let package = Package(
         ),
         .target(
             name: "MDPreviewCore",
-            dependencies: ["CMD4C"]
+            dependencies: ["CMD4C"],
+            resources: [
+                .embedInCode("Resources/highlight.min.js"),
+                .embedInCode("Resources/languages/powershell.min.js"),
+                .embedInCode("Resources/languages/dockerfile.min.js"),
+            ]
         ),
         .testTarget(
             name: "MDPreviewCoreTests",
