@@ -1,0 +1,363 @@
+import Darwin
+import Foundation
+import Testing
+@testable import MDPreviewCore
+
+// MARK: - Helpers
+
+private let space = UInt8(ascii: " ")
+private let lowerX = UInt8(ascii: "x")
+private let upperX = UInt8(ascii: "X")
+
+/// Fails unless `before` and `after` have the same length and differ at exactly
+/// one byte, at `offset`, which changed from `from` to `to`.
+private func assertSingleByteDifference(
+    before: Data, after: Data, at offset: Int, from: UInt8, to: UInt8,
+    sourceLocation: SourceLocation = #_sourceLocation
+) {
+    let before = Array(before), after = Array(after)
+    guard before.count == after.count else {
+        Issue.record("length changed from \(before.count) to \(after.count)", sourceLocation: sourceLocation)
+        return
+    }
+    let differences = before.indices.filter { before[$0] != after[$0] }
+    guard differences == [offset] else {
+        Issue.record("expected a difference only at \(offset), found \(differences)", sourceLocation: sourceLocation)
+        return
+    }
+    #expect(before[offset] == from, sourceLocation: sourceLocation)
+    #expect(after[offset] == to, sourceLocation: sourceLocation)
+}
+
+private func write(_ bytes: Data, to url: URL) throws {
+    try bytes.write(to: url)
+}
+
+private func write(_ text: String, to url: URL) throws {
+    try write(Data(text.utf8), to: url)
+}
+
+/// The reference a viewer would hold after displaying `bytes`.
+private func reference(_ index: Int, in bytes: Data, sourceLocation: SourceLocation = #_sourceLocation) throws
+    -> TaskReference
+{
+    let tasks = MarkdownParser.parse(bytes).tasks
+    try #require(tasks.indices.contains(index), sourceLocation: sourceLocation)
+    return tasks[index].reference
+}
+
+private func reference(_ index: Int, in text: String, sourceLocation: SourceLocation = #_sourceLocation) throws
+    -> TaskReference
+{
+    try reference(index, in: Data(text.utf8), sourceLocation: sourceLocation)
+}
+
+/// Replaces the file at `url` by writing `text` to a sibling and renaming it over
+/// `url`, the way many editors save. Records an issue rather than throwing so it
+/// can run inside `beforeWrite`.
+private func replaceByRename(_ url: URL, with text: String, sourceLocation: SourceLocation = #_sourceLocation) {
+    let sibling = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".tmp")
+    #expect(FileManager.default.createFile(atPath: sibling.path, contents: Data(text.utf8)), sourceLocation: sourceLocation)
+    #expect(rename(sibling.path, url.path) == 0, sourceLocation: sourceLocation)
+}
+
+/// Appends bytes to the file in place, keeping its inode. Records an issue
+/// rather than throwing so it can run inside `beforeWrite`.
+private func append(_ text: String, to url: URL, sourceLocation: SourceLocation = #_sourceLocation) {
+    let descriptor = open(url.path, O_WRONLY | O_APPEND)
+    #expect(descriptor >= 0, sourceLocation: sourceLocation)
+    defer { close(descriptor) }
+    let bytes = Array(text.utf8)
+    #expect(Darwin.write(descriptor, bytes, bytes.count) == bytes.count, sourceLocation: sourceLocation)
+}
+
+private func inode(of url: URL) throws -> UInt64 {
+    try FileIdentity(path: url.path).inode
+}
+
+// MARK: - Ticking and unticking
+
+@Suite struct TogglerTests {
+    @Test(arguments: [
+        ("- [ ] a\n", space, lowerX, true),
+        ("- [x] a\n", lowerX, space, false),
+        ("- [X] a\n", upperX, space, false),
+    ])
+    func flipsTheMarkAndReturnsTheNewState(text: String, from: UInt8, to: UInt8, newState: Bool) throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("a.md")
+            try write(text, to: url)
+            let before = try Data(contentsOf: url)
+
+            let result = try TaskToggler.toggle(try reference(0, in: text), at: url)
+
+            #expect(result == newState)
+            assertSingleByteDifference(before: before, after: try Data(contentsOf: url), at: 3, from: from, to: to)
+        }
+    }
+
+    /// Each list form the parser recognises, as the last task in a 50-task file.
+    /// `markOffset` is the offset of the last task's mark within `form`.
+    @Test(arguments: [
+        ("- [ ] dash", 3, false),
+        ("* [x] star", 3, true),
+        ("+ [X] plus", 3, true),
+        ("1. [ ] ordered with a dot", 4, false),
+        ("2) [x] ordered with a parenthesis", 4, true),
+        ("- [ ] outer\n  - [x] middle\n    - [ ] inner", 34, false),
+        ("> - [x] quoted", 5, true),
+        ("- item\n\n  > - [ ] deep", 15, false),
+        ("- [ ] see [x] later", 3, false),
+    ])
+    func ticksTheLastTaskInALongFile(form: String, markOffset: Int, isChecked: Bool) throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("long.md")
+            let formTaskCount = MarkdownParser.parse(Data(form.utf8)).tasks.count
+            let filler = (0..<(50 - formTaskCount)).map { "- [ ] filler \($0)\n" }.joined() + "\n"
+            let text = filler + form + "\n"
+            try write(text, to: url)
+            let before = try Data(contentsOf: url)
+            let task = try reference(49, in: before)
+            try #require(MarkdownParser.parse(before).tasks.count == 50)
+            #expect(task.isChecked == isChecked)
+
+            let result = try TaskToggler.toggle(task, at: url)
+
+            #expect(result == !isChecked)
+            let offset = filler.utf8.count + markOffset
+            assertSingleByteDifference(
+                before: before, after: try Data(contentsOf: url), at: offset,
+                from: before[offset], to: isChecked ? space : lowerX)
+        }
+    }
+
+    @Test func ticksInACRLFFile() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("crlf.md")
+            let text = "- [ ] first\r\n- [x] second\r\n"
+            try write(text, to: url)
+            let before = try Data(contentsOf: url)
+
+            #expect(try TaskToggler.toggle(try reference(1, in: text), at: url) == false)
+
+            assertSingleByteDifference(before: before, after: try Data(contentsOf: url), at: 16, from: lowerX, to: space)
+        }
+    }
+
+    @Test(.disabled("needs byte-order-mark offsets from the parser hardening task"))
+    func ticksInAFileWithAByteOrderMark() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("bom.md")
+            let bytes = Data([0xEF, 0xBB, 0xBF]) + Data("- [ ] a\n".utf8)
+            try write(bytes, to: url)
+
+            #expect(try TaskToggler.toggle(try reference(0, in: bytes), at: url) == true)
+
+            assertSingleByteDifference(before: bytes, after: try Data(contentsOf: url), at: 6, from: space, to: lowerX)
+        }
+    }
+
+    @Test func ticksAfterMultiByteText() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("accents.md")
+            let text = "naïve café\n\n- [x] après\n"
+            try write(text, to: url)
+            let before = try Data(contentsOf: url)
+
+            #expect(try TaskToggler.toggle(try reference(0, in: text), at: url) == false)
+
+            assertSingleByteDifference(before: before, after: try Data(contentsOf: url), at: 17, from: lowerX, to: space)
+        }
+    }
+
+    // MARK: - What a tick preserves
+
+    @Test func preservesTheInode() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("a.md")
+            try write("- [ ] a\n", to: url)
+            let before = try inode(of: url)
+
+            try TaskToggler.toggle(try reference(0, in: "- [ ] a\n"), at: url)
+
+            #expect(try inode(of: url) == before)
+        }
+    }
+
+    @Test func preservesPermissions() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("a.md")
+            try write("- [ ] a\n", to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: url.path)
+
+            try TaskToggler.toggle(try reference(0, in: "- [ ] a\n"), at: url)
+
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o640)
+        }
+    }
+
+    @Test func preservesExtendedAttributes() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("a.md")
+            try write("- [ ] a\n", to: url)
+            let name = "com.example.mdpreview.test"
+            let value = Array("kept".utf8)
+            try #require(setxattr(url.path, name, value, value.count, 0, 0) == 0)
+
+            try TaskToggler.toggle(try reference(0, in: "- [ ] a\n"), at: url)
+
+            var buffer = [UInt8](repeating: 0, count: 64)
+            let count = getxattr(url.path, name, &buffer, buffer.count, 0, 0)
+            try #require(count >= 0)
+            #expect(Array(buffer[0..<count]) == value)
+        }
+    }
+
+    @Test func editsTheTargetOfASymlinkAndKeepsTheLink() throws {
+        try withTempDirectory { directory in
+            let target = directory.appendingPathComponent("target.md")
+            let link = directory.appendingPathComponent("link.md")
+            try write("- [ ] a\n", to: target)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+            let before = try Data(contentsOf: target)
+
+            try TaskToggler.toggle(try reference(0, in: "- [ ] a\n"), at: link)
+
+            let attributes = try FileManager.default.attributesOfItem(atPath: link.path)
+            #expect((attributes[.type] as? FileAttributeType) == .typeSymbolicLink)
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == target.path)
+            assertSingleByteDifference(before: before, after: try Data(contentsOf: target), at: 3, from: space, to: lowerX)
+        }
+    }
+
+    // MARK: - Refused because the file is not what the caller saw
+
+    /// The file on disk, and the reference the caller holds from an earlier look.
+    @Test(arguments: [
+        ("- [ ] a\n", TaskReference(index: 0, isChecked: false, lineText: "- [ ] b")),
+        ("- [ ] a\n", TaskReference(index: 0, isChecked: true, lineText: "- [ ] a")),
+        ("- [ ] a\n", TaskReference(index: 1, isChecked: false, lineText: "- [ ] a")),
+        // A line was inserted above: index 0 now holds different text.
+        ("- [ ] new\n- [ ] a\n- [ ] b\n", TaskReference(index: 0, isChecked: false, lineText: "- [ ] a")),
+        // The task's text moved to index 1; index 0 holds something else.
+        ("- [ ] b\n- [ ] a\n", TaskReference(index: 0, isChecked: false, lineText: "- [ ] a")),
+    ])
+    func staleReferenceIsRefusedAndTheFileUntouched(text: String, task: TaskReference) throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("a.md")
+            try write(text, to: url)
+            let before = try Data(contentsOf: url)
+
+            #expect(throws: ToggleError.fileChanged) { try TaskToggler.toggle(task, at: url) }
+
+            #expect(try Data(contentsOf: url) == before)
+        }
+    }
+
+    @Test func appendBeforeTheWriteIsRefused() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("a.md")
+            try write("- [ ] a\n", to: url)
+            let task = try reference(0, in: "- [ ] a\n")
+
+            #expect(throws: ToggleError.fileChanged) {
+                try TaskToggler.toggle(task, at: url, beforeWrite: { append("b", to: url) })
+            }
+
+            #expect(try Data(contentsOf: url) == Data("- [ ] a\nb".utf8))
+        }
+    }
+
+    @Test func replaceByRenameBeforeTheWriteIsRefused() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("a.md")
+            let original = directory.appendingPathComponent("original.md")
+            try write("- [ ] a\n", to: url)
+            // A second name for the original inode, to show it is not written either.
+            try #require(link(url.path, original.path) == 0)
+            let task = try reference(0, in: "- [ ] a\n")
+
+            #expect(throws: ToggleError.fileChanged) {
+                try TaskToggler.toggle(task, at: url, beforeWrite: { replaceByRename(url, with: "- [ ] b\n") })
+            }
+
+            #expect(try Data(contentsOf: url) == Data("- [ ] b\n".utf8))
+            #expect(try Data(contentsOf: original) == Data("- [ ] a\n".utf8))
+        }
+    }
+
+    @Test func tickAfterAnEarlierReplaceByRenameWithTheSameContentSucceeds() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("a.md")
+            let text = "- [ ] a\n"
+            try write(text, to: url)
+            let task = try reference(0, in: text)
+            let oldInode = try inode(of: url)
+
+            replaceByRename(url, with: text)
+            let newInode = try inode(of: url)
+            try #require(newInode != oldInode)
+            let before = try Data(contentsOf: url)
+
+            #expect(try TaskToggler.toggle(task, at: url) == true)
+
+            #expect(try inode(of: url) == newInode)
+            assertSingleByteDifference(before: before, after: try Data(contentsOf: url), at: 3, from: space, to: lowerX)
+        }
+    }
+
+    // MARK: - Refused because of the file itself
+
+    @Test func deletedPathIsMissing() {
+        withTempDirectory { directory in
+            let url = directory.appendingPathComponent("a.md")
+            let task = TaskReference(index: 0, isChecked: false, lineText: "- [ ] a")
+            #expect(throws: ToggleError.fileMissing) { try TaskToggler.toggle(task, at: url) }
+        }
+    }
+
+    @Test(.disabled(if: geteuid() == 0, "root bypasses file permissions"))
+    func readOnlyFileIsNotWritable() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("a.md")
+            try write("- [ ] a\n", to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+            let task = try reference(0, in: "- [ ] a\n")
+
+            #expect(throws: ToggleError.notWritable) { try TaskToggler.toggle(task, at: url) }
+
+            #expect(try Data(contentsOf: url) == Data("- [ ] a\n".utf8))
+        }
+    }
+
+    @Test func directoryIsNotAFile() {
+        withTempDirectory { directory in
+            let task = TaskReference(index: 0, isChecked: false, lineText: "- [ ] a")
+            #expect(throws: ToggleError.notAFile) { try TaskToggler.toggle(task, at: directory) }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func fifoIsNotAFile() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("pipe.md")
+            try #require(mkfifo(url.path, 0o600) == 0)
+            let task = TaskReference(index: 0, isChecked: false, lineText: "- [ ] a")
+            #expect(throws: ToggleError.notAFile) { try TaskToggler.toggle(task, at: url) }
+        }
+    }
+
+    @Test func invalidUTF8IsRefusedAndTheFileUntouched() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("a.md")
+            let bytes = Data("- [ ] a\n".utf8) + Data([0xFF, 0x0A])
+            try write(bytes, to: url)
+            let task = try reference(0, in: bytes)
+
+            #expect(throws: ToggleError.notUTF8) { try TaskToggler.toggle(task, at: url) }
+
+            #expect(try Data(contentsOf: url) == bytes)
+        }
+    }
+}

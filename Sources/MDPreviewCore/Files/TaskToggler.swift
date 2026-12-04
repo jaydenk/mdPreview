@@ -1,0 +1,135 @@
+import Foundation
+
+/// Why a task could not be ticked. In every case the file is left untouched.
+public enum ToggleError: Error, Equatable, Sendable {
+    /// The file is no longer what the caller last saw: the task's index, state
+    /// or line text differs, or the file changed while the tick was in progress.
+    case fileChanged
+    /// The path, or a folder on the way to it, does not exist.
+    case fileMissing
+    /// The file cannot be opened for writing, or the write failed.
+    case notWritable
+    /// The file is not valid UTF-8, so its offsets cannot be trusted.
+    case notUTF8
+    /// The path resolves to something other than a regular file.
+    case notAFile
+}
+
+/// The one write the core makes: flipping a task-list checkbox in place.
+///
+/// A tick changes exactly one byte, the mark between `[` and `]`, with a single
+/// `pwrite` on a descriptor opened for reading and writing. The file is never
+/// truncated, replaced or re-serialised, so its inode, permissions, extended
+/// attributes and every other byte are kept. The tick is refused unless the
+/// file still holds the task exactly as the caller last saw it.
+public enum TaskToggler {
+    /// Flips the task and returns its new state.
+    @discardableResult
+    public static func toggle(_ task: TaskReference, at url: URL) throws(ToggleError) -> Bool {
+        try toggle(task, at: url, beforeWrite: {})
+    }
+
+    /// Flips the task, calling `beforeWrite` after the file has been read and
+    /// verified and before the identity is checked again. Tests use it to change
+    /// the file at the last moment.
+    static func toggle(
+        _ task: TaskReference, at url: URL, beforeWrite: () -> Void
+    ) throws(ToggleError) -> Bool {
+        let path = url.path
+        let descriptor = open(path, O_RDWR | O_CLOEXEC)
+        guard descriptor >= 0 else { throw ToggleError.fromOpen(errno: errno) }
+        defer { close(descriptor) }
+
+        let before: FileIdentity
+        do {
+            before = try FileIdentity(descriptor: descriptor)
+        } catch {
+            throw error == .notAFile ? .notAFile : .notWritable
+        }
+
+        let bytes = try readAll(descriptor)
+        guard isValidUTF8(bytes) else { throw .notUTF8 }
+
+        let document = MarkdownParser.parse(bytes)
+        guard document.tasks.indices.contains(task.index) else { throw .fileChanged }
+        let current = document.tasks[task.index]
+        guard current.lineText == task.lineText, current.isChecked == task.isChecked else {
+            throw .fileChanged
+        }
+        let offset = current.markOffset
+        guard hasMark(in: bytes, at: offset) else { throw .fileChanged }
+
+        beforeWrite()
+
+        guard (try? FileIdentity(descriptor: descriptor)) == before,
+            (try? FileIdentity(path: path)) == before
+        else { throw .fileChanged }
+
+        let isChecked = !task.isChecked
+        try writeByte(UInt8(ascii: isChecked ? "x" : " "), to: descriptor, at: offset)
+        return isChecked
+    }
+
+    /// Reads from the descriptor's current position to end of file.
+    private static func readAll(_ descriptor: Int32) throws(ToggleError) -> Data {
+        var data = Data()
+        let chunkSize = 64 * 1024
+        var chunk = [UInt8](repeating: 0, count: chunkSize)
+        while true {
+            let count = chunk.withUnsafeMutableBytes { read(descriptor, $0.baseAddress, chunkSize) }
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw .notWritable
+            }
+            if count == 0 { return data }
+            data.append(contentsOf: chunk[0..<count])
+        }
+    }
+
+    /// True if every byte belongs to a well-formed UTF-8 sequence: no overlong
+    /// forms, surrogates, values past U+10FFFF or truncated sequences.
+    private static func isValidUTF8(_ bytes: Data) -> Bool {
+        var iterator = bytes.makeIterator()
+        var parser = Unicode.UTF8.ForwardParser()
+        while true {
+            switch parser.parseScalar(from: &iterator) {
+            case .valid: continue
+            case .emptyInput: return true
+            case .error: return false
+            }
+        }
+    }
+
+    /// True if `offset` holds a mark (space, `x` or `X`) with `[` before it and
+    /// `]` after it.
+    private static func hasMark(in bytes: Data, at offset: Int) -> Bool {
+        guard offset >= 1, offset + 1 < bytes.count else { return false }
+        let start = bytes.startIndex
+        let mark = bytes[start + offset]
+        return bytes[start + offset - 1] == UInt8(ascii: "[")
+            && bytes[start + offset + 1] == UInt8(ascii: "]")
+            && (mark == UInt8(ascii: " ") || mark == UInt8(ascii: "x") || mark == UInt8(ascii: "X"))
+    }
+
+    private static func writeByte(_ byte: UInt8, to descriptor: Int32, at offset: Int) throws(ToggleError) {
+        var byte = byte
+        while true {
+            let count = pwrite(descriptor, &byte, 1, off_t(offset))
+            if count == 1 { return }
+            if count < 0, errno == EINTR { continue }
+            throw .notWritable
+        }
+    }
+}
+
+extension ToggleError {
+    /// Maps a failed `open(2)` to a toggle error. Anything that is not plainly
+    /// "not there" or "not a file" means the file cannot be written.
+    static func fromOpen(errno code: Int32) -> ToggleError {
+        switch code {
+        case ENOENT, ENOTDIR: .fileMissing
+        case EISDIR: .notAFile
+        default: .notWritable
+        }
+    }
+}
