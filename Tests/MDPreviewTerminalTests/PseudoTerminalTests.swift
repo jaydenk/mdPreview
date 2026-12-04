@@ -42,6 +42,25 @@ struct PseudoTerminalTests {
         return pty.homeDirectory
     }
 
+    /// The reaper, started from the read source's cancel handler, removes the home only after it
+    /// has reaped the killed child (or given up after ten seconds), so the home going is the sign.
+    @Test("Releasing the helper while its child runs kills the child and removes its home")
+    func releasedWhileRunning() async throws {
+        let home = try await startCheckAndRelease()
+        let deadline = ContinuousClock.now + .seconds(20)
+        while FileManager.default.fileExists(atPath: home.path) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!FileManager.default.fileExists(atPath: home.path), "the temporary home should be removed")
+    }
+
+    /// Starts the diagnostic and returns its home; the helper is released on return.
+    private func startCheckAndRelease() async throws -> URL {
+        let pty = try PseudoTerminal(arguments: ["--terminal-check"], columns: 80, rows: 24)
+        _ = try await pty.waitForOutput(containing: "READY 80x24", timeout: timeout)
+        return pty.homeDirectory
+    }
+
     @Test("send gives up after its deadline when nothing reads the input")
     func sendDeadline() async throws {
         let pty = try PseudoTerminal(arguments: ["--terminal-check"], columns: 80, rows: 24)
