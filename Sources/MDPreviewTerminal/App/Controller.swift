@@ -290,7 +290,8 @@ final class Controller {
         let anchor = state.anchor(in: layout)
         let previous = previousFocus()
         layout = layOutCurrentDocument()
-        state.adopt(layout: layout, document: document, keeping: anchor, previousFocus: previous)
+        // Same document, same width, only new colours: a copy choice or search stays open.
+        state.adopt(layout: layout, document: document, keeping: anchor, previousFocus: previous, keepsMode: true)
         draw()
     }
 

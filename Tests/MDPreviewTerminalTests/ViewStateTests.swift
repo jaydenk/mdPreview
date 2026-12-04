@@ -859,6 +859,37 @@ struct ViewStateTests {
         #expect(viewer.state.focus == .task(0))
     }
 
+    @Test func adoptingAHighlightedLayoutKeepsTheCopyChoiceOpen() {
+        var viewer = Viewer(codeMarkdown)
+        viewer.press(.character("c"))
+        #expect(viewer.state.mode == .copyChoice(blocks: [0, 1]))
+        let highlighted = DocumentLayout.layOut(
+            viewer.document, options: LayoutOptions(width: 58), highlights: [0: [HighlightToken(kind: "keyword", text: "let a = 1\n")]])
+        viewer.state.adopt(layout: highlighted, document: viewer.document, keeping: viewer.state.anchor(in: viewer.layout),
+                           previousFocus: nil, keepsMode: true)
+        viewer.layout = highlighted
+        #expect(viewer.state.mode == .copyChoice(blocks: [0, 1]))
+        #expect(viewer.press(.character("b")) == [.copyCodeBlock(1)])
+    }
+
+    @Test func adoptingAHighlightedLayoutKeepsAnOpenSearchAndTheActiveOne() {
+        var viewer = Viewer(needlesMarkdown)
+        viewer.state.searchText = "needle"
+        viewer.press(.character("/"), .character("x"))
+        viewer.state.adopt(layout: viewer.layout, document: viewer.document, keeping: viewer.state.anchor(in: viewer.layout),
+                           previousFocus: nil, keepsMode: true)
+        #expect(viewer.state.mode == .search(text: "x"))
+        #expect(viewer.state.searchText == "needle")
+    }
+
+    @Test func adoptingANewDocumentStillClosesTheCopyChoice() {
+        var viewer = Viewer(codeMarkdown)
+        viewer.press(.character("c"))
+        viewer.state.adopt(layout: viewer.layout, document: viewer.document, keeping: viewer.state.anchor(in: viewer.layout),
+                           previousFocus: nil)
+        #expect(viewer.state.mode == .reading)
+    }
+
     @Test func adoptOfAnEmptyDocumentClearsTheFocusAndTop() {
         var viewer = Viewer("")
         viewer.state.top = 40

@@ -113,8 +113,13 @@ struct ViewState: Sendable, Equatable {
     /// 2. otherwise `anchor.offset` lines into the run of lines with `anchor.sourceLine`, or at
     ///    the first line after it when that source line has no lines now.
     /// `top` is then clamped. A focus found only by the fallback never moves the view.
+    ///
+    /// An open outline is kept (its selection limited to the headings there are) and an open copy
+    /// choice is closed, since its blocks may now be others. With `keepsMode`, for a new layout of
+    /// the same document at the same width (newly highlighted code), the mode is kept as it is.
     mutating func adopt(layout: LaidOutDocument, document: Document,
-                        keeping anchor: ViewAnchor, previousFocus: (stop: Stop, text: String)?) {
+                        keeping anchor: ViewAnchor, previousFocus: (stop: Stop, text: String)?,
+                        keepsMode: Bool = false) {
         let stopLines = StopLines(layout)
         var refound: Stop?
         if let previous = previousFocus {
@@ -147,6 +152,7 @@ struct ViewState: Sendable, Equatable {
         }
 
         sideways = min(max(sideways, 0), max(layout.widestTableOverflow, 0))
+        guard !keepsMode else { return }
         switch mode {
         case .outline(let selected):
             mode = document.headings.isEmpty ? .reading : .outline(selected: min(selected, document.headings.count - 1))
