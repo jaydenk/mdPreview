@@ -586,10 +586,46 @@ struct ViewStateTests {
         #expect(viewer.state.focus == .task(3))
     }
 
+    @Test func clickOnATaskTicksOnlyFromTheGutterThroughItsMark() throws {
+        var viewer = Viewer(sectionsMarkdown)
+        let row = try viewer.line(of: .task(0))
+        #expect(viewer.layout.lines[row].content.plainText.hasPrefix("[ ] one"))
+        // Gutter: columns 0 and 1; the mark: 2 to 4.
+        for column in 0...4 {
+            viewer.state.focus = nil
+            #expect(viewer.press(.mouseDown(column: column, row: row)) == [.toggle(taskIndex: 0)], "column \(column)")
+        }
+        // The space after the mark and the text only focus the task.
+        for column in [5, 6, 9, 40] {
+            viewer.state.focus = nil
+            #expect(viewer.press(.mouseDown(column: column, row: row)) == [], "column \(column)")
+            #expect(viewer.state.focus == .task(0))
+        }
+    }
+
+    @Test func clickOnANestedTaskCountsItsPrefixAsPartOfTheMark() throws {
+        var viewer = Viewer("> - [ ] quoted\n\n- a\n  - [ ] nested")
+        let quoted = try viewer.line(of: .task(0))
+        #expect(viewer.layout.lines[quoted].content.plainText == "│ [ ] quoted")
+        #expect(viewer.press(.mouseDown(column: 6, row: quoted)) == [.toggle(taskIndex: 0)])
+        #expect(viewer.press(.mouseDown(column: 7, row: quoted)) == [])
+        let nested = try viewer.line(of: .task(1))
+        #expect(viewer.layout.lines[nested].content.plainText == "  [ ] nested")
+        #expect(viewer.press(.mouseDown(column: 6, row: nested)) == [.toggle(taskIndex: 1)])
+        #expect(viewer.press(.mouseDown(column: 7, row: nested)) == [])
+        #expect(viewer.state.focus == .task(1))
+    }
+
+    @Test func clickOnAHeadingFocusesIt() throws {
+        var viewer = Viewer(sectionsMarkdown)
+        #expect(viewer.press(.mouseDown(column: 4, row: try viewer.line(of: .heading(0)))) == [])
+        #expect(viewer.state.focus == .heading(0))
+    }
+
     @Test func clickElsewhereDoesNothing() throws {
         var viewer = Viewer(sectionsMarkdown)
-        #expect(viewer.press(.mouseDown(column: 4, row: 0)) == [])
         #expect(viewer.press(.mouseDown(column: 4, row: 1)) == [])
+        #expect(viewer.press(.mouseDown(column: 4, row: 2)) == [])
         #expect(viewer.press(.mouseDown(column: 4, row: 19)) == [])
         #expect(viewer.state.focus == nil)
 

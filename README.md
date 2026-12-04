@@ -52,7 +52,7 @@ swift run mdpreview --color=always README.md | less -R
 | `/`, then Enter | Search (Escape cancels); `n` / `N` go to the next / previous match |
 | `o` | Headings outline: ↑ ↓ to choose, Enter to jump, `o` or Escape to close |
 | `c` | Copy the code block in view to the clipboard; when several are in view, each is labelled with a letter to press |
-| `m` | Turn mouse support on or off; when on, clicking a checkbox ticks it |
+| `m` | Turn mouse support on or off; when on, clicking a checkbox's mark ticks it, and clicking elsewhere on a heading's or checkbox's line focuses it |
 | Ctrl-Z | Suspend (`fg` to come back) |
 | `q` or Ctrl-C | Quit |
 

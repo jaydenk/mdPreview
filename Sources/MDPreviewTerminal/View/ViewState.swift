@@ -252,8 +252,8 @@ struct ViewState: Sendable, Equatable {
         case .character("m"):
             isMouseOn.toggle()
             return [.setMouseReporting(isMouseOn)]
-        case .mouseDown(_, let row):
-            return click(row: row, in: layout)
+        case .mouseDown(let column, let row):
+            return click(column: column, row: row, in: layout)
         case .character("q"):
             return [.quit]
         default:
@@ -495,11 +495,16 @@ struct ViewState: Sendable, Equatable {
         return []
     }
 
-    private mutating func click(row: Int, in layout: LaidOutDocument) -> [Effect] {
+    /// A click on a stop's first line focuses it. It ticks a task only when it lands on the
+    /// gutter or the cells up to and including the task's mark, so a click made just to bring
+    /// the pane forward does not tick whatever task is under the pointer.
+    private mutating func click(column: Int, row: Int, in layout: LaidOutDocument) -> [Effect] {
         guard row >= 0, row < viewportHeight else { return [] }
         let index = top + row
-        guard layout.lines.indices.contains(index), case .task(let task)? = layout.lines[index].stop else { return [] }
-        focus = .task(task)
+        guard layout.lines.indices.contains(index), let stop = layout.lines[index].stop else { return [] }
+        focus = stop
+        guard case .task(let task) = stop, let markEnd = layout.lines[index].taskMarkEnd,
+              column < LayoutOptions.gutterWidth + markEnd else { return [] }
         return [.toggle(taskIndex: task)]
     }
 }

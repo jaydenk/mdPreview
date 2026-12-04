@@ -15,6 +15,9 @@ struct RenderedLine: Sendable, Equatable {
     var table: Int?
     /// True only for lines of a table too wide to fit.
     var scrollsSideways: Bool
+    /// On a task's first line, when its mark is shown: the cells from the start of `content` to
+    /// the end of the mark (`[ ]` or `[x]`), any containers' prefix before it included.
+    var taskMarkEnd: Int? = nil
 }
 
 struct LayoutOptions: Sendable, Equatable {

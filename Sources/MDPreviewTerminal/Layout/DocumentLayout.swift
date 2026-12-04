@@ -35,6 +35,8 @@ private struct Frame {
     /// True for a list item. The innermost one's marker (bullet, number or task mark) is drawn
     /// whole after its ancestors' capped prefix, so deep nesting never cuts it.
     let isListItem: Bool
+    /// For a task item: the cells its mark takes at the start of `first`.
+    let markWidth: Int?
 
     init(first: [Span], rest: [Span], stop: Stop? = nil, isNesting: Bool = true, isListItem: Bool = false) {
         self.first = first
@@ -43,6 +45,11 @@ private struct Frame {
         self.isNesting = isNesting
         self.isListItem = isListItem
         width = StyledLine(spans: rest).displayWidth
+        if case .task? = stop, let mark = first.first {
+            markWidth = StyledLine(spans: [mark]).displayWidth
+        } else {
+            markWidth = nil
+        }
     }
 
     init(both prefix: [Span], isNesting: Bool = true) {
@@ -58,12 +65,24 @@ private struct LinePrefix {
         var width: Int
         /// A list item's marker: never cut part-way.
         var isWhole: Bool
+        /// A task's first-line marker: the cells its mark takes at the start of the piece.
+        var markWidth: Int? = nil
     }
 
     var pieces: [Piece] = []
 
     var width: Int { pieces.reduce(0) { $0 + $1.width } }
     var line: StyledLine { StyledLine(spans: pieces.flatMap(\.spans)) }
+
+    /// The cells from the start of the prefix to the end of a task's mark, when it shows one.
+    var taskMarkEnd: Int? {
+        var offset = 0
+        for piece in pieces {
+            if let markWidth = piece.markWidth { return offset + markWidth }
+            offset += piece.width
+        }
+        return nil
+    }
 
     /// Adds a prefix that may be cut, joining it to the piece before when that may be cut too.
     mutating func appendCuttable(_ spans: [Span], width: Int) {
@@ -378,16 +397,17 @@ private struct LayoutBuilder {
         while let outer = frames[firstUnstartedFrame...].firstIndex(where: { $0.stop != nil }),
               stop != nil || frames[(outer + 1)...].contains(where: { $0.stop != nil }) {
             let markerLine = fit(prefix: prefixAndStartFrames(through: outer), content: StyledLine(spans: []))
-            append(markerLine, line: line, stop: frames[outer].stop)
+            append(markerLine.line, line: line, stop: frames[outer].stop, taskMarkEnd: markerLine.taskMarkEnd)
         }
         let frameStop = frames[firstUnstartedFrame...].first { $0.stop != nil }?.stop
         let prefix = prefixAndStartFrames(through: frames.count - 1)
-        // A sideways-scrolling line is wider than the pane by design; the view shifts and cuts it.
+        // A sideways-scrolling line is wider than the pane by design; the view shifts and cuts it,
+        // so it has no fixed column for a task's mark.
         let shown = scrollsSideways
-            ? StyledLine(spans: prefix.line.spans + content.spans)
+            ? (line: StyledLine(spans: prefix.line.spans + content.spans), taskMarkEnd: nil)
             : fit(prefix: prefix, content: content)
-        append(shown, line: line, stop: stop ?? frameStop, codeBlock: codeBlock, table: table,
-               scrollsSideways: scrollsSideways)
+        append(shown.line, line: line, stop: stop ?? frameStop, codeBlock: codeBlock, table: table,
+               scrollsSideways: scrollsSideways, taskMarkEnd: shown.taskMarkEnd)
     }
 
     /// The prefix of the containers up to `last`, capped (see `cappedPrefix`), and marks those
@@ -417,10 +437,11 @@ private struct LayoutBuilder {
             laterLines || frame.hasStarted ? frame.rest : frame.first
         }
         var whole: [Int] = []
-        if !laterLines, firstUnstartedFrame < containers.endIndex,
-           let stopFrame = containers[max(firstUnstartedFrame, containers.startIndex)...]
-               .firstIndex(where: { $0.stop != nil && !$0.hasStarted }) {
-            whole.append(stopFrame)
+        var stopFrame: Int?
+        if !laterLines, firstUnstartedFrame < containers.endIndex {
+            stopFrame = containers[max(firstUnstartedFrame, containers.startIndex)...]
+                .firstIndex { $0.stop != nil && !$0.hasStarted }
+            if let stopFrame { whole.append(stopFrame) }
         }
         if let innermost = listItemFrames.last(where: { $0 < containers.endIndex }), !whole.contains(innermost) {
             whole.append(innermost)
@@ -433,7 +454,8 @@ private struct LayoutBuilder {
         while index < containers.endIndex {
             let frame = containers[index]
             if whole.contains(index) {
-                result.pieces.append(LinePrefix.Piece(spans: prefix(of: frame), width: frame.width, isWhole: true))
+                result.pieces.append(LinePrefix.Piece(spans: prefix(of: frame), width: frame.width, isWhole: true,
+                                                      markWidth: index == stopFrame ? frame.markWidth : nil))
             } else if frame.isNesting {
                 guard cells > 0 else {
                     index = whole.first { $0 > index } ?? containers.endIndex
@@ -458,9 +480,11 @@ private struct LayoutBuilder {
     }
 
     /// The prefix and content, with the prefix narrowed (`LinePrefix.fitted`) if together they
-    /// exceed the width. Content is never cut: it was wrapped to at least one cell.
-    private func fit(prefix: LinePrefix, content: StyledLine) -> StyledLine {
-        StyledLine(spans: prefix.fitted(to: width - content.displayWidth).line.spans + content.spans)
+    /// exceed the width, and where a task's mark shown in the prefix ends. Content is never cut:
+    /// it was wrapped to at least one cell.
+    private func fit(prefix: LinePrefix, content: StyledLine) -> (line: StyledLine, taskMarkEnd: Int?) {
+        let fitted = prefix.fitted(to: width - content.displayWidth)
+        return (StyledLine(spans: fitted.line.spans + content.spans), fitted.taskMarkEnd)
     }
 
     private mutating func emitPendingBlankLine() {
@@ -479,9 +503,9 @@ private struct LayoutBuilder {
 
     private mutating func append(
         _ content: StyledLine, line: Int, stop: Stop? = nil, codeBlock: Int? = nil, table: Int? = nil,
-        scrollsSideways: Bool = false
+        scrollsSideways: Bool = false, taskMarkEnd: Int? = nil
     ) {
         lines.append(RenderedLine(content: content, sourceLine: line, stop: stop, codeBlock: codeBlock,
-                                  table: table, scrollsSideways: scrollsSideways))
+                                  table: table, scrollsSideways: scrollsSideways, taskMarkEnd: taskMarkEnd))
     }
 }
