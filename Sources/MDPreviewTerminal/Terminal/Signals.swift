@@ -139,6 +139,11 @@ enum TerminalRestore {
     /// Makes writing to a closed pipe return `EPIPE` instead of ending the process. The signal is
     /// caught by an empty handler rather than set to `SIG_IGN`, so programs this process starts
     /// (which `exec` resets to the default action) still get the usual `SIGPIPE` behaviour.
+    ///
+    /// `run` has already set `SIG_IGN`, so that help, version and printed output (which never
+    /// create a `Terminal`) survive a closed pipe; this replaces it for the viewer. Both are kept:
+    /// `run`'s covers every mode from the first instruction, and this one keeps the viewer's child
+    /// processes from inheriting an ignored `SIGPIPE`.
     static func ignoreBrokenPipes() {
         var action = sigaction()
         action.__sigaction_u.__sa_handler = catchSignalForDispatch

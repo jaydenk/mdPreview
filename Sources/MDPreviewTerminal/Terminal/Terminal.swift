@@ -314,6 +314,11 @@ final class Terminal {
             takeTerminal()
             return
         }
+        // There is a small window between that check and the `read`: a stop and `bg` landing in
+        // it leave the read made from the background, which makes the kernel send SIGTTIN, whose
+        // default action stops the process (termios(4), "Terminal Access Control"). That recovers
+        // on `fg`: SIGCONT, caught without SA_RESTART, ends the read with EINTR (ignored below),
+        // its source takes the terminal again, and the keys are read on the next read event.
         var buffer = [UInt8](repeating: 0, count: 4096)
         let count = read(descriptor, &buffer, buffer.count)
         if count > 0 {

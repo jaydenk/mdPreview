@@ -4,6 +4,10 @@ import Foundation
 @MainActor
 public func run(arguments: [String]) async -> Int32 {
     // A write to a closed pipe (`mdpreview --help | head -1`) must fail with EPIPE, not end the process.
+    // Ignored here, first thing, for every mode: help, version and printed output never create a
+    // `Terminal`. The full-screen viewer's `Terminal` then replaces this with a caught, empty
+    // handler (`TerminalRestore.ignoreBrokenPipes`), which also keeps the process alive but, unlike
+    // an ignored signal, is reset to the default by `exec`; both are kept on purpose.
     signal(SIGPIPE, SIG_IGN)
     // Hidden, for the tests, and only with MDPREVIEW_TERMINAL_CHECK=1.
     if TerminalCheck.isRequested(by: arguments, environment: ProcessInfo.processInfo.environment) {

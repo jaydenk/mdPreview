@@ -22,6 +22,22 @@ struct DisplayWidthTests {
         #expect(Character(text).displayWidth == 2)
     }
 
+    /// Tangut, its components and supplement (U+17000–U+18AFF), the Kana Supplement and
+    /// Extended-A (U+1B000–U+1B16F), and the vertical forms (U+FE10–U+FE19), each at both ends.
+    @Test(arguments: [0x17000, 0x187F7, 0x18800, 0x18AFF, 0x1B000, 0x1B001, 0x1B11F, 0x1B16F, 0xFE10, 0xFE19] as [UInt32])
+    func tangutKanaSupplementAndVerticalFormsAreTwoCells(_ value: UInt32) throws {
+        let scalar = try #require(Unicode.Scalar(value))
+        #expect(Character(scalar).displayWidth == 2, "U+\(String(value, radix: 16, uppercase: true))")
+    }
+
+    /// U+FE1A follows the vertical forms and is unassigned. (The code points just outside the
+    /// other ranges, such as Khitan, Kana Extended-B and Nüshu, are wide in their own right.)
+    @Test(arguments: [0xFE1A] as [UInt32])
+    func codePointsJustOutsideThoseRangesAreNotTwoCells(_ value: UInt32) throws {
+        let scalar = try #require(Unicode.Scalar(value))
+        #expect(Character(scalar).displayWidth < 2, "U+\(String(value, radix: 16, uppercase: true))")
+    }
+
     @Test func emojiIsTwoCells() {
         #expect(Character("😀").displayWidth == 2)
     }

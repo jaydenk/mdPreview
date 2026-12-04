@@ -139,7 +139,7 @@ struct PlainOutputTests {
         let result = await render(.standardInput, standardInput: try FileHandle(forReadingFrom: url))
         #expect(result.status == 66)
         #expect(result.output.isEmpty)
-        #expect(result.error == "mdpreview: input is larger than 16 MB")
+        #expect(result.error == "mdpreview: input is larger than 16 MiB")
     }
 
     @Test func aMissingFileIsReportedWithThePathAsTyped() async {
@@ -203,7 +203,7 @@ struct PlainOutputTests {
         let result = await render(.file(url))
         #expect(result.status == 66)
         #expect(result.output.isEmpty)
-        #expect(result.error == "mdpreview: file is larger than 16 MB: \(url.path)")
+        #expect(result.error == "mdpreview: file is larger than 16 MiB: \(url.path)")
     }
 
     @Test func invalidUTF8StillRenders() async throws {

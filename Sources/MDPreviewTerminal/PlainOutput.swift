@@ -135,14 +135,14 @@ func openInput(_ input: Input, standardInput: FileHandle, typedPath: String? = n
             case .missing: "no such file"
             case .notAFile: "not a file"
             case .unreadable: "cannot read"
-            case .tooLarge: "file is larger than 16 MB"
+            case .tooLarge: "file is larger than 16 MiB"
             }
             return .failure(InputFailure(message: "mdpreview: \(reason): \(shown)"))
         }
     case .standardInput:
         switch readCapped(standardInput) {
         case .data(let bytes): return .success(OpenedInput(document: MarkdownParser.parse(bytes)))
-        case .tooLarge: return .failure(InputFailure(message: "mdpreview: input is larger than 16 MB"))
+        case .tooLarge: return .failure(InputFailure(message: "mdpreview: input is larger than 16 MiB"))
         case .failed: return .failure(InputFailure(message: "mdpreview: cannot read input"))
         }
     }

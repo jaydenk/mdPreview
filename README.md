@@ -82,13 +82,19 @@ swift run mdpreview --color=always README.md | less -R
 - Mouse support is off by default, because capturing the mouse stops the terminal's own text selection.
 - Highlighting covers the languages of the bundled highlight.js; code in other languages, or longer than 100,000 bytes, is shown plain.
 - A task nested deeper than the core's 256-level cap cannot be focused or ticked.
+- Link destinations are not shown where terminal hyperlinks are unavailable, for example when the printed output goes through `less`: only the link text appears.
+- How wide an emoji is drawn depends on the terminal; one that draws it at a different width from the viewer's count can misalign that line.
+- Very large documents (several MB) are slow, because every tick, reload and resize lays the whole document out again.
 - Pasted text is ignored outside search: the viewer turns on bracketed paste, so a paste is never read as keys. In search, the first line of the paste is added to the search text.
 
 ## Build
 
 ```sh
-swift build
+swift build                 # debug build: .build/debug/mdpreview
+swift build -c release      # release build: .build/release/mdpreview
 ```
+
+The `mdpreview` executable is the whole tool: copy it anywhere on your `PATH`. SwiftPM also leaves an `MDPreviewCore_MDPreviewCore.bundle` beside it; that bundle is not needed, because the highlighting scripts are embedded in the executable.
 
 ## Test
 
