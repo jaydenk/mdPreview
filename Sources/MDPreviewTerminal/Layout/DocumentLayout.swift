@@ -2,7 +2,8 @@ import MDPreviewCore
 
 /// Lays out a document's blocks as styled lines for a given width. Pure: no input or output.
 enum DocumentLayout {
-    /// `highlights` maps code block indices to their tokens. A block's tokens colour its code\n    /// only when their text joined is exactly the block's text; otherwise the code stays plain.
+    /// `highlights` maps code block indices to their tokens. A block's tokens colour its code
+    /// only when their text joined is exactly the block's text; otherwise the code stays plain.
     static func layOut(
         _ document: Document, options: LayoutOptions, highlights: [Int: [HighlightToken]] = [:]
     ) -> LaidOutDocument {
@@ -25,17 +26,24 @@ private struct Frame {
     var stop: Stop?
     var hasStarted = false
 
-    init(first: [Span], rest: [Span], stop: Stop? = nil) {
+    /// The cells either prefix takes.
+    let width: Int
+    /// True for a nesting container (list item, quote), whose prefix counts towards the cap on
+    /// prefixes. False for a code block's bar, which belongs to the block like a table's
+    /// borders and is drawn whole after the capped prefix.
+    let isNesting: Bool
+
+    init(first: [Span], rest: [Span], stop: Stop? = nil, isNesting: Bool = true) {
         self.first = first
         self.rest = rest
         self.stop = stop
+        self.isNesting = isNesting
+        width = StyledLine(spans: rest).displayWidth
     }
 
-    init(both prefix: [Span]) {
-        self.init(first: prefix, rest: prefix)
+    init(both prefix: [Span], isNesting: Bool = true) {
+        self.init(first: prefix, rest: prefix, isNesting: isNesting)
     }
-
-    var width: Int { StyledLine(spans: rest).displayWidth }
 }
 
 private struct LayoutBuilder {
@@ -51,7 +59,17 @@ private struct LayoutBuilder {
     /// Cells the widest sideways-scrolling table, with its containers' prefix, exceeds the width by.
     private(set) var widestTableOverflow = 0
     private var tableCount = 0
+    /// The open containers, outermost first. Change only through `push` and `pop`.
     private var frames: [Frame] = []
+    /// The cells the open nesting containers' prefixes take, before the cap.
+    private var nestingWidth = 0
+    /// The cells the open code block's bar takes, if one is open.
+    private var blockBarWidth = 0
+    /// Containers whose first line is still to come. They are always the innermost ones.
+    private var unstartedFrames = 0
+    /// The capped prefix of a line inside every open container once all have started; nil
+    /// until needed after the containers change.
+    private var cachedPrefix: StyledLine?
     private var listDepth = 0
     /// The walk's pending steps; the next is last.
     private var steps: [Step] = []
@@ -59,16 +77,39 @@ private struct LayoutBuilder {
     /// line shares with both the block above and the block below it.
     private var pendingBlankDepth: Int?
 
+    /// The most cells the nesting containers' prefixes may take, so a block always keeps
+    /// `min(width, minimumContentWidth)` cells however deep the nesting.
+    let maximumPrefixWidth: Int
+    static let minimumContentWidth = 20
+
     init(document: Document, width: Int, highlights: [Int: [HighlightToken]]) {
         self.document = document
         self.width = width
         self.highlights = highlights
+        maximumPrefixWidth = max(0, width - Self.minimumContentWidth)
     }
 
     /// Cells left for content inside the open containers; at least 1.
     private var availableWidth: Int {
-        max(1, width - frames.reduce(0) { $0 + $1.width })
+        max(1, width - min(nestingWidth, maximumPrefixWidth) - blockBarWidth)
     }
+
+    private mutating func push(_ frame: Frame) {
+        frames.append(frame)
+        if frame.isNesting { nestingWidth += frame.width } else { blockBarWidth += frame.width }
+        unstartedFrames += 1
+        cachedPrefix = nil
+    }
+
+    private mutating func pop() {
+        let frame = frames.removeLast()
+        if frame.isNesting { nestingWidth -= frame.width } else { blockBarWidth -= frame.width }
+        if !frame.hasStarted { unstartedFrames -= 1 }
+        cachedPrefix = nil
+    }
+
+    /// The index of the outermost container still to start.
+    private var firstUnstartedFrame: Int { frames.count - unstartedFrames }
 
     // MARK: Blocks
 
@@ -89,12 +130,13 @@ private struct LayoutBuilder {
         }
     }
 
-    /// Queues the steps to lay out `blocks` next, before anything already queued.
+    /// Queues the steps to lay out `blocks` next, before anything already queued. Blank lines go
+    /// only between the blocks: whatever encloses them asks for one after them if it needs it.
     private mutating func schedule(_ blocks: [Block], separatedByBlankLines: Bool, then last: [Step] = []) {
         var upcoming: [Step] = []
-        for block in blocks {
+        for (index, block) in blocks.enumerated() {
+            if separatedByBlankLines, index > 0 { upcoming.append(.blankLine) }
             upcoming.append(.block(block))
-            if separatedByBlankLines { upcoming.append(.blankLine) }
         }
         steps += (upcoming + last).reversed()
     }
@@ -104,7 +146,7 @@ private struct LayoutBuilder {
         case .block(let block):
             layOut(block)
         case .openItem(let item, let ordered, let number, let numberWidth):
-            frames.append(itemFrame(item, ordered: ordered, number: number, numberWidth: numberWidth))
+            push(itemFrame(item, ordered: ordered, number: number, numberWidth: numberWidth))
             listDepth += 1
         case .closeItem(let line):
             listDepth -= 1
@@ -130,7 +172,7 @@ private struct LayoutBuilder {
         case .list(let ordered, let start, let isTight):
             scheduleList(block.children, ordered: ordered, start: start, isTight: isTight)
         case .blockQuote:
-            frames.append(Frame(both: [Span(text: "│ ", style: Palette.quoteBar)]))
+            push(Frame(both: [Span(text: "│ ", style: Palette.quoteBar)]))
             schedule(block.children, separatedByBlankLines: true, then: [.closeQuote(line: line)])
         case .codeBlock(let language, let text):
             layOutCode(language: language, text: text, line: line)
@@ -211,7 +253,7 @@ private struct LayoutBuilder {
     private mutating func layOutCode(language: String?, text: String, line: Int) {
         let index = codeBlocks.count
         codeBlocks.append(CodeBlock(language: language, text: text))
-        frames.append(Frame(both: [Span(text: "│ ", style: Palette.codeBar)]))
+        push(Frame(both: [Span(text: "│ ", style: Palette.codeBar)], isNesting: false))
         let rows: [[StyledCharacter]]
         if let tokens = highlights[index], tokens.map(\.text).joined() == text {
             rows = InlineLayout.rows(verbatim: tokens.map { ($0.text, Palette.token(kind: $0.kind)) })
@@ -223,7 +265,7 @@ private struct LayoutBuilder {
                 emit(wrapped, line: line, codeBlock: index)
             }
         }
-        frames.removeLast()
+        pop()
     }
 
     /// Draws a table in the width left inside the open containers. A table too wide for that
@@ -247,7 +289,9 @@ private struct LayoutBuilder {
         if let last = frames.last, !last.hasStarted {
             emit(StyledLine(spans: []), line: max(line, lines.last?.sourceLine ?? line))
         }
-        frames.removeLast()
+        pop()
+        // A blank line owed from inside the container can share at most the containers left.
+        if let depth = pendingBlankDepth { pendingBlankDepth = min(depth, frames.count) }
     }
 
     // MARK: Lines
@@ -270,12 +314,13 @@ private struct LayoutBuilder {
         emitPendingBlankLine()
         // A line carries one stop. When a task item's first line would carry another (a nested
         // task or a heading as its first content), the item's marker gets a line of its own.
-        while let outer = frames.firstIndex(where: { !$0.hasStarted && $0.stop != nil }),
-              stop != nil || frames[(outer + 1)...].contains(where: { !$0.hasStarted && $0.stop != nil }) {
+        // Only containers still to start can hold a stop for this line.
+        while let outer = frames[firstUnstartedFrame...].firstIndex(where: { $0.stop != nil }),
+              stop != nil || frames[(outer + 1)...].contains(where: { $0.stop != nil }) {
             let markerLine = fit(prefix: prefixAndStartFrames(through: outer), content: StyledLine(spans: []))
             append(markerLine, line: line, stop: frames[outer].stop)
         }
-        let frameStop = frames.first { !$0.hasStarted && $0.stop != nil }?.stop
+        let frameStop = frames[firstUnstartedFrame...].first { $0.stop != nil }?.stop
         let prefix = prefixAndStartFrames(through: frames.count - 1)
         // A sideways-scrolling line is wider than the pane by design; the view shifts and cuts it.
         let shown = scrollsSideways
@@ -285,14 +330,39 @@ private struct LayoutBuilder {
                scrollsSideways: scrollsSideways)
     }
 
-    /// The prefix of the containers up to `last`, marking them started.
+    /// The prefix of the containers up to `last`, cut to `maximumPrefixWidth` keeping its
+    /// leftmost cells, and marks those containers started. Costs no more than the cap allows
+    /// however deep the nesting, and nothing once every container has started.
     private mutating func prefixAndStartFrames(through last: Int) -> StyledLine {
-        var spans: [Span] = []
-        for index in frames.indices where index <= last {
-            spans += frames[index].hasStarted ? frames[index].rest : frames[index].first
-            frames[index].hasStarted = true
+        if last == frames.count - 1, unstartedFrames == 0, let cachedPrefix { return cachedPrefix }
+        let prefix = cappedPrefix(of: frames.prefix(last + 1), laterLines: false)
+        if firstUnstartedFrame <= last {
+            for index in firstUnstartedFrame...last { frames[index].hasStarted = true }
+            unstartedFrames = frames.count - 1 - last
         }
-        return StyledLine(spans: spans)
+        if last == frames.count - 1 { cachedPrefix = cappedPrefix(of: frames[...], laterLines: true) }
+        return prefix
+    }
+
+    /// The containers' prefixes: each container's later-lines prefix, or with `laterLines` false
+    /// its first-line prefix until it has started. The nesting containers' part is cut to
+    /// `maximumPrefixWidth`, keeping its leftmost cells, and reading stops once past the cap; a
+    /// code block's bar, always the innermost, follows whole.
+    private func cappedPrefix(of containers: ArraySlice<Frame>, laterLines: Bool) -> StyledLine {
+        func prefix(of frame: Frame) -> [Span] {
+            laterLines || frame.hasStarted ? frame.rest : frame.first
+        }
+        var spans: [Span] = []
+        var cells = 0
+        for frame in containers where frame.isNesting {
+            guard cells < maximumPrefixWidth else { break }
+            spans += prefix(of: frame)
+            cells += frame.width
+        }
+        var line = StyledLine(spans: spans)
+        if cells > maximumPrefixWidth { line = line.truncated(to: maximumPrefixWidth) }
+        if let bar = containers.last, !bar.isNesting { line.spans += prefix(of: bar) }
+        return line
     }
 
     /// The prefix and content, with the prefix cut short if together they exceed the width.
@@ -307,14 +377,14 @@ private struct LayoutBuilder {
         guard let depth = pendingBlankDepth else { return }
         pendingBlankDepth = nil
         guard let previous = lines.last else { return }
-        var spans = frames.prefix(depth).flatMap(\.rest)
+        var spans = cappedPrefix(of: frames.prefix(depth), laterLines: true).spans
         // Only the bars of shared quotes show; trailing spaces are dropped.
         while let last = spans.indices.last {
             while spans[last].text.last == " " { spans[last].text.removeLast() }
             guard spans[last].text.isEmpty else { break }
             spans.removeLast()
         }
-        append(StyledLine(spans: spans).truncated(to: width), line: previous.sourceLine)
+        append(StyledLine(spans: spans), line: previous.sourceLine)
     }
 
     private mutating func append(

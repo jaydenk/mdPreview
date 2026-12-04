@@ -1,5 +1,6 @@
 import Foundation
 import MDPreviewCore
+import Synchronization
 import Testing
 @testable import MDPreviewTerminal
 
@@ -121,21 +122,23 @@ struct LayoutTests {
     }
 
     @Test func continuationLinesAreIndentedUnderTheText() {
-        #expect(snapshot("- alpha beta gamma delta", width: 12) == "• alpha beta\n  gamma\n  delta")
-        #expect(snapshot("1. alpha beta gamma", width: 10) == "1. alpha\n   beta\n   gamma")
+        // Widths of at least 22 leave room for prefixes beside the 20 cells content keeps.
+        #expect(snapshot("- alpha beta gamma delta epsilon zeta", width: 24)
+            == "• alpha beta gamma delta\n  epsilon zeta")
+        #expect(snapshot("1. alpha beta gamma delta epsilon", width: 24) == "1. alpha beta gamma\n   delta epsilon")
     }
 
     @Test func orderedListsStartAtTheirStartValueAndAlignNumbers() {
-        #expect(snapshot("3. three\n4. four", width: 20) == "3. three\n4. four")
-        #expect(snapshot("9. nine\n10. ten\n11. eleven", width: 20) == " 9. nine\n10. ten\n11. eleven")
+        #expect(snapshot("3. three\n4. four", width: 40) == "3. three\n4. four")
+        #expect(snapshot("9. nine\n10. ten\n11. eleven", width: 40) == " 9. nine\n10. ten\n11. eleven")
     }
 
     @Test func looseListsHaveBlankLinesBetweenItems() {
-        #expect(snapshot("- a\n\n- b\n\nafter", width: 20) == "• a\n\n• b\n\nafter")
+        #expect(snapshot("- a\n\n- b\n\nafter", width: 40) == "• a\n\n• b\n\nafter")
     }
 
     @Test func tightListIsFollowedByABlankLine() {
-        #expect(snapshot("- a\n- b\n\nafter", width: 20) == "• a\n• b\n\nafter")
+        #expect(snapshot("- a\n- b\n\nafter", width: 40) == "• a\n• b\n\nafter")
     }
 
     // MARK: Tasks
@@ -148,7 +151,7 @@ struct LayoutTests {
     }
 
     @Test func taskTextWrapsUnderItsText() {
-        #expect(snapshot("- [ ] alpha beta gamma", width: 12) == "[ ] alpha\n    beta\n    gamma")
+        #expect(snapshot("- [ ] alpha beta gamma delta epsilon", width: 24) == "[ ] alpha beta gamma\n    delta epsilon")
     }
 
     @Test func headingAndTaskStopsInOneDocument() {
@@ -169,9 +172,10 @@ struct LayoutTests {
     // MARK: Quotes
 
     @Test func quotesArePrefixedWithABar() {
-        #expect(snapshot("> one\n>\n> > two", width: 20) == "│ one\n│\n│ │ two")
-        #expect(snapshot("> alpha beta gamma", width: 10) == "│ alpha\n│ beta\n│ gamma")
-        #expect(styledSnapshot("> one", width: 20) == "[brightBlack]│ [/]one")
+        #expect(snapshot("> one\n>\n> > two", width: 40) == "│ one\n│\n│ │ two")
+        #expect(snapshot("> alpha beta gamma delta epsilon zeta", width: 24)
+            == "│ alpha beta gamma delta\n│ epsilon zeta")
+        #expect(styledSnapshot("> one", width: 40) == "[brightBlack]│ [/]one")
     }
 
     // MARK: Code
@@ -346,5 +350,128 @@ struct LayoutTests {
     @Test func prefixesGiveWayAtWidthOne() {
         #expect(snapshot("> - [x] ab", width: 1) == "a\nb")
         #expect(snapshot("日本", width: 1) == "日\n本")
+    }
+
+    // MARK: Tight and loose lists around quotes
+
+    @Test func tightListItemEndingInAQuoteHasNoBlankLineAfterIt() {
+        #expect(Self.lines("- > q\n- b", width: 40) == ["• │ q", "• b"])
+        #expect(Self.lines("- > q\n- > r", width: 40) == ["• │ q", "• │ r"])
+    }
+
+    @Test func looseListItemEndingInAQuoteHasAPlainBlankLineAfterIt() {
+        #expect(Self.lines("- > q\n\n- b", width: 40) == ["• │ q", "", "• b"])
+        #expect(Self.lines("- > q\n\n- > r", width: 40) == ["• │ q", "", "• │ r"])
+    }
+
+    // MARK: Deep nesting
+
+    /// Runs `body` on a thread with a 512 KB stack, the size of Swift's cooperative threads, and
+    /// waits for it. Unbounded recursion on input depth crashes here.
+    private static func onSmallStack(_ body: @escaping @Sendable () -> Void) {
+        let finished = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            body()
+            finished.signal()
+        }
+        thread.stackSize = 512 * 1024
+        thread.start()
+        finished.wait()
+    }
+
+    @Test func inlineNestingAtTheCoreCapLaysOutOnASmallStack() {
+        let depth = 400
+        let opening = (0..<depth).map { $0.isMultiple(of: 2) ? "*a " : "_a " }.joined()
+        let closing = (0..<depth).reversed().map { $0.isMultiple(of: 2) ? " a*" : " a_" }.joined()
+        let markdown = opening + "x" + closing
+        let document = MarkdownParser.parse(Data(markdown.utf8))
+        let lineCount = Mutex(0)
+        Self.onSmallStack {
+            let laidOut = DocumentLayout.layOut(document, options: LayoutOptions(width: 60))
+            lineCount.withLock { $0 = laidOut.lines.count }
+        }
+        #expect(lineCount.withLock { $0 } > 0)
+    }
+
+    @Test func blockNestingAtTheCoreCapLaysOutOnASmallStack() {
+        let markdown = String(repeating: "> ", count: 300) + "- [ ] deep\n\n" + String(repeating: "- ", count: 300) + "x\n"
+        let document = MarkdownParser.parse(Data(markdown.utf8))
+        let lineCount = Mutex(0)
+        Self.onSmallStack {
+            let laidOut = DocumentLayout.layOut(document, options: LayoutOptions(width: 60))
+            lineCount.withLock { $0 = laidOut.lines.count }
+        }
+        #expect(lineCount.withLock { $0 } > 0)
+    }
+
+    private static let longParagraph = Array(repeating: "alpha beta gamma delta", count: 20).joined(separator: " ")
+
+    @Test func deepPrefixesAreCutSoContentKeepsTwentyCells() {
+        let markdown = String(repeating: "> ", count: 100) + Self.longParagraph
+        let rendered = Self.lines(markdown, width: 60)
+        let expectedText = Self.lines(Self.longParagraph, width: 20)
+        #expect(rendered.count == expectedText.count)
+        let bars = String(repeating: "│ ", count: 20)
+        for (line, text) in zip(rendered, expectedText) {
+            #expect(line.displayWidth <= 60)
+            #expect(line == bars + text)
+        }
+    }
+
+    @Test func atWidthTenTheContentGetsEveryCellAndNoBars() {
+        let markdown = String(repeating: "> ", count: 100) + Self.longParagraph
+        #expect(Self.lines(markdown, width: 10) == Self.lines(Self.longParagraph, width: 10))
+        #expect(Self.lines("> - [ ] alpha beta", width: 10) == ["alpha beta"])
+    }
+
+    @Test func deepPrefixCapAppliesToCodeAndTables() {
+        let quotes = String(repeating: "> ", count: 100)
+        let code = Self.lines(quotes + "```\n" + quotes + "abcdefghijklmnopqrstuvwxyz\n" + quotes + "```", width: 60)
+        // The quotes' bars are cut to 40 cells. The code block keeps the 20 cells left, and its
+        // own bar, which belongs to the block like a table's borders, takes 2 of them.
+        #expect(code == [String(repeating: "│ ", count: 20) + "│ abcdefghijklmnopqr",
+                         String(repeating: "│ ", count: 20) + "│ stuvwxyz"])
+        let table = layOut(quotes + "| a |\n" + quotes + "|---|\n" + quotes + "| b |", width: 60)
+        #expect(!table.lines.isEmpty)
+        for line in table.lines {
+            #expect(line.content.displayWidth <= 60)
+            let text = line.content.plainText
+            #expect(text.hasPrefix(String(repeating: "│ ", count: 20)))
+            #expect("┌│├└".contains(text.dropFirst(40).first ?? " "))
+        }
+    }
+
+    @Test func longParagraphUnderDeepNestingLaysOutQuickly() {
+        let words = Array(repeating: "word", count: 4_000).joined(separator: " ")
+        #expect(words.count == 19_999)
+        let document = MarkdownParser.parse(Data((String(repeating: "> ", count: 255) + words).utf8))
+        let clock = ContinuousClock()
+        var best = Duration.seconds(1_000)
+        for _ in 0..<3 {
+            let elapsed = clock.measure {
+                _ = DocumentLayout.layOut(document, options: LayoutOptions(width: 100))
+            }
+            best = min(best, elapsed)
+        }
+        #expect(best < .milliseconds(500), "best of 3: \(best)")
+    }
+
+    // MARK: Marks at the start of a wrapped line
+
+    /// The reviewer's probes, and the same splits at widths where the cap leaves the prefix.
+    private static let splitProbes: [(String, Int)] = [
+        ("- x\u{200B}\u{1F3FD}", 3),
+        ("- ab\u{200B}\u{093E}", 4),
+        ("- xxxxxxxxxxxxxxxxxxxx\u{200B}\u{1F3FD}", 22),
+        ("- aaaaaaaaaaaaaaaaaaaa\u{200B}\u{093E}", 22),
+        ("```\naaaaaaaaaaaaaaaaaaaa\u{200B}\u{093E}\n```", 22),
+    ]
+
+    @Test(arguments: splitProbes)
+    func forcedSplitNeverStartsALineWithAJoiningMark(markdown: String, width: Int) {
+        for line in layOut(markdown, width: width).lines {
+            #expect(line.content.displayWidth == line.content.plainText.displayWidth,
+                    "\(line.content.plainText.debugDescription)")
+        }
     }
 }

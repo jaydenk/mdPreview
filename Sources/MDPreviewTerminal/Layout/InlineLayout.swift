@@ -20,43 +20,50 @@ enum InlineLayout {
 
     /// The rows of an inline sequence: one per hard break, plus one. A soft break reads as a
     /// space, as does any newline left in text.
+    ///
+    /// The walk keeps its own stack of open inline sequences rather than recursing, so nesting as
+    /// deep as the core allows cannot exhaust the thread's stack.
     static func rows(_ inlines: [Inline], style: Style) -> [[StyledCharacter]] {
         var rows: [[(text: String, style: Style)]] = [[]]
         func append(_ text: String, _ style: Style) {
             let cleaned = Sanitiser.clean(text).replacing("\n", with: " ")
             rows[rows.count - 1].append((cleaned, style))
         }
-        func visit(_ inlines: [Inline], _ style: Style) {
-            for inline in inlines {
-                switch inline {
-                case .text(let text):
-                    append(text, style)
-                case .softBreak:
-                    append(" ", style)
-                case .lineBreak:
-                    rows.append([])
-                case .code(let text):
-                    append(text, style.adding(Palette.inlineCode))
-                case .html(let text):
-                    append(text, style.adding(Palette.htmlText))
-                case .emphasis(let content):
-                    visit(content, style.adding(Palette.emphasis))
-                case .strong(let content):
-                    visit(content, style.adding(Palette.strong))
-                case .strikethrough(let content):
-                    visit(content, style.adding(Palette.strikethrough))
-                case .link(let destination, _, let content):
-                    var linkStyle = style.adding(Palette.link)
-                    linkStyle.link = Sanitiser.cleanLinkDestination(destination)
-                    visit(content, linkStyle)
-                case .image(let source, _, let alt):
-                    var imageStyle = style.adding(Palette.link)
-                    imageStyle.link = Sanitiser.cleanLinkDestination(source)
-                    append("[image: \(alt)]", imageStyle)
-                }
+        // Each entry is the rest of an open sequence and the style it is drawn in.
+        var open: [(inlines: ArraySlice<Inline>, style: Style)] = [(inlines[...], style)]
+        while let top = open.indices.last {
+            guard let inline = open[top].inlines.popFirst() else {
+                open.removeLast()
+                continue
+            }
+            let style = open[top].style
+            switch inline {
+            case .text(let text):
+                append(text, style)
+            case .softBreak:
+                append(" ", style)
+            case .lineBreak:
+                rows.append([])
+            case .code(let text):
+                append(text, style.adding(Palette.inlineCode))
+            case .html(let text):
+                append(text, style.adding(Palette.htmlText))
+            case .emphasis(let content):
+                open.append((content[...], style.adding(Palette.emphasis)))
+            case .strong(let content):
+                open.append((content[...], style.adding(Palette.strong)))
+            case .strikethrough(let content):
+                open.append((content[...], style.adding(Palette.strikethrough)))
+            case .link(let destination, _, let content):
+                var linkStyle = style.adding(Palette.link)
+                linkStyle.link = Sanitiser.cleanLinkDestination(destination)
+                open.append((content[...], linkStyle))
+            case .image(let source, _, let alt):
+                var imageStyle = style.adding(Palette.link)
+                imageStyle.link = Sanitiser.cleanLinkDestination(source)
+                append("[image: \(alt)]", imageStyle)
             }
         }
-        visit(inlines, style)
         return rows.map(characters)
     }
 
@@ -85,9 +92,7 @@ enum InlineLayout {
     }
 
     /// One row cut into grapheme clusters across its runs. Each cluster takes the style of the
-    /// run its first scalar came from. A row that starts with a mark that would join whatever
-    /// precedes it (a combining accent, a joiner) gets a dotted circle to carry it, so it can
-    /// never merge with a prefix drawn before the row.
+    /// run its first scalar came from.
     static func characters(_ runs: [(text: String, style: Style)]) -> [StyledCharacter] {
         var text = ""
         var runEnds: [Int] = []
@@ -103,14 +108,7 @@ enum InlineLayout {
         for character in text {
             while runIndex < runEnds.count - 1, offset >= runEnds[runIndex] { runIndex += 1 }
             offset += character.unicodeScalars.count
-            var shown = character
-            if result.isEmpty, (" " + String(character)).count == 1 {
-                var scalars = String.UnicodeScalarView()
-                scalars.append(dottedCircle)
-                scalars.append(contentsOf: character.unicodeScalars)
-                shown = Character(String(scalars))
-            }
-            result.append(StyledCharacter(character: shown, style: runs[runIndex].style))
+            result.append(StyledCharacter(character: character, style: runs[runIndex].style))
         }
         return result
     }
@@ -120,6 +118,7 @@ enum InlineLayout {
     /// Wraps a row at spaces to at most `width` cells per line. Spaces at a wrap are dropped;
     /// a word wider than the width is split at the width. A single character wider than the
     /// width sits alone on its line, the only case in which a line exceeds the width.
+    /// Every line starts with a character that cannot join a prefix (see `startingLine`).
     /// Always returns at least one line.
     static func wrap(_ row: [StyledCharacter], width: Int) -> [StyledLine] {
         let width = max(width, 1)
@@ -138,18 +137,20 @@ enum InlineLayout {
                 spaces = run
                 continue
             }
-            let wordWidth = cellCount(run)
-            let spacesWidth = cellCount(spaces)
-            if currentWidth + spacesWidth + wordWidth <= width {
-                current += spaces
-                current += run
-                currentWidth += spacesWidth + wordWidth
+            var addition = Array(spaces) + run
+            if current.isEmpty { addition = startingLine(addition) }
+            let additionWidth = cellCount(addition[...])
+            if currentWidth + additionWidth <= width {
+                current += addition
+                currentWidth += additionWidth
             } else {
                 if !current.isEmpty { lines.append(current) }
+                let word = startingLine(Array(run))
+                let wordWidth = cellCount(word[...])
                 current = []
                 currentWidth = 0
                 if wordWidth <= width {
-                    current += run
+                    current = word
                     currentWidth = wordWidth
                 } else {
                     for split in hardWrapped(run, width: width) {
@@ -166,7 +167,8 @@ enum InlineLayout {
     }
 
     /// Cuts a row into lines of at most `width` cells, keeping every space. A single character
-    /// wider than the width sits alone on its line. Always returns at least one line.
+    /// wider than the width sits alone on its line. Every line starts with a character that
+    /// cannot join a prefix (see `startingLine`). Always returns at least one line.
     static func hardWrap(_ row: [StyledCharacter], width: Int) -> [StyledLine] {
         let pieces = hardWrapped(row[...], width: max(width, 1))
         return pieces.isEmpty ? [StyledLine(spans: [])] : pieces.map(styledLine)
@@ -176,18 +178,41 @@ enum InlineLayout {
         var pieces: [[StyledCharacter]] = []
         var current: [StyledCharacter] = []
         var currentWidth = 0
-        for item in row {
-            let cells = item.character.displayWidth
+        for original in row {
+            var item = current.isEmpty ? startingCharacter(original) : original
+            var cells = item.character.displayWidth
             if currentWidth + cells > width, !current.isEmpty {
                 pieces.append(current)
                 current = []
                 currentWidth = 0
+                item = startingCharacter(original)
+                cells = item.character.displayWidth
             }
             current.append(item)
             currentWidth += cells
         }
         if !current.isEmpty { pieces.append(current) }
         return pieces
+    }
+
+    /// The characters with the first made safe to start a line (see `startingCharacter`).
+    private static func startingLine(_ characters: [StyledCharacter]) -> [StyledCharacter] {
+        guard let first = characters.first else { return characters }
+        var result = characters
+        result[0] = startingCharacter(first)
+        return result
+    }
+
+    /// The character, or if it would join whatever is drawn before it on the line (a lone
+    /// combining accent, a joiner, an emoji modifier or a spacing mark), the character on a
+    /// dotted circle. Every line is drawn after a prefix or padding ending in a space, and a
+    /// mark that merged with it would change the line's width.
+    private static func startingCharacter(_ item: StyledCharacter) -> StyledCharacter {
+        guard (" " + String(item.character)).count == 1 else { return item }
+        var scalars = String.UnicodeScalarView()
+        scalars.append(dottedCircle)
+        scalars.append(contentsOf: item.character.unicodeScalars)
+        return StyledCharacter(character: Character(String(scalars)), style: item.style)
     }
 
     private static func cellCount(_ characters: ArraySlice<StyledCharacter>) -> Int {
