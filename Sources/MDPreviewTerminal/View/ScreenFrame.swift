@@ -59,15 +59,23 @@ enum ScreenFrame {
                 ..< plain.distance(from: plain.startIndex, to: range.upperBound)
         }
         guard !matches.isEmpty else { return line }
-        var characters: [StyledCharacter] = []
-        var offset = 0
+        // Walk the joined text, so a character whose scalars straddle two spans counts once, as
+        // it does in the match offsets. It takes the style of the span its first scalar is in.
+        var spanEnds: [Int] = []
+        var scalarCount = 0
         for span in line.spans {
-            for character in span.text {
-                let isMatch = matches.contains { $0.contains(offset) }
-                characters.append(StyledCharacter(character: character,
-                                                  style: isMatch ? span.style.adding(matchStyle) : span.style))
-                offset += 1
-            }
+            scalarCount += span.text.unicodeScalars.count
+            spanEnds.append(scalarCount)
+        }
+        var characters: [StyledCharacter] = []
+        var spanIndex = 0
+        var scalarOffset = 0
+        for (offset, character) in plain.enumerated() {
+            while spanIndex < spanEnds.count - 1, scalarOffset >= spanEnds[spanIndex] { spanIndex += 1 }
+            scalarOffset += character.unicodeScalars.count
+            let style = line.spans[spanIndex].style
+            let isMatch = matches.contains { $0.contains(offset) }
+            characters.append(StyledCharacter(character: character, style: isMatch ? style.adding(matchStyle) : style))
         }
         return InlineLayout.styledLine(characters)
     }
@@ -179,6 +187,7 @@ enum ScreenFrame {
             guard let index = visible.first(where: { layout.lines[$0].codeBlock == block }) else { continue }
             let label = StyledLine(spans: [Span(text: "[\(letter)]", style: choiceStyle)])
             let row = index - state.top
+            guard lines.indices.contains(row) else { continue }
             lines[row] = overlay(label, on: lines[row], at: max(rightEdge - label.displayWidth, 0))
         }
     }

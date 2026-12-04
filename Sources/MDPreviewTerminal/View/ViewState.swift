@@ -3,6 +3,8 @@ import MDPreviewCore
 
 /// Something the viewer asks the outside world to do in response to a key.
 enum Effect: Sendable, Equatable {
+    /// Tick or untick a task. Returned whether or not the document can be ticked: the
+    /// controller refuses (and says so) when it is read-only.
     case toggle(taskIndex: Int)
     case copyCodeBlock(Int)
     case setMouseReporting(Bool)
@@ -55,7 +57,9 @@ struct ViewState: Sendable, Equatable {
         notice = nil
         switch key {
         case .control("c"): return [.quit]
-        case .control("z"): return [.suspend]
+        case .control("z"):
+            if case .copyChoice = mode { mode = .reading }
+            return [.suspend]
         default: break
         }
         switch mode {
@@ -329,8 +333,11 @@ struct ViewState: Sendable, Equatable {
             mode = .outline(selected: min(max(selected + 1, 0), last))
         case .enter:
             mode = .reading
+            // A heading with no rendered line is skipped, as Tab skips it: the outline just closes.
             let stop = Stop.heading(min(max(selected, 0), last))
-            focus(stop, line: StopLines(layout).index(of: stop), in: layout)
+            if let line = StopLines(layout).index(of: stop) {
+                focus(stop, line: line, in: layout)
+            }
         case .escape, .character("o"):
             mode = .reading
         default:
@@ -351,10 +358,12 @@ struct ViewState: Sendable, Equatable {
         return blocks
     }
 
-    /// The indices of the rendered lines in view.
+    /// The indices of the rendered lines in view: those drawn on rows `0 ..< viewportHeight`,
+    /// row `index - top`. Empty when `top` is out of range so far that no line shows.
     func visibleLines(in layout: LaidOutDocument) -> Range<Int> {
         let start = min(max(top, 0), layout.lines.count)
-        return start..<min(start + viewportHeight, layout.lines.count)
+        let end = min(max(top + viewportHeight, start), layout.lines.count)
+        return start..<end
     }
 
     private mutating func copy(in layout: LaidOutDocument) -> [Effect] {

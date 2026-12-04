@@ -459,6 +459,20 @@ struct ViewStateTests {
         #expect(viewer.state.top == (try viewer.line(of: .heading(2))) - 2)
     }
 
+    @Test func outlineEnterOnAHeadingWithNoRenderedLineOnlyCloses() {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.layout.lines = viewer.layout.lines.map { line in
+            var line = line
+            if line.stop == .heading(2) { line.stop = nil }
+            return line
+        }
+        viewer.state.focus = .task(0)
+        viewer.press(.character("o"), .down, .down, .enter)
+        #expect(viewer.state.mode == .reading)
+        #expect(viewer.state.focus == .task(0))
+        #expect(viewer.state.top == 0)
+    }
+
     @Test func escapeOrOClosesTheOutline() {
         var viewer = Viewer(sectionsMarkdown)
         viewer.press(.character("o"), .down, .escape)
@@ -506,6 +520,13 @@ struct ViewStateTests {
         #expect(viewer.press(.down) == [])
         #expect(viewer.state.mode == .reading)
         #expect(viewer.state.top == 0)
+    }
+
+    @Test func suspendingCancelsTheCopyChoice() {
+        var viewer = Viewer(codeMarkdown)
+        viewer.press(.character("c"))
+        #expect(viewer.press(.control("z")) == [.suspend])
+        #expect(viewer.state.mode == .reading)
     }
 
     @Test func copyChoiceOffersAtMostTwentySixBlocks() {
@@ -653,20 +674,20 @@ struct ViewStateTests {
         .pageDown, .home, .end, .scrollUp, .scrollDown, .character(" "), .character("j"), .character("k"),
         .character("g"), .character("G"), .character("/"), .character("n"), .character("N"), .character("o"),
         .character("c"), .character("m"), .character("]"), .character("["), .mouseDown(column: 0, row: 0),
-        .control("l"),
+        .control("l"), .control("f"), .control("b"),
     ]
 
     @Test(arguments: [TerminalSize(columns: 1, rows: 1), TerminalSize(columns: 10, rows: 3),
                       TerminalSize(columns: 0, rows: 0)])
     func everyKeyIsSafeAtTinySizes(size: TerminalSize) {
-        #expect(Self.everyKey.count == 30)
+        #expect(Self.everyKey.count == 32)
         var viewer = Viewer(sectionsMarkdown + "\n\n" + codeMarkdown, columns: size.columns, rows: size.rows)
         viewer.state.searchText = "filler"
         for _ in 0..<3 {
             for key in Self.everyKey {
                 viewer.press(key)
                 #expect(viewer.state.viewportHeight >= 0)
-                #expect(viewer.state.top >= 0 && viewer.state.top <= viewer.layout.lines.count)
+                #expect((0...viewer.maximumTop).contains(viewer.state.top))
             }
         }
         for key in Self.everyKey {

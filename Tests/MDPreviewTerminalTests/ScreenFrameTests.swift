@@ -110,13 +110,25 @@ struct ScreenFrameTests {
     @Test func statusBarInSearchShowsTheTextTyped() {
         var viewer = Viewer(Self.small, columns: 40, rows: 12)
         viewer.state.mode = .search(text: "need")
-        #expect(viewer.frame().last?.plainText.hasPrefix(" /need ") == true)
+        #expect(viewer.frame().last?.plainText
+            == " /need" + String(repeating: " ", count: 19) + "1/2 done  100% ")
     }
 
     @Test func statusBarInSearchKeepsTheEndOfALongText() {
         var viewer = Viewer(Self.small, columns: 20, rows: 12)
         viewer.state.mode = .search(text: "abcdefghijklmnop")
         #expect(viewer.frame().last?.plainText == "…nop 1/2 done  100% ")
+    }
+
+    @Test func searchHighlightFollowsAClusterSplitAcrossSpans() {
+        // "e" and its combining acute accent sit in different spans but form one character.
+        let content = StyledLine(spans: [Span(text: "e", style: .plain), Span(text: "\u{301} needle", style: Style(isBold: true))])
+        let layout = LaidOutDocument(lines: [
+            RenderedLine(content: content, sourceLine: 1, stop: nil, codeBlock: nil, table: nil, scrollsSideways: false),
+        ], codeBlocks: [], widestTableOverflow: 0)
+        var viewer = Viewer(layout: layout, columns: 30, rows: 3)
+        viewer.state.searchText = "needle"
+        #expect(styledText(viewer.frame()[0]) == "  e\u{301}[b] [/][b,r]needle[/]")
     }
 
     @Test func searchMatchesAreReversed() {
@@ -181,19 +193,17 @@ struct ScreenFrameTests {
         var viewer = Viewer(codeMarkdown)
         viewer.state.mode = .copyChoice(blocks: [0, 1])
         let frame = viewer.frame()
-        #expect(frame[2].plainText.hasPrefix("  │ let a = 1"))
-        #expect(frame[2].plainText.hasSuffix("[a]"))
-        #expect(frame[2].displayWidth == 60)
-        #expect(frame[4].plainText.hasSuffix("[b]"))
-        #expect(!frame[3].plainText.contains("["))
+        #expect(frame[2].plainText == "  │ let a = 1" + String(repeating: " ", count: 44) + "[a]")
+        #expect(frame[3].plainText == "  ")
+        #expect(frame[4].plainText == "  │ b" + String(repeating: " ", count: 52) + "[b]")
     }
 
     @Test func copyChoiceLabelsSitAtTheRightOfTheContentInAWidePane() {
         var viewer = Viewer(codeMarkdown, columns: 200, rows: 20)
         viewer.state.mode = .copyChoice(blocks: [0, 1])
         let frame = viewer.frame()
-        #expect(frame[2].plainText.hasSuffix("[a]"))
-        #expect(frame[2].displayWidth == LayoutOptions.gutterWidth + LayoutOptions.maximumContentWidth)
+        // The right edge of the content area: the gutter plus the maximum content width, 102 cells.
+        #expect(frame[2].plainText == "  │ let a = 1" + String(repeating: " ", count: 86) + "[a]")
     }
 
     // MARK: Sideways
@@ -210,6 +220,35 @@ struct ScreenFrameTests {
     }
 
     // MARK: Sizes
+
+    @Test func aNegativeTopWithACodeBlockLowInTheViewDoesNotTrap() {
+        let lines = (0..<30).map { index in
+            RenderedLine(content: StyledLine(spans: [Span(text: "line \(index)", style: .plain)]), sourceLine: index + 1,
+                         stop: nil, codeBlock: index >= 16 ? 0 : nil, table: nil, scrollsSideways: false)
+        }
+        var viewer = Viewer(layout: LaidOutDocument(lines: lines, codeBlocks: [], widestTableOverflow: 0))
+        viewer.state.top = -5
+        viewer.state.mode = .copyChoice(blocks: [0])
+        let frame = viewer.frame()
+        #expect(frame.count == 20)
+        #expect(frame[0].plainText == "")
+        #expect(frame[5].plainText == "  line 0")
+    }
+
+    @Test(arguments: [-5, 10_000])
+    func anOutOfRangeTopNeverTraps(top: Int) {
+        let modes: [Mode] = [.reading, .search(text: "x"), .outline(selected: 1), .copyChoice(blocks: [0, 1, 2])]
+        var viewer = Viewer(codeMarkdown + "\n\n" + sectionsMarkdown)
+        viewer.state.top = top
+        viewer.state.focus = .task(0)
+        viewer.state.searchText = "filler"
+        for mode in modes {
+            viewer.state.mode = mode
+            let frame = viewer.frame()
+            #expect(frame.count == 20)
+            #expect(frame.allSatisfy { $0.displayWidth <= 60 })
+        }
+    }
 
     static let sizes = [
         TerminalSize(columns: 1, rows: 1), TerminalSize(columns: 10, rows: 3),
