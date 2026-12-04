@@ -36,7 +36,10 @@ public enum TaskToggler {
         _ task: TaskReference, at url: URL, beforeWrite: () -> Void
     ) throws(ToggleError) -> Bool {
         let path = url.path
-        let descriptor = open(path, O_RDWR | O_CLOEXEC)
+        // O_NONBLOCK and O_NOCTTY stop a FIFO or device blocking the open or
+        // becoming the controlling terminal before fstat refuses it. Neither
+        // affects a regular file.
+        let descriptor = open(path, O_RDWR | O_CLOEXEC | O_NONBLOCK | O_NOCTTY)
         guard descriptor >= 0 else { throw ToggleError.fromOpen(errno: errno) }
         defer { close(descriptor) }
 

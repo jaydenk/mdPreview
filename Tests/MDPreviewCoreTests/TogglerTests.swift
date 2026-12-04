@@ -390,6 +390,15 @@ private func inode(of url: URL) throws -> UInt64 {
         }
     }
 
+    @Test func characterDeviceIsNotAFile() throws {
+        let task = TaskReference(index: 0, isChecked: false, lineText: "- [ ] a")
+        let outcome = resultWithin(seconds: 10) {
+            Result { () throws(ToggleError) in try TaskToggler.toggle(task, at: URL(fileURLWithPath: "/dev/null")) }
+        }
+        let result = try #require(outcome, "ticking a device did not return within 10 seconds")
+        #expect(throws: ToggleError.notAFile) { try result.get() }
+    }
+
     @Test func invalidUTF8IsRefusedAndTheFileUntouched() throws {
         try withTempDirectory { directory in
             let url = directory.appendingPathComponent("a.md")
