@@ -208,7 +208,7 @@ struct ViewState: Sendable, Equatable {
         case .character("["):
             moveFocus(forward: false, headingsOnly: true, document: document, layout: layout)
         case .character(" "), .enter:
-            if case .task(let index)? = focus { return [.toggle(taskIndex: index)] }
+            return toggleFocusedTask(in: layout)
         case .down, .character("j"):
             scroll(by: 1, in: layout)
         case .up, .character("k"):
@@ -254,6 +254,18 @@ struct ViewState: Sendable, Equatable {
             break
         }
         return []
+    }
+
+    /// Ticks the focused task only while the reader can see it. A focused task whose first line
+    /// is out of view (paged or searched away from; Space pages in `less`) is brought into view
+    /// as Tab places it, and nothing is ticked until the next press.
+    private mutating func toggleFocusedTask(in layout: LaidOutDocument) -> [Effect] {
+        guard case .task(let index)? = focus, let line = layout.lineIndex(of: .task(index)) else { return [] }
+        guard visibleLines(in: layout).contains(line) else {
+            focus(.task(index), line: line, in: layout)
+            return []
+        }
+        return [.toggle(taskIndex: index)]
     }
 
     private var pageStep: Int { max(1, viewportHeight - 1) }

@@ -243,6 +243,42 @@ struct ViewerTests {
         try await pty.quit()
     }
 
+    @Test("Space on a focused task paged out of view brings it back without ticking; Space again ticks it")
+    func spaceOnATaskOutOfView() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", sections)
+        let original = try Data(contentsOf: file)
+        let pty = try workspace.open([file.path])
+        try await pty.waitForScreen("the document") { $0.statusBar.contains("0/12 done") }
+        var offset = pty.offset
+        try pty.send("\t\t")  // Section 1, Task 1.
+        try await pty.waitForScreen(after: offset, "Task 1 focused") {
+            $0.row(containing: "[ ] Task 1")?.hasPrefix("> ") == true
+        }
+
+        offset = pty.offset
+        try pty.send("\u{1B}[6~")  // Page Down.
+        try await pty.waitForScreen(after: offset, "Task 1 out of view") {
+            $0.row(containing: "Task 1") == nil && $0.statusBar.contains("0/12 done")
+        }
+
+        offset = pty.offset
+        try pty.send(" ")
+        let back = try await pty.waitForScreen(after: offset, "Task 1 in view again") {
+            $0.row(containing: "[ ] Task 1")?.hasPrefix("> ") == true
+        }
+        #expect(back.statusBar.contains("0/12 done"))
+        #expect(try Data(contentsOf: file) == original)
+
+        offset = pty.offset
+        try pty.send(" ")
+        try await pty.waitForScreen(after: offset, "Task 1 ticked") { $0.statusBar.contains("1/12 done") }
+        let ticked = try Data(contentsOf: file)
+        #expect(differingByteCount(ticked, original) == 1)
+        #expect(ticked == Data(sections.replacingOccurrences(of: "- [ ] Task 1\n", with: "- [x] Task 1\n").utf8))
+        try await pty.quit()
+    }
+
     @Test("A file replaced between display and Space is not written, and the reader is told")
     func replacedBeforeSpace() async throws {
         let workspace = try Workspace()

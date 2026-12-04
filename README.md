@@ -44,7 +44,7 @@ swift run mdpreview --color=always README.md | less -R
 |---|---|
 | Tab / Shift-Tab | Next / previous stop: every heading and every checkbox, in document order |
 | `]` / `[` | Next / previous heading, skipping checkboxes |
-| Space or Enter | Tick or untick the focused checkbox |
+| Space or Enter | Tick or untick the focused checkbox; if it has been scrolled out of view, the first press brings it back into view and the next one ticks |
 | ↑ ↓ or `j` `k` | Scroll a line |
 | Page Up / Page Down (or Ctrl-F / Ctrl-B) | Scroll a page |
 | `g` `G` (or Home / End) | Top / bottom |

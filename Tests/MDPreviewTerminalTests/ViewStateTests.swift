@@ -218,11 +218,29 @@ struct ViewStateTests {
 
     // MARK: Ticking
 
-    @Test func spaceAndEnterOnAFocusedTaskToggleIt() {
+    @Test func spaceAndEnterOnAFocusedTaskToggleIt() throws {
         var viewer = Viewer(sectionsMarkdown)
+        viewer.state.top = try viewer.line(of: .task(2)) - 5
         viewer.state.focus = .task(2)
         #expect(viewer.press(.character(" ")) == [.toggle(taskIndex: 2)])
         #expect(viewer.press(.enter) == [.toggle(taskIndex: 2)])
+    }
+
+    @Test(arguments: [Key.character(" "), .enter])
+    func spaceOrEnterOnAFocusedTaskOutOfViewBringsItIntoViewFirst(key: Key) throws {
+        var viewer = Viewer(sectionsMarkdown)
+        let line = try viewer.line(of: .task(2))
+        viewer.state.focus = .task(2)
+        #expect(line >= viewer.state.viewportHeight, "the task starts out of view")
+        #expect(viewer.press(key) == [])
+        #expect(viewer.state.top == line - ViewState.focusRow, "placed as Tab places it")
+        #expect(viewer.press(key) == [.toggle(taskIndex: 2)])
+
+        // Above the view as well as below it.
+        viewer.state.top = line + 1
+        #expect(viewer.press(key) == [])
+        #expect(viewer.state.top == line - ViewState.focusRow)
+        #expect(viewer.press(key) == [.toggle(taskIndex: 2)])
     }
 
     @Test func spaceAndEnterOnAHeadingOrNoFocusDoNothing() {
