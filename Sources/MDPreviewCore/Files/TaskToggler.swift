@@ -42,14 +42,15 @@ public enum TaskToggler {
     /// state no longer matches the file, so ticking it again is refused.
     @discardableResult
     public static func toggle(_ task: TaskReference, at url: URL) throws(ToggleError) -> ToggleResult {
-        try toggle(task, at: url, beforeWrite: {})
+        try toggle(task, at: url, beforeWrite: {}, afterIdentityCheck: {})
     }
 
     /// Flips the task, calling `beforeWrite` after the file has been read and
-    /// verified and before the identity is checked again. Tests use it to change
-    /// the file at the last moment.
+    /// verified and before the identity is checked again, and
+    /// `afterIdentityCheck` after that check and before the final re-read of the
+    /// mark. Tests use them to change the file at the last moment.
     static func toggle(
-        _ task: TaskReference, at url: URL, beforeWrite: () -> Void
+        _ task: TaskReference, at url: URL, beforeWrite: () -> Void, afterIdentityCheck: () -> Void = {}
     ) throws(ToggleError) -> ToggleResult {
         let path = url.path
         // O_NONBLOCK and O_NOCTTY stop a FIFO or device blocking the open or
@@ -87,6 +88,13 @@ public enum TaskToggler {
         guard (try? FileIdentity(descriptor: descriptor)) == before,
             (try? FileIdentity(path: path)) == before
         else { throw .fileChanged }
+
+        afterIdentityCheck()
+
+        // The identity can miss a same-size edit within the volume's timestamp
+        // granule, so read back the bytes around the mark one last time.
+        let expected = bytes[bytes.startIndex + offset - 1 ... bytes.startIndex + offset + 1]
+        guard try readBytes(3, from: descriptor, at: offset - 1) == Array(expected) else { throw .fileChanged }
 
         let isChecked = !task.isChecked
         try writeByte(UInt8(ascii: isChecked ? "x" : " "), to: descriptor, at: offset)
@@ -140,6 +148,25 @@ public enum TaskToggler {
         }
         let mark = bytes[start + offset]
         return isChecked ? (mark == UInt8(ascii: "x") || mark == UInt8(ascii: "X")) : mark == UInt8(ascii: " ")
+    }
+
+    /// Reads up to `count` bytes at `offset` without moving the file position.
+    /// Fewer are returned if the file now ends sooner.
+    private static func readBytes(_ count: Int, from descriptor: Int32, at offset: Int) throws(ToggleError) -> [UInt8] {
+        var buffer = [UInt8](repeating: 0, count: count)
+        var filled = 0
+        while filled < count {
+            let read = buffer.withUnsafeMutableBytes {
+                pread(descriptor, $0.baseAddress! + filled, count - filled, off_t(offset + filled))
+            }
+            if read < 0 {
+                if errno == EINTR { continue }
+                throw .notWritable
+            }
+            if read == 0 { break }
+            filled += read
+        }
+        return Array(buffer[0..<filled])
     }
 
     private static func writeByte(_ byte: UInt8, to descriptor: Int32, at offset: Int) throws(ToggleError) {

@@ -350,6 +350,30 @@ private func inode(of url: URL) throws -> UInt64 {
         }
     }
 
+    /// A change the identity check cannot see, such as one inside a timestamp
+    /// granule on a coarse volume, is simulated by editing after that check. The
+    /// re-read of the bytes around the mark must still refuse the tick.
+    @Test(arguments: [
+        ("x", 3, "- [x] a\n- [ ] b\n"),  // someone else ticked the same task
+        ("(", 2, "- ( ] a\n- [ ] b\n"),  // the brackets are gone
+        (")", 4, "- [ ) a\n- [ ] b\n"),
+    ])
+    func editAfterTheIdentityCheckIsRefused(replacement: String, offset: Int, expected: String) throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("a.md")
+            try write("- [ ] a\n- [ ] b\n", to: url)
+            let task = try reference(0, in: "- [ ] a\n- [ ] b\n")
+
+            #expect(throws: ToggleError.fileChanged) {
+                try TaskToggler.toggle(task, at: url, beforeWrite: {}, afterIdentityCheck: {
+                    overwriteInPlace(replacement, at: offset, in: url, keepingModificationTime: true)
+                })
+            }
+
+            #expect(try Data(contentsOf: url) == Data(expected.utf8))
+        }
+    }
+
     @Test func replaceByRenameBeforeTheWriteIsRefused() throws {
         try withTempDirectory { directory in
             let url = directory.appendingPathComponent("a.md")
