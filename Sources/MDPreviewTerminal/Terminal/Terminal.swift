@@ -192,10 +192,15 @@ final class Terminal {
                 readsPaused = false
                 readSource?.resume()
             }
-        } else if let readSource, !readsPaused {
-            readsPaused = true
-            readSource.suspend()
+        } else {
+            pauseReads()
         }
+    }
+
+    private func pauseReads() {
+        guard let readSource, !readsPaused else { return }
+        readsPaused = true
+        readSource.suspend()
     }
 
     /// Raw mode, then the enter sequences (and mouse reporting if it was on).
@@ -207,6 +212,13 @@ final class Terminal {
     }
 
     private func readInput() {
+        // Input typed for the shell can make the terminal readable while this process is in the
+        // background, and this event can run before the SIGCONT handler has paused reading.
+        // A read from the background would stop the process with SIGTTIN, so pause instead.
+        guard isForeground else {
+            pauseReads()
+            return
+        }
         var buffer = [UInt8](repeating: 0, count: 4096)
         let count = read(descriptor, &buffer, buffer.count)
         if count > 0 {
