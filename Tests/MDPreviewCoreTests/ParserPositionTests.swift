@@ -1,0 +1,186 @@
+import Foundation
+import Testing
+@testable import MDPreviewCore
+
+// MARK: - Helpers
+
+private func lineIndex(_ text: String) -> LineIndex {
+    Array(text.utf8).withUnsafeBufferPointer { LineIndex($0) }
+}
+
+private func parse(_ markdown: String) -> Document {
+    MarkdownParser.parse(Data(markdown.utf8))
+}
+
+/// Every block in document order (a block before its children), written as
+/// `name@line`, so a whole tree's lines can be compared in one list.
+private func outline(_ blocks: [Block]) -> [String] {
+    blocks.flatMap { block in
+        ["\(block.kind.name)@\(block.line)"] + outline(block.children)
+    }
+}
+
+private extension Block.Kind {
+    var name: String {
+        switch self {
+        case .heading: "heading"
+        case .paragraph: "paragraph"
+        case .list: "list"
+        case .listItem: "listItem"
+        case .blockQuote: "blockQuote"
+        case .codeBlock: "codeBlock"
+        case .table: "table"
+        case .tableRow: "tableRow"
+        case .tableCell: "tableCell"
+        case .thematicBreak: "thematicBreak"
+        case .html: "html"
+        }
+    }
+}
+
+private func fixture(_ name: String) throws -> Data {
+    let url = try #require(Bundle.module.url(forResource: name, withExtension: "md", subdirectory: "Fixtures"))
+    return try Data(contentsOf: url)
+}
+
+// MARK: - LineIndex
+
+@Test func lineIndexWithTrailingNewline() {
+    let index = lineIndex("ab\ncd\n")
+    #expect(index.line(atOffset: 0) == 1)  // line start
+    #expect(index.line(atOffset: 1) == 1)  // mid-line
+    #expect(index.line(atOffset: 2) == 1)  // on the \n
+    #expect(index.line(atOffset: 3) == 2)  // next line start
+    #expect(index.line(atOffset: 5) == 2)  // on the final \n
+    #expect(index.line(atOffset: 6) == 2)  // end of file
+    #expect(index.lineCount == 2)
+    #expect(index.lineRange(containing: 1) == 0..<2)
+    #expect(index.lineRange(containing: 2) == 0..<2)
+    #expect(index.lineRange(containing: 4) == 3..<5)
+    #expect(index.lineRange(containing: 6) == 3..<5)
+}
+
+@Test func lineIndexWithoutTrailingNewline() {
+    let index = lineIndex("ab\ncd")
+    #expect(index.line(atOffset: 4) == 2)
+    #expect(index.line(atOffset: 5) == 2)  // end of file
+    #expect(index.lineCount == 2)
+    #expect(index.lineRange(containing: 5) == 3..<5)
+}
+
+@Test func lineIndexWithCRLF() {
+    let index = lineIndex("ab\r\ncd\r\n")
+    #expect(index.line(atOffset: 2) == 1)  // the \r
+    #expect(index.line(atOffset: 3) == 1)  // the \n
+    #expect(index.line(atOffset: 4) == 2)
+    #expect(index.line(atOffset: 8) == 2)  // end of file
+    #expect(index.lineRange(containing: 0) == 0..<2)
+    #expect(index.lineRange(containing: 3) == 0..<2)
+    #expect(index.lineRange(containing: 4) == 4..<6)
+}
+
+@Test func lineIndexWithLoneCRAndBlankLines() {
+    // A lone \r ends a line, as it does for CommonMark and md4c.
+    let index = lineIndex("a\rb\n\nc")
+    #expect(index.line(atOffset: 2) == 2)
+    #expect(index.line(atOffset: 4) == 3)  // the blank line
+    #expect(index.lineRange(containing: 4) == 4..<4)
+    #expect(index.line(atOffset: 5) == 4)
+    #expect(index.lineCount == 4)
+}
+
+@Test func lineIndexOfEmptyInput() {
+    let index = lineIndex("")
+    #expect(index.line(atOffset: 0) == 1)
+    #expect(index.lineRange(containing: 0) == 0..<0)
+    #expect(index.lineCount == 1)
+}
+
+// MARK: - Block lines
+
+@Test func blockLinesInFixture() throws {
+    let document = MarkdownParser.parse(try fixture("positions"))
+    #expect(outline(document.blocks) == [
+        "heading@1",
+        "paragraph@3",
+        "list@6",
+        "listItem@6", "paragraph@6",
+        "list@7",
+        "listItem@7", "paragraph@7",
+        "listItem@8", "paragraph@8",
+        "listItem@9", "paragraph@9",
+        "blockQuote@11", "paragraph@11",
+        "table@13",
+        "tableRow@13", "tableCell@13", "tableCell@13",
+        "tableRow@15", "tableCell@15", "tableCell@15",
+        "tableRow@16", "tableCell@16", "tableCell@16",
+        "codeBlock@18",  // with a language: the opening fence
+        "codeBlock@22",  // without a language: the opening fence
+        "codeBlock@26",  // indented
+        "paragraph@30",  // after a blank-line gap
+    ])
+}
+
+@Test func fencedCodeStartingWithBlankLines() {
+    #expect(outline(parse("para\n\n```\n\n\ncode\n```\n").blocks) == ["paragraph@1", "codeBlock@3"])
+}
+
+@Test func blocksThatBeginWithAFenceTakeItsLine() {
+    #expect(outline(parse("text\n\n> ```\n> code\n> ```\n").blocks) == [
+        "paragraph@1", "blockQuote@3", "codeBlock@3",
+    ])
+}
+
+@Test func emptyTaskItemTakesTheLineOfItsMark() {
+    #expect(outline(parse("text\n\n- [ ]\n- [x] done\n").blocks) == [
+        "paragraph@1", "list@3", "listItem@3", "listItem@4", "paragraph@4",
+    ])
+}
+
+@Test func blocksWithoutTextAreApproximated() {
+    // Thematic breaks carry no text, so each takes one line past the later of
+    // the last text seen and its previous sibling. The true lines here are
+    // 3 and 5; the approximation gives 2 and 3. The last line of the file caps it.
+    #expect(outline(parse("text\n\n---\n\n***\n").blocks) == ["paragraph@1", "thematicBreak@2", "thematicBreak@3"])
+    #expect(outline(parse("text\n***").blocks) == ["paragraph@1", "thematicBreak@2"])
+    #expect(outline(parse("***\n").blocks) == ["thematicBreak@1"])
+}
+
+@Test func crlfLines() {
+    #expect(outline(parse("# A\r\n\r\ntext\r\n").blocks) == ["heading@1", "paragraph@3"])
+}
+
+// MARK: - Headings
+
+@Test func headingsOutline() {
+    let document = parse("# A\n\ntext\n\n## B\n\n# A\n")
+    #expect(document.headings == [
+        Heading(index: 0, level: 1, text: "A", anchor: "a", line: 1, ownTasks: 0..<0, rolledUpTasks: 0..<0),
+        Heading(index: 1, level: 2, text: "B", anchor: "b", line: 5, ownTasks: 0..<0, rolledUpTasks: 0..<0),
+        Heading(index: 2, level: 1, text: "A", anchor: "a-1", line: 7, ownTasks: 0..<0, rolledUpTasks: 0..<0),
+    ])
+}
+
+@Test func headingTextIsPlain() {
+    let document = parse("## *Styled* `code` [link](x)\n")
+    #expect(document.headings.map(\.text) == ["Styled code link"])
+    #expect(document.headings.map(\.anchor) == ["styled-code-link"])
+}
+
+@Test func documentWithoutHeadings() {
+    #expect(parse("just text\n").headings.isEmpty)
+}
+
+@Test(arguments: [
+    ("Hello, World!", "hello-world"),
+    ("Task 1: Parser", "task-1-parser"),
+    ("snake_case & kebab-case", "snake_case--kebab-case"),
+    ("Čaj 茶", "čaj-茶"),
+])
+func anchorRule(text: String, anchor: String) {
+    #expect(parse("# \(text)\n").headings.map(\.anchor) == [anchor])
+}
+
+@Test func punctuationOnlyHeadingsGetUniqueAnchors() {
+    #expect(parse("# !!!\n\n# ???\n\n# ...\n").headings.map(\.anchor) == ["", "-1", "-2"])
+}

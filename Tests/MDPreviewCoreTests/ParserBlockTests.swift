@@ -247,9 +247,9 @@ private func item(_ children: Block...) -> Block {
 @Test func builderKeepsBlocksBuiltSoFarWhenParsingStops() {
     // md4c stops calling back when it aborts; the open frames must still be
     // closed into blocks rather than lost.
-    let builder = ModelBuilder()
+    let builder = ModelBuilder(source: UnsafeBufferPointer(start: nil, count: 0))
     builder.enterBlock(MD_BLOCK_DOC, nil)
     builder.enterBlock(MD_BLOCK_P, nil)
     Array("half".utf8).withUnsafeBufferPointer { builder.text(MD_TEXT_NORMAL, $0) }
-    #expect(builder.finish() == [paragraph(.text("half"))])
+    #expect(builder.finish().blocks.map(\.withoutLines) == [paragraph(.text("half"))])
 }

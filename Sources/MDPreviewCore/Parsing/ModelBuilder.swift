@@ -7,6 +7,18 @@ import CMD4C
 /// it into a value and appends that to whatever encloses it. Block and span
 /// types the model has no case for are transparent: their contents are kept
 /// and the wrapper is dropped.
+///
+/// md4c reports no block positions, so each block's line is derived from the
+/// pointers md4c hands back. A pointer into the source buffer gives a line;
+/// md4c's own static strings, such as the `\n` it sends for a line break,
+/// lie outside the buffer and are ignored. A block takes the line of the
+/// first such pointer seen while it is open: usually its first text, the
+/// mark of a task item, or the info string of a code fence. A fenced code
+/// block resolved by its text takes the line of its opening fence instead.
+/// A block left without any, such as a thematic break or an empty item, is
+/// given one line past the later of the last text seen and its previous
+/// sibling. That is an approximation: blank lines before such a block are
+/// not counted.
 final class ModelBuilder {
     /// md4c's callbacks, forwarding to the `ModelBuilder` passed as `userdata`.
     static func makeParser(flags: UInt32) -> MD_PARSER {
@@ -42,8 +54,23 @@ final class ModelBuilder {
         )
     }
 
+    init(source: UnsafeBufferPointer<UInt8>) {
+        sourceStart = source.baseAddress.map { UInt(bitPattern: $0) } ?? 0
+        sourceCount = source.count
+        lineIndex = LineIndex(source)
+    }
+
     // MARK: State
 
+    /// The address and size of the buffer being parsed. Only compared with
+    /// md4c's pointers, never read through, so the builder may outlive it.
+    private let sourceStart: UInt
+    private let sourceCount: Int
+    private let lineIndex: LineIndex
+    /// The line of the last pointer into the source md4c handed back.
+    private var lastLine = 0
+    private var headings: [Heading] = []
+    private var anchors = AnchorGenerator()
     /// Open blocks, innermost last. The bottom frame is the document root
     /// and is never popped.
     private var blocks: [BlockFrame] = [BlockFrame(kind: .container)]
@@ -78,8 +105,12 @@ final class ModelBuilder {
         case MD_BLOCK_QUOTE:
             kind = .blockQuote
         case MD_BLOCK_CODE:
-            let language = detail.map { decode($0.load(as: MD_BLOCK_CODE_DETAIL.self).lang) }
-            kind = .codeBlock(language: language?.isEmpty == false ? language : nil)
+            let code = detail?.load(as: MD_BLOCK_CODE_DETAIL.self)
+            let language = code.map { decode($0.lang) }
+            kind = .codeBlock(
+                language: language?.isEmpty == false ? language : nil,
+                isFenced: (code?.fence_char ?? 0) != 0
+            )
         case MD_BLOCK_HTML:
             kind = .html
         case MD_BLOCK_TABLE:
@@ -102,6 +133,15 @@ final class ModelBuilder {
             kind = .container
         }
         blocks.append(BlockFrame(kind: kind))
+
+        // The mark of a task item and the info string of a code fence lie on
+        // the block's first line, whether or not any text follows.
+        if type == MD_BLOCK_LI, let item = detail?.load(as: MD_BLOCK_LI_DETAIL.self), item.is_task != 0 {
+            resolveOpenBlocks(atOffset: Int(item.task_mark_offset))
+        } else if type == MD_BLOCK_CODE, let info = detail?.load(as: MD_BLOCK_CODE_DETAIL.self).info,
+                  let offset = sourceOffset(of: info.text) {
+            resolveOpenBlocks(atOffset: offset)
+        }
     }
 
     func leaveBlock(_ type: MD_BLOCKTYPE) {
@@ -144,6 +184,67 @@ final class ModelBuilder {
     }
 
     func text(_ type: MD_TEXTTYPE, _ bytes: UnsafeBufferPointer<UInt8>) {
+        guard let offset = sourceOffset(of: bytes.baseAddress) else {
+            appendText(type, bytes)
+            return
+        }
+        let line = lineIndex.line(atOffset: offset)
+        var startLine = line
+        let innermost = blocks[blocks.count - 1]
+        if innermost.line == 0, case .codeBlock(_, isFenced: true) = innermost.kind {
+            // The fence is the line above the first code line. Blank code
+            // lines before this text came as `\n`s from outside the source.
+            startLine = line - 1 - innermost.verbatim.count(where: { $0 == UInt8(ascii: "\n") })
+        }
+        appendText(type, bytes)
+        resolveOpenBlocks(toLine: max(startLine, 1))
+        lastLine = line
+    }
+
+    /// Closes anything still open and returns the document's blocks and
+    /// headings. md4c leaves frames open when it stops early; they are kept,
+    /// not lost.
+    func finish() -> (blocks: [Block], headings: [Heading]) {
+        closeAllSpans()
+        while blocks.count > 1 {
+            closeImplicitParagraph()
+            if blocks.count > 1 {
+                closeBlock()
+            }
+        }
+        return (blocks[0].children, headings)
+    }
+
+    // MARK: Lines
+
+    /// The offset of `pointer` in the source, or nil if it points elsewhere.
+    private func sourceOffset(of pointer: UnsafeRawPointer?) -> Int? {
+        guard let pointer else { return nil }
+        let address = UInt(bitPattern: pointer)
+        guard address >= sourceStart, address - sourceStart < UInt(sourceCount) else { return nil }
+        return Int(address - sourceStart)
+    }
+
+    private func resolveOpenBlocks(atOffset offset: Int) {
+        guard offset < sourceCount else { return }
+        let line = lineIndex.line(atOffset: offset)
+        resolveOpenBlocks(toLine: line)
+        lastLine = line
+    }
+
+    /// Gives `line` to every open block still without one, innermost
+    /// outwards. Blocks open outside a resolved block are resolved already.
+    private func resolveOpenBlocks(toLine line: Int) {
+        var index = blocks.count - 1
+        while index > 0, blocks[index].line == 0 {
+            blocks[index].line = line
+            index -= 1
+        }
+    }
+
+    // MARK: Content
+
+    private func appendText(_ type: MD_TEXTTYPE, _ bytes: UnsafeBufferPointer<UInt8>) {
         if spans.isEmpty, blocks[blocks.count - 1].kind.isVerbatim {
             if type == MD_TEXT_NULLCHAR {
                 blocks[blocks.count - 1].verbatim.append(contentsOf: replacementCharacter)
@@ -166,19 +267,6 @@ final class ModelBuilder {
         default:
             appendToContent { $0.appendText(bytes) }
         }
-    }
-
-    /// Closes anything still open and returns the document's blocks. md4c
-    /// leaves frames open when it stops early; they are kept, not lost.
-    func finish() -> [Block] {
-        closeAllSpans()
-        while blocks.count > 1 {
-            closeImplicitParagraph()
-            if blocks.count > 1 {
-                closeBlock()
-            }
-        }
-        return blocks[0].children
     }
 
     // MARK: Frames
@@ -211,6 +299,10 @@ final class ModelBuilder {
     private func closeBlock() {
         guard blocks.count > 1 else { return }
         var frame = blocks.removeLast()
+        if frame.line == 0 {
+            let previousLine = blocks[blocks.count - 1].children.last?.line ?? 0
+            frame.line = min(max(lastLine, previousLine) + 1, lineIndex.lineCount)
+        }
         let kind: Block.Kind
         switch frame.kind {
         case .container:
@@ -219,14 +311,25 @@ final class ModelBuilder {
         case .paragraph:
             kind = .paragraph(frame.content.finish())
         case let .heading(level, headingIndex):
-            kind = .heading(level: level, content: frame.content.finish(), headingIndex: headingIndex)
+            let content = frame.content.finish()
+            let text = content.plainText
+            headings.append(Heading(
+                index: headingIndex,
+                level: level,
+                text: text,
+                anchor: anchors.anchor(for: text),
+                line: frame.line,
+                ownTasks: 0..<0,
+                rolledUpTasks: 0..<0
+            ))
+            kind = .heading(level: level, content: content, headingIndex: headingIndex)
         case let .list(ordered, start, isTight):
             kind = .list(ordered: ordered, start: start, isTight: isTight)
         case .listItem:
             kind = .listItem(taskIndex: nil)
         case .blockQuote:
             kind = .blockQuote
-        case .codeBlock(let language):
+        case .codeBlock(let language, _):
             kind = .codeBlock(language: language, text: String(decoding: frame.verbatim, as: UTF8.self))
         case .html:
             kind = .html(String(decoding: frame.verbatim, as: UTF8.self))
@@ -239,7 +342,7 @@ final class ModelBuilder {
         case .thematicBreak:
             kind = .thematicBreak
         }
-        blocks[blocks.count - 1].children.append(Block(line: 0, kind: kind, children: frame.children))
+        blocks[blocks.count - 1].children.append(Block(line: frame.line, kind: kind, children: frame.children))
     }
 
     private func closeSpan() {
@@ -293,7 +396,7 @@ private struct BlockFrame {
         case list(ordered: Bool, start: Int, isTight: Bool)
         case listItem
         case blockQuote
-        case codeBlock(language: String?)
+        case codeBlock(language: String?, isFenced: Bool)
         case html
         case table
         case tableRow(isHeader: Bool)
@@ -316,6 +419,8 @@ private struct BlockFrame {
     }
 
     var kind: Kind
+    /// The 1-based source line the block starts on; 0 until resolved.
+    var line = 0
     /// True for a paragraph the builder opened around tight list item text.
     var isImplicit = false
     var children: [Block] = []

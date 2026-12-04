@@ -2,13 +2,16 @@
 public struct Document: Sendable, Equatable {
     /// The top-level blocks, in document order.
     public var blocks: [Block]
+    /// Every heading, in document order.
+    public var headings: [Heading]
     /// The size of the parsed input in bytes.
     public var byteCount: Int
 }
 
 /// A block-level element and the blocks it contains.
 public struct Block: Sendable, Equatable {
-    /// The 1-based source line the block starts on; 0 while unresolved.
+    /// The 1-based source line the block starts on. A block with no text of
+    /// its own, such as a thematic break, gets an approximate line.
     public var line: Int
     public var kind: Kind
     /// Nested blocks. Inline content lives in `kind`, not here.
