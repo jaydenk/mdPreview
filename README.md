@@ -2,6 +2,10 @@
 
 mdPreview shows Markdown files as a rendered preview and lets you tick task list items in place, changing exactly one byte of the file. This repository currently holds only the Swift core library (`MDPreviewCore`); the terminal tool and the app are not built yet.
 
+## What the core provides
+
+- Highlight: turns a code string and a language tag into tokens using the vendored highlight.js 11.12.0, run in JavaScriptCore (`Highlighter`). The scripts are embedded in the library, so there is no resource bundle.
+
 ## Build
 
 ```sh
