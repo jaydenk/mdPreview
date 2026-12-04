@@ -269,6 +269,21 @@ private func inode(of url: URL) throws -> UInt64 {
         }
     }
 
+    @Test func sameSizeEditBeforeTheWriteIsRefused() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("a.md")
+            try write("- [ ] a\n- [ ] b\n", to: url)
+            let task = try reference(0, in: "- [ ] a\n- [ ] b\n")
+
+            // Another program ticks the second task in place: same inode, same length.
+            #expect(throws: ToggleError.fileChanged) {
+                try TaskToggler.toggle(task, at: url, beforeWrite: { overwriteInPlace("x", at: 11, in: url) })
+            }
+
+            #expect(try Data(contentsOf: url) == Data("- [ ] a\n- [x] b\n".utf8))
+        }
+    }
+
     @Test func replaceByRenameBeforeTheWriteIsRefused() throws {
         try withTempDirectory { directory in
             let url = directory.appendingPathComponent("a.md")
