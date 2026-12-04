@@ -15,14 +15,19 @@ public enum LoadError: Error, Equatable, Sendable {
 /// A snapshot of a file's identity: which file it is and the state it was in.
 ///
 /// Two snapshots are equal only if the same file (device and inode) has the
-/// same size and modification time. Replacing a file by renaming a new one
-/// over it changes the inode; editing it in place changes the size or time.
+/// same size, modification time and change time. Replacing a file by renaming
+/// a new one over it changes the inode; editing it in place changes the size
+/// or times. The change time matters because, unlike the modification time, it
+/// cannot be set back from user space, so an edit that keeps the size and
+/// restores the modification time is still seen.
 public struct FileIdentity: Sendable, Equatable {
     public var device: UInt64
     public var inode: UInt64
     public var size: Int64
     public var modifiedSeconds: Int
     public var modifiedNanoseconds: Int
+    public var changedSeconds: Int
+    public var changedNanoseconds: Int
 
     /// Reads the identity of an open file with `fstat`.
     public init(descriptor: Int32) throws(LoadError) {
@@ -45,6 +50,8 @@ public struct FileIdentity: Sendable, Equatable {
         size = Int64(info.st_size)
         modifiedSeconds = Int(info.st_mtimespec.tv_sec)
         modifiedNanoseconds = Int(info.st_mtimespec.tv_nsec)
+        changedSeconds = Int(info.st_ctimespec.tv_sec)
+        changedNanoseconds = Int(info.st_ctimespec.tv_nsec)
     }
 }
 

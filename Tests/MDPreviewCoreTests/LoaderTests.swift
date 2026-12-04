@@ -119,6 +119,24 @@ import Testing
         }
     }
 
+    @Test func sameSizeEditThatRestoresTheModificationTimeChangesIdentity() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("a.md")
+            try write("# One\n", to: url)
+            let before = try FileIdentity(path: url.path)
+
+            overwriteInPlace("T", at: 2, in: url, keepingModificationTime: true)
+            let after = try FileIdentity(path: url.path)
+
+            #expect(try Data(contentsOf: url) == Data("# Tne\n".utf8))
+            #expect(after.inode == before.inode)
+            #expect(after.size == before.size)
+            #expect(after.modifiedSeconds == before.modifiedSeconds)
+            #expect(after.modifiedNanoseconds == before.modifiedNanoseconds)
+            #expect(after != before)
+        }
+    }
+
     @Test func replaceByRenameChangesInode() throws {
         try withTempDirectory { directory in
             let url = directory.appendingPathComponent("a.md")

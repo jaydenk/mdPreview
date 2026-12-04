@@ -284,6 +284,29 @@ private func inode(of url: URL) throws -> UInt64 {
         }
     }
 
+    @Test func sameSizeEditThatRestoresTheModificationTimeIsRefused() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("a.md")
+            try write("- [ ] a\n- [ ] b\n", to: url)
+            let task = try reference(0, in: "- [ ] a\n- [ ] b\n")
+            let original = try FileIdentity(path: url.path)
+
+            #expect(throws: ToggleError.fileChanged) {
+                try TaskToggler.toggle(task, at: url, beforeWrite: {
+                    overwriteInPlace("x", at: 11, in: url, keepingModificationTime: true)
+                })
+            }
+
+            #expect(try Data(contentsOf: url) == Data("- [ ] a\n- [x] b\n".utf8))
+            // The edit really did hide itself from size, inode and modification time.
+            let edited = try FileIdentity(path: url.path)
+            #expect(edited.inode == original.inode)
+            #expect(edited.size == original.size)
+            #expect(edited.modifiedSeconds == original.modifiedSeconds)
+            #expect(edited.modifiedNanoseconds == original.modifiedNanoseconds)
+        }
+    }
+
     @Test func replaceByRenameBeforeTheWriteIsRefused() throws {
         try withTempDirectory { directory in
             let url = directory.appendingPathComponent("a.md")
