@@ -22,6 +22,19 @@ enum Mode: Sendable, Equatable {
     case copyChoice(blocks: [Int])
 }
 
+/// Where the view is, kept across a new layout (a resize or a reload) by `ViewState.adopt`.
+struct ViewAnchor: Sendable, Equatable {
+    /// The source line of the rendered line at the top.
+    var sourceLine: Int
+    /// How many rendered lines into that source line's run of lines the top is.
+    var offset: Int
+    /// The screen row of the focused stop's first line, when it is visible.
+    var focusRow: Int?
+    /// The source line of the focused stop's first line, when it has one: where to look for a
+    /// replacement focus if the stop is gone.
+    var focusSourceLine: Int?
+}
+
 /// The viewer's state and its reducer. Pure: no input or output, no clocks.
 struct ViewState: Sendable, Equatable {
     /// Cells moved by one press of left or right.
@@ -81,21 +94,54 @@ struct ViewState: Sendable, Equatable {
         }
     }
 
-    /// Re-fit after a resize or a new layout, keeping `sourceLine` at the top
-    /// and the focus where it still exists.
+    /// Re-fit after a resize or a new layout, keeping the reader's place and the focus where it
+    /// still exists.
     ///
     /// `previousFocus.text` is what `focusText(of:in:)` gave for the stop in the previous
-    /// document. The focus stays on the same stop when the new document's stop with that index
-    /// has the same text (a task's tick mark is ignored, so ticking keeps the focus); otherwise
-    /// it moves to the nearest stop at or after `line`.
+    /// document. The focus is re-found when the new document's stop with the same index has the
+    /// same text (a task's tick mark is ignored, so ticking keeps the focus). Otherwise it moves
+    /// to the stop of the same kind at the old index if there is one, else to the nearest stop at
+    /// or after the old focus's source line.
+    ///
+    /// The view is placed, in order:
+    /// 1. with a re-found focus that was visible (`anchor.focusRow`), so that stop's first line is
+    ///    on the same screen row, which holds even when lines were inserted or removed above;
+    /// 2. otherwise `anchor.offset` lines into the run of lines with `anchor.sourceLine`, or at
+    ///    the first line after it when that source line has no lines now.
+    /// `top` is then clamped. A focus found only by the fallback never moves the view.
     mutating func adopt(layout: LaidOutDocument, document: Document,
-                        keepingSourceLine line: Int, previousFocus: (stop: Stop, text: String)?) {
+                        keeping anchor: ViewAnchor, previousFocus: (stop: Stop, text: String)?) {
         let stopLines = StopLines(layout)
-        top = layout.lines.isEmpty ? 0 : clampedTop(layout.firstLineIndex(atOrAfterSourceLine: line), in: layout)
-        sideways = min(max(sideways, 0), max(layout.widestTableOverflow, 0))
-        focus = previousFocus.flatMap { previous in
-            refocus(previous, line: line, document: document, stopLines: stopLines)
+        var refound: Stop?
+        if let previous = previousFocus {
+            if stopLines.index(of: previous.stop) != nil,
+               let text = Self.focusText(of: previous.stop, in: document),
+               Self.sameStopText(text, previous.text, isTask: previous.stop.isTask) {
+                refound = previous.stop
+                focus = previous.stop
+            } else {
+                focus = fallbackFocus(for: previous.stop, near: anchor.focusSourceLine ?? anchor.sourceLine,
+                                      document: document, stopLines: stopLines)
+            }
+        } else {
+            focus = nil
         }
+
+        if layout.lines.isEmpty {
+            top = 0
+        } else if let refound, let row = anchor.focusRow, let line = stopLines.index(of: refound) {
+            top = clampedTop(line - row, in: layout)
+        } else {
+            let first = layout.firstLineIndex(atOrAfterSourceLine: anchor.sourceLine)
+            var offset = 0
+            if layout.lines[first].sourceLine == anchor.sourceLine {
+                let run = layout.lines[first...].prefix { $0.sourceLine == anchor.sourceLine }.count
+                offset = min(max(anchor.offset, 0), run - 1)
+            }
+            top = clampedTop(first + offset, in: layout)
+        }
+
+        sideways = min(max(sideways, 0), max(layout.widestTableOverflow, 0))
         switch mode {
         case .outline(let selected):
             mode = document.headings.isEmpty ? .reading : .outline(selected: min(selected, document.headings.count - 1))
@@ -106,18 +152,32 @@ struct ViewState: Sendable, Equatable {
         }
     }
 
-    /// The source line currently at the top of the view; 1 when there are no lines.
-    func topSourceLine(in layout: LaidOutDocument) -> Int {
-        guard !layout.lines.isEmpty else { return 1 }
-        return layout.lines[min(max(top, 0), layout.lines.count - 1)].sourceLine
+    /// Where the view is, for putting it back after a new layout with `adopt`.
+    func anchor(in layout: LaidOutDocument) -> ViewAnchor {
+        guard !layout.lines.isEmpty else { return ViewAnchor(sourceLine: 1, offset: 0, focusRow: nil) }
+        let index = topLineIndex(in: layout)
+        let sourceLine = layout.lines[index].sourceLine
+        var anchor = ViewAnchor(sourceLine: sourceLine,
+                                offset: index - layout.firstLineIndex(atOrAfterSourceLine: sourceLine),
+                                focusRow: nil)
+        if let focus, let line = StopLines(layout).index(of: focus) {
+            anchor.focusSourceLine = layout.lines[line].sourceLine
+            if visibleLines(in: layout).contains(line) { anchor.focusRow = line - top }
+        }
+        return anchor
     }
 
     /// The heading of the section at the top of the view: the nearest heading at or above the
     /// top line's source line, or nil before the first heading.
     func sectionHeading(in document: Document, layout: LaidOutDocument) -> Heading? {
         guard !layout.lines.isEmpty else { return nil }
-        let line = topSourceLine(in: layout)
+        let line = layout.lines[topLineIndex(in: layout)].sourceLine
         return document.headings.last { $0.line <= line }
+    }
+
+    /// `top` limited to the layout's lines. Precondition: the layout has lines.
+    private func topLineIndex(in layout: LaidOutDocument) -> Int {
+        min(max(top, 0), layout.lines.count - 1)
     }
 
     /// The text that identifies a stop across reloads: a heading's text or a task's source line.
@@ -234,12 +294,14 @@ struct ViewState: Sendable, Equatable {
         top = clampedTop(line - Self.focusRow, in: layout)
     }
 
-    private func refocus(_ previous: (stop: Stop, text: String), line: Int, document: Document,
-                         stopLines: StopLines) -> Stop? {
-        if stopLines.index(of: previous.stop) != nil, let text = Self.focusText(of: previous.stop, in: document),
-           Self.sameStopText(text, previous.text, isTask: previous.stop.isTask) {
-            return previous.stop
+    /// The stop of the same kind at the old index when it is rendered, else the nearest
+    /// rendered stop at or after `line`, else the last rendered stop.
+    private func fallbackFocus(for previous: Stop, near line: Int, document: Document, stopLines: StopLines) -> Stop? {
+        let exists = switch previous {
+        case .heading(let index): document.headings.indices.contains(index)
+        case .task(let index): document.tasks.indices.contains(index)
         }
+        if exists, stopLines.index(of: previous) != nil { return previous }
         let candidates = document.stops.filter { stopLines.index(of: $0) != nil }
         return candidates.first { Self.sourceLine(of: $0, in: document) >= line } ?? candidates.last
     }

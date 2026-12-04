@@ -602,26 +602,116 @@ struct ViewStateTests {
 
     // MARK: Adopting a new layout
 
+    /// A wrapped paragraph and an eight-line code block between fillers, long enough to scroll.
+    private static let blocksMarkdown = filler(1...3) + "\n\n" + Array(repeating: "word", count: 80).joined(separator: " ")
+        + "\n\n```\n" + (1...8).map { "code \($0)" }.joined(separator: "\n") + "\n```\n\n" + filler(4...30)
+
+    private static let unpositioned = ViewAnchor(sourceLine: 1, offset: 0, focusRow: nil)
+
+    /// Adopting the layout already on screen, with its own anchor, leaves the view where it is.
+    private static func expectRoundTrip(top: Int, in viewer: Viewer, sourceLocation: SourceLocation = #_sourceLocation) {
+        var viewer = viewer
+        viewer.state.top = top
+        viewer.state.adopt(layout: viewer.layout, document: viewer.document,
+                           keeping: viewer.state.anchor(in: viewer.layout), previousFocus: nil)
+        #expect(viewer.state.top == top, sourceLocation: sourceLocation)
+    }
+
+    @Test func adoptRoundTripsMidParagraph() throws {
+        let viewer = Viewer(Self.blocksMarkdown)
+        let first = try #require(viewer.layout.lines.firstIndex { $0.content.plainText.hasPrefix("word") })
+        #expect(viewer.layout.lines[first + 3].content.plainText.hasPrefix("word"))
+        Self.expectRoundTrip(top: first + 2, in: viewer)
+    }
+
+    @Test func adoptRoundTripsOnTheFifthLineOfACodeBlock() throws {
+        let viewer = Viewer(Self.blocksMarkdown)
+        let first = try #require(viewer.layout.lines.firstIndex { $0.codeBlock == 0 })
+        #expect(viewer.layout.lines[first + 4].content.plainText == "│ code 5")
+        Self.expectRoundTrip(top: first + 4, in: viewer)
+    }
+
+    @Test func adoptRoundTripsOnTheBlankLineAfterABlock() throws {
+        let viewer = Viewer(Self.blocksMarkdown)
+        let last = try #require(viewer.layout.lines.lastIndex { $0.content.plainText.hasPrefix("word") })
+        #expect(viewer.layout.lines[last + 1].content.plainText.isEmpty)
+        Self.expectRoundTrip(top: last + 1, in: viewer)
+    }
+
     @Test func adoptKeepsTheSourceLineAtTheTopAcrossWidths() throws {
-        var viewer = Viewer(sectionsMarkdown)
-        viewer.state.top = try viewer.line(of: .task(2))
-        let sourceLine = viewer.state.topSourceLine(in: viewer.layout)
+        var viewer = Viewer(Self.blocksMarkdown)
+        let first = try #require(viewer.layout.lines.firstIndex { $0.content.plainText.hasPrefix("word") })
+        viewer.state.top = first + 1
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        #expect(anchor.offset == 1)
         let narrow = Viewer.layOut(viewer.document, columns: 30)
-        #expect(narrow.lineIndex(of: .task(2)) != viewer.layout.lineIndex(of: .task(2)))
         viewer.state.size = TerminalSize(columns: 30, rows: 20)
-        viewer.state.adopt(layout: narrow, document: viewer.document, keepingSourceLine: sourceLine, previousFocus: nil)
-        #expect(narrow.lines[viewer.state.top].sourceLine == sourceLine)
-        #expect(narrow.lines[viewer.state.top - 1].sourceLine < sourceLine)
-        #expect(viewer.state.topSourceLine(in: narrow) == sourceLine)
+        viewer.state.adopt(layout: narrow, document: viewer.document, keeping: anchor, previousFocus: nil)
+        #expect(narrow.lines[viewer.state.top].sourceLine == anchor.sourceLine)
+        #expect(viewer.state.top == narrow.firstLineIndex(atOrAfterSourceLine: anchor.sourceLine) + 1)
+    }
+
+    @Test func anchorRecordsTheVisibleFocusRow() throws {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.state.focus = .task(0)
+        #expect(viewer.state.anchor(in: viewer.layout).focusRow == (try viewer.line(of: .task(0))))
+        viewer.state.focus = .task(4)
+        #expect(viewer.state.anchor(in: viewer.layout).focusRow == nil)
+    }
+
+    @Test func adoptKeepsAVisibleFocusOnItsScreenRowWhenLinesAreInsertedAbove() throws {
+        var viewer = Viewer(sectionsMarkdown)
+        let task = try viewer.line(of: .task(2))
+        viewer.state.top = task - 7
+        viewer.state.focus = .task(2)
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        #expect(anchor.focusRow == 7)
+        let inserted = sectionsMarkdown.replacingOccurrences(
+            of: "Filler 1.", with: "Inserted one.\nInserted two.\nInserted three.\n\nFiller 1.")
+        let new = Viewer(inserted)
+        viewer.state.adopt(layout: new.layout, document: new.document, keeping: anchor,
+                           previousFocus: (stop: .task(2), text: "- [ ] three"))
+        #expect(viewer.state.focus == .task(2))
+        #expect(try new.line(of: .task(2)) - viewer.state.top == 7)
+    }
+
+    @Test func adoptPositionsBySourceLineWhenTheFocusedTaskWasRemoved() throws {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.state.top = try #require(viewer.layout.lines.firstIndex { $0.content.plainText == "Filler 12." })
+        viewer.state.focus = .task(2)
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        #expect(anchor.focusRow != nil)
+        let removed = Viewer(sectionsMarkdown.replacingOccurrences(of: "- [ ] three\n\n", with: ""))
+        viewer.state.adopt(layout: removed.layout, document: removed.document, keeping: anchor,
+                           previousFocus: (stop: .task(2), text: "- [ ] three"))
+        #expect(removed.layout.lines[viewer.state.top].content.plainText == "Filler 12.")
+        // The same kind of stop at the old index still exists, so the focus moves to it.
+        #expect(viewer.state.focus == .task(2))
+        #expect(removed.document.tasks[2].lineText == "- [ ] four")
+    }
+
+    @Test func adoptFocusesTheNearestStopAfterTheOldFocusWhenItsIndexIsGone() throws {
+        var viewer = Viewer(sectionsMarkdown)
+        let five = try viewer.line(of: .task(4))
+        viewer.state.top = five - 5
+        viewer.state.focus = .task(4)
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        let topText = viewer.layout.lines[five - 5].content.plainText
+        let changed = Viewer(sectionsMarkdown.replacingOccurrences(of: "- [x] five", with: "- five") + "\n\n## Delta")
+        #expect(changed.document.tasks.count == 4)
+        viewer.state.adopt(layout: changed.layout, document: changed.document, keeping: anchor,
+                           previousFocus: (stop: .task(4), text: "- [x] five"))
+        #expect(viewer.state.focus == .heading(3))
+        #expect(changed.layout.lines[viewer.state.top].content.plainText == topText)
     }
 
     @Test func adoptKeepsTheFocusWhenTheStopHasTheSameText() {
         var viewer = Viewer(sectionsMarkdown)
         let document = MarkdownParser.parse(Data(sectionsMarkdown.utf8))
-        viewer.state.adopt(layout: viewer.layout, document: document, keepingSourceLine: 1,
+        viewer.state.adopt(layout: viewer.layout, document: document, keeping: Self.unpositioned,
                            previousFocus: (stop: .task(2), text: "- [ ] three"))
         #expect(viewer.state.focus == .task(2))
-        viewer.state.adopt(layout: viewer.layout, document: document, keepingSourceLine: 1,
+        viewer.state.adopt(layout: viewer.layout, document: document, keeping: Self.unpositioned,
                            previousFocus: (stop: .heading(1), text: "Beta"))
         #expect(viewer.state.focus == .heading(1))
     }
@@ -629,26 +719,16 @@ struct ViewStateTests {
     @Test func adoptKeepsTheFocusOnATaskThatWasTicked() {
         let ticked = sectionsMarkdown.replacingOccurrences(of: "- [ ] three", with: "- [x] three")
         var viewer = Viewer(ticked)
-        viewer.state.adopt(layout: viewer.layout, document: viewer.document, keepingSourceLine: 1,
+        viewer.state.adopt(layout: viewer.layout, document: viewer.document, keeping: Self.unpositioned,
                            previousFocus: (stop: .task(2), text: "- [ ] three"))
         #expect(viewer.state.focus == .task(2))
-    }
-
-    @Test func adoptMovesTheFocusToTheNearestStopWhenTheTextDiffers() {
-        let old = MarkdownParser.parse(Data(sectionsMarkdown.utf8))
-        let betaLine = old.headings[1].line
-        let inserted = sectionsMarkdown.replacingOccurrences(of: "- [ ] one", with: "- [ ] zero\n- [ ] one")
-        var viewer = Viewer(inserted)
-        #expect(viewer.document.tasks[2].lineText == "- [x] two")
-        viewer.state.adopt(layout: viewer.layout, document: viewer.document, keepingSourceLine: betaLine,
-                           previousFocus: (stop: .task(2), text: "- [ ] three"))
-        #expect(viewer.state.focus == .heading(1))
     }
 
     @Test func adoptOfAnEmptyDocumentClearsTheFocusAndTop() {
         var viewer = Viewer("")
         viewer.state.top = 40
-        viewer.state.adopt(layout: viewer.layout, document: viewer.document, keepingSourceLine: 50,
+        viewer.state.adopt(layout: viewer.layout, document: viewer.document,
+                           keeping: ViewAnchor(sourceLine: 50, offset: 3, focusRow: 4),
                            previousFocus: (stop: .task(2), text: "- [ ] three"))
         #expect(viewer.state.focus == nil)
         #expect(viewer.state.top == 0)
@@ -657,14 +737,15 @@ struct ViewStateTests {
     @Test func adoptClampsTheTopWhenTheDocumentShrank() {
         var viewer = Viewer(filler(1...10))
         viewer.state.top = 71
-        viewer.state.adopt(layout: viewer.layout, document: viewer.document, keepingSourceLine: 80, previousFocus: nil)
+        viewer.state.adopt(layout: viewer.layout, document: viewer.document,
+                           keeping: ViewAnchor(sourceLine: 80, offset: 2, focusRow: nil), previousFocus: nil)
         #expect(viewer.state.top == viewer.maximumTop)
         #expect(viewer.state.top == 0)
     }
 
-    @Test func topSourceLineOfAnEmptyLayoutIsOne() {
+    @Test func anchorOfAnEmptyLayoutIsTheFirstLine() {
         let viewer = Viewer("")
-        #expect(viewer.state.topSourceLine(in: viewer.layout) == 1)
+        #expect(viewer.state.anchor(in: viewer.layout) == Self.unpositioned)
     }
 
     // MARK: Sizes

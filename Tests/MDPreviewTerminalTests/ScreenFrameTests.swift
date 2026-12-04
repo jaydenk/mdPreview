@@ -289,7 +289,8 @@ struct ScreenFrameTests {
     func anEmptyDocumentComposesAndHandlesEveryKey(size: TerminalSize) {
         var viewer = Viewer("", columns: size.columns, rows: size.rows)
         #expect(viewer.layout.lines.isEmpty)
-        viewer.state.adopt(layout: viewer.layout, document: viewer.document, keepingSourceLine: 12,
+        viewer.state.adopt(layout: viewer.layout, document: viewer.document,
+                           keeping: ViewAnchor(sourceLine: 12, offset: 2, focusRow: 1),
                            previousFocus: (stop: .heading(0), text: "Gone"))
         #expect(viewer.state.top == 0)
         #expect(viewer.state.focus == nil)
@@ -307,6 +308,6 @@ struct ScreenFrameTests {
             #expect(frame.count == size.rows)
             #expect(frame.allSatisfy { $0.displayWidth <= size.columns })
         }
-        #expect(viewer.state.topSourceLine(in: viewer.layout) == 1)
+        #expect(viewer.state.anchor(in: viewer.layout) == ViewAnchor(sourceLine: 1, offset: 0, focusRow: nil))
     }
 }
