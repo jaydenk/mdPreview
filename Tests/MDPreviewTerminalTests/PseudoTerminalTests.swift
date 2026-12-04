@@ -84,6 +84,22 @@ struct PseudoTerminalTests {
         #expect(PseudoTerminal.announcedJob(in: text) == expected)
     }
 
+    @Test("A stale stop notice before the echoed query does not count as the shell's answer")
+    func jobsReplyIgnoresStaleNotice() {
+        let prompt = PseudoTerminal.shellPrompt
+        let stale = "\r\n[1]+  Stopped                 'mdpreview' '--terminal-check'\r\n\(prompt)"
+        let echo = "jobs # mdpreview-query-1\r\n"
+        let running = "[1]+  Running                 'mdpreview' '--terminal-check' &\r\n\(prompt)"
+        let stopped = "[1]+  Stopped                 'mdpreview' '--terminal-check'\r\n\(prompt)"
+        #expect(PseudoTerminal.jobsReplySaysStopped(in: stale + echo + running, marker: "mdpreview-query-1") == false)
+        #expect(PseudoTerminal.jobsReplySaysStopped(in: stale + echo + stopped, marker: "mdpreview-query-1") == true)
+        // Incomplete: no echo yet, or no prompt after the reply yet.
+        #expect(PseudoTerminal.jobsReplySaysStopped(in: stale, marker: "mdpreview-query-1") == nil)
+        #expect(PseudoTerminal.jobsReplySaysStopped(in: stale + echo + "[1]+  Stopped", marker: "mdpreview-query-1") == nil)
+        // Another query's echo is not this one's.
+        #expect(PseudoTerminal.jobsReplySaysStopped(in: stale + echo + stopped, marker: "mdpreview-query-2") == nil)
+    }
+
     // MARK: - Signal-target guard
 
     /// IDs no helper may ever signal: `kill(-1, …)` signals every process the user owns, 0 the

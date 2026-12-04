@@ -119,6 +119,8 @@ final class PseudoTerminal: @unchecked Sendable {
     /// Every process or group ID this helper may signal: its own child and the jobs it found
     /// itself (the pty's foreground group, or a complete "[1] <pid>" line). Guarded by `processLock`.
     private var signallable: Set<pid_t> = []
+    /// Numbers each `jobs` query so its echo can be told apart. Guarded by `processLock`.
+    private var queryCount = 0
 
     private struct Waiter {
         var predicate: @Sendable (String) -> Bool
@@ -271,7 +273,9 @@ final class PseudoTerminal: @unchecked Sendable {
         _ = ioctl(primary, TIOCSWINSZ, &size)
     }
 
-    /// Sends a signal to the spawned process, unless it has already been reaped.
+    /// Sends a signal to the spawned process through the guard. If the process has already been
+    /// reaped (or the guard refuses it for another reason), nothing is sent and a test issue is
+    /// recorded.
     func signal(_ signal: Int32) {
         sendSignal(signal, toProcess: processID)
     }
@@ -393,25 +397,47 @@ final class PseudoTerminal: @unchecked Sendable {
 
     /// Asks the job-control shell `jobs` until its answer lists the current job as stopped, so the
     /// shell itself knows (bash's `kill %1` adds the SIGCONT a stopped job needs only if it does).
-    /// Only the answer to each `jobs` is read: the text from just before the command is typed to the
-    /// next prompt, which must say "Stopped" and not "Running". A stop notification bash printed
-    /// earlier, or a stale one, cannot satisfy it.
+    ///
+    /// Call it only after the shell has acted on the command whose effect is awaited (for `bg`,
+    /// after the job has been seen stopped by SIGTTOU). Each query carries a unique marker,
+    /// `jobs # mdpreview-query-<n>`, and only what follows the pty's echo of that line is read, up
+    /// to the next prompt: the line discipline echoes the line when it is typed, so everything
+    /// after the echo was written by bash after it had acted on the earlier command. A notice bash
+    /// printed before that, such as a stale notice of an earlier stop, comes before the echo and
+    /// cannot satisfy it. See `jobsReplySaysStopped(in:marker:)`.
     func waitUntilShellListsJobStopped(timeout: Duration) async throws {
         let deadline = ContinuousClock.now + timeout
         while true {
-            let askedAt = outputSoFar.utf8.count
-            try send("jobs\r")
+            let marker = "mdpreview-query-\(nextQueryNumber())"
+            try send("jobs # \(marker)\r")
             let output = try await waitForOutput(
-                containing: Self.shellPrompt, afterOffset: askedAt, timeout: deadline - ContinuousClock.now)
-            let utf8 = output.utf8
-            let answer = output[utf8.index(utf8.startIndex, offsetBy: askedAt)...]
-            let reply = answer.range(of: Self.shellPrompt).map { answer[..<$0.lowerBound] } ?? answer
-            if reply.contains("+  Stopped") && !reply.contains("Running") { return }
+                describedAs: "the shell's answer to query \(marker)", timeout: deadline - ContinuousClock.now
+            ) { Self.jobsReplySaysStopped(in: $0, marker: marker) != nil }
+            if Self.jobsReplySaysStopped(in: output, marker: marker) == true { return }
             guard ContinuousClock.now < deadline else {
                 throw PseudoTerminalError.timedOut("the shell to list the job as stopped", output: output)
             }
             try await Task.sleep(for: .milliseconds(20))
         }
+    }
+
+    private func nextQueryNumber() -> Int {
+        processLock.withLock {
+            queryCount += 1
+            return queryCount
+        }
+    }
+
+    /// Reads the shell's answer to the query tagged `marker` out of the pty output: the text after
+    /// the echoed query line (`… # <marker>` and its line ending) up to the next prompt. Returns
+    /// nil while that answer is not complete, true if it lists the job as stopped ("+  Stopped" and
+    /// no "Running"), and false otherwise.
+    static func jobsReplySaysStopped(in output: String, marker: String) -> Bool? {
+        guard let echo = output.range(of: "# \(marker)\r\n") else { return nil }
+        let afterEcho = output[echo.upperBound...]
+        guard let prompt = afterEcho.range(of: shellPrompt) else { return nil }
+        let reply = afterEcho[..<prompt.lowerBound]
+        return reply.contains("+  Stopped") && !reply.contains("Running")
     }
 
     /// The digits of the first complete "[1] <pid>" line in `text`: at the start of a line, or
