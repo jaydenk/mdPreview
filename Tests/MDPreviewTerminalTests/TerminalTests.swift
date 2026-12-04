@@ -1,0 +1,520 @@
+import Darwin
+import Foundation
+import Testing
+@testable import MDPreviewTerminal
+
+private let escape = "\u{1B}"
+private let alternateScreenOn = "\u{1B}[?1049h"
+private let alternateScreenOff = "\u{1B}[?1049l"
+private let cursorHidden = "\u{1B}[?25l"
+private let cursorShown = "\u{1B}[?25h"
+private let timeout = Duration.seconds(10)
+
+/// True when every string occurs in `text` in the given order, each after the previous one.
+private func occursInOrder(_ parts: [String], in text: String, from start: String.Index? = nil) -> Bool {
+    var position = start ?? text.startIndex
+    for part in parts {
+        guard let range = text.range(of: part, range: position..<text.endIndex) else { return false }
+        position = range.upperBound
+    }
+    return true
+}
+
+/// Starts `mdpreview --terminal-check` and waits for its first frame.
+private func startCheck(
+    columns: Int = 80, rows: Int = 24, environment: [String: String] = [:]
+) async throws -> PseudoTerminal {
+    let pty = try PseudoTerminal(
+        arguments: ["--terminal-check"], columns: columns, rows: rows, environment: environment)
+    _ = try await pty.waitForOutput(containing: "READY \(columns)x\(rows)", timeout: timeout)
+    return pty
+}
+
+/// Waits for the leave sequences after the last frame and for the process to end as expected,
+/// then checks the pty's settings were restored. The settings are checked only once the process
+/// has ended: the leave sequences are written just before the settings are put back, so seeing
+/// them does not yet mean the settings are back.
+private func expectRestored(
+    _ pty: PseudoTerminal, ending expected: Termination, sourceLocation: SourceLocation = #_sourceLocation
+) async throws {
+    _ = try await pty.waitForOutput(
+        describedAs: "the leave sequences after the last frame", timeout: timeout
+    ) { output in
+        guard let lastFrame = output.range(of: "READY", options: .backwards) else { return false }
+        return occursInOrder([cursorShown, alternateScreenOff], in: output, from: lastFrame.upperBound)
+    }
+    #expect(try await pty.waitForTermination(timeout: timeout) == expected, sourceLocation: sourceLocation)
+    #expect(pty.isInCanonicalEchoMode, "the pty should be back in canonical echo mode", sourceLocation: sourceLocation)
+    #expect(
+        pty.settingsDifferencesFromInitial.isEmpty,
+        "every termios field should be as it was before the child started", sourceLocation: sourceLocation)
+}
+
+@Suite("Terminal")
+struct TerminalTests {
+    // MARK: - Pure pieces
+
+    @Test("A frame is bracketed by synchronised output, starts at home and erases each line's end")
+    func frameEncoding() {
+        #expect(
+            Terminal.frame(["one", "two"], rows: 24)
+                == "\(escape)[?2026h\(escape)[Hone\(escape)[K\r\ntwo\(escape)[K\(escape)[?2026l")
+    }
+
+    @Test("A frame never writes more lines than the terminal has rows")
+    func frameClipsToRows() {
+        #expect(Terminal.frame(["a", "b", "c"], rows: 2) == "\(escape)[?2026h\(escape)[Ha\(escape)[K\r\nb\(escape)[K\(escape)[?2026l")
+        #expect(Terminal.frame(["a"], rows: 0) == "\(escape)[?2026h\(escape)[H\(escape)[?2026l")
+    }
+
+    @Test(
+        "Colour follows NO_COLOR and TERM",
+        arguments: [
+            ([String: String](), true),
+            (["TERM": "xterm-256color"], true),
+            (["TERM": "dumb"], false),
+            (["TERM": "xterm-256color", "NO_COLOR": "1"], false),
+            (["TERM": "xterm-256color", "NO_COLOR": ""], true),
+        ])
+    func colourSupport(environment: [String: String], expected: Bool) {
+        #expect(Terminal.supportsColour(environment: environment) == expected)
+    }
+
+    @Test(
+        "The diagnostic describes each key",
+        arguments: [
+            (Key.tab, "tab"), (.backTab, "backTab"), (.enter, "enter"), (.escape, "escape"),
+            (.backspace, "backspace"), (.up, "up"), (.down, "down"), (.left, "left"), (.right, "right"),
+            (.pageUp, "pageUp"), (.pageDown, "pageDown"), (.home, "home"), (.end, "end"),
+            (.character("é"), "char é"), (.control("a"), "control a"),
+            (.mouseDown(column: 3, row: 7), "mouse 3,7"), (.scrollUp, "scrollUp"), (.scrollDown, "scrollDown"),
+        ])
+    func keyDescriptions(key: Key, description: String) {
+        #expect(TerminalCheck.description(of: key) == description)
+    }
+
+    // MARK: - The real binary under a pty
+
+    @Test("Enters before the first frame and leaves in order on q")
+    func enterAndLeave() async throws {
+        let pty = try await startCheck()
+        let first = pty.outputSoFar
+        #expect(occursInOrder([alternateScreenOn, cursorHidden, "READY 80x24"], in: first))
+        #expect(!pty.isInCanonicalEchoMode, "the pty should be in raw mode while running")
+
+        try pty.send("q")
+        try await expectRestored(pty, ending: .exited(0))
+    }
+
+    @Test("Keys are decoded and echoed")
+    func keys() async throws {
+        let pty = try await startCheck()
+        try pty.send("\t\(escape)[Z\(escape)[Aé")
+        let output = try await pty.waitForOutput(containing: "KEY char é", timeout: timeout)
+        #expect(occursInOrder(["KEY tab", "KEY backTab", "KEY up", "KEY char é"], in: output))
+        try pty.send("q")
+        #expect(try await pty.waitForExit(timeout: timeout) == 0)
+    }
+
+    @Test("A lone ESC becomes the Escape key, no sooner than the escape delay")
+    func loneEscape() async throws {
+        let pty = try await startCheck()
+        let sentAt = ContinuousClock.now
+        try pty.send(escape)
+        _ = try await pty.waitForOutput(containing: "KEY escape", timeout: timeout)
+        // The key is seen here after the tool reported it, so this can only overstate the delay.
+        #expect(ContinuousClock.now - sentAt >= KeyDecoder.escapeDelay)
+        try pty.send("q")
+        #expect(try await pty.waitForExit(timeout: timeout) == 0)
+    }
+
+    @Test("A sequence whose ESC arrives on its own is still one key when the rest follows quickly")
+    func splitSequence() async throws {
+        // A 1-second escape delay for the diagnostic, so a 10 ms gap is far inside it even on a
+        // loaded machine.
+        let pty = try await startCheck(environment: ["MDPREVIEW_TERMINAL_CHECK_ESCAPE_DELAY_MS": "1000"])
+        try pty.send(escape)
+        // Long enough for the ESC to be read on its own.
+        try await Task.sleep(for: .milliseconds(10))
+        try pty.send("[A")
+        let output = try await pty.waitForOutput(containing: "KEY up", timeout: timeout)
+        #expect(!output.contains("KEY escape"))
+
+        // The delay really is the one asked for: a lone ESC is reported no sooner than 1 s.
+        let sentAt = ContinuousClock.now
+        try pty.send(escape)
+        _ = try await pty.waitForOutput(containing: "KEY escape", timeout: timeout)
+        #expect(ContinuousClock.now - sentAt >= .seconds(1))
+        try pty.send("q")
+        #expect(try await pty.waitForExit(timeout: timeout) == 0)
+    }
+
+    @Test("A resize redraws at the new size")
+    func resize() async throws {
+        let pty = try await startCheck()
+        pty.resize(columns: 100, rows: 30)
+        _ = try await pty.waitForOutput(containing: "READY 100x30", timeout: timeout)
+        try pty.send("q")
+        #expect(try await pty.waitForExit(timeout: timeout) == 0)
+    }
+
+    @Test("Ctrl-C quits with status 0 and restores the terminal")
+    func controlC() async throws {
+        let pty = try await startCheck()
+        try pty.send("\u{03}")
+        try await expectRestored(pty, ending: .exited(0))
+    }
+
+    @Test(
+        "Termination signals restore the terminal and exit with 128 plus the signal",
+        arguments: [(SIGTERM, 143), (SIGHUP, 129), (SIGINT, 130), (SIGQUIT, 131)] as [(Int32, Int32)])
+    func terminationSignal(signal: Int32, status: Int32) async throws {
+        let pty = try await startCheck()
+        pty.signal(signal)
+        // `.exited`, not `.signalled`: the tool caught the signal and chose the status itself.
+        try await expectRestored(pty, ending: .exited(status))
+    }
+
+    @Test("The crash handler restores the terminal, then the process dies from the re-raised signal")
+    func crashHandlerPath() async throws {
+        // `#` installs the crash handler for SIGUSR1 and raises it: the same restore, default-action
+        // and re-raise path as a real crash, but SIGUSR1's default action leaves no crash report.
+        let pty = try await startCheck()
+        try pty.send("#")
+        try await expectRestored(pty, ending: .signalled(SIGUSR1))
+    }
+
+    /// The real trap leaves a crash report in ~/Library/Logs/DiagnosticReports on every run, so it
+    /// is opt-in: run it with `MDPREVIEW_CRASH_TESTS=1 swift test --filter Terminal`.
+    @Test(
+        "A crash restores the terminal, then the process dies from its signal",
+        .enabled(if: ProcessInfo.processInfo.environment["MDPREVIEW_CRASH_TESTS"] == "1"))
+    func crash() async throws {
+        let pty = try await startCheck()
+        try pty.send("!")
+        // A Swift trap is a `brk` instruction on Apple silicon, which raises SIGTRAP.
+        try await expectRestored(pty, ending: .signalled(SIGTRAP))
+    }
+
+    @Test("A broken pipe does not end the process")
+    func brokenPipe() async throws {
+        let pty = try await startCheck()
+        pty.signal(SIGPIPE)
+        try pty.send("x")
+        _ = try await pty.waitForOutput(containing: "KEY char x", timeout: timeout)
+        try pty.send("q")
+        try await expectRestored(pty, ending: .exited(0))
+    }
+
+    @Test("The crash handler and the restore it calls make no Swift runtime or allocator calls (debug build)")
+    func crashPathIsSignalSafe() throws {
+        try expectCrashPathIsSignalSafe(in: PseudoTerminal.executableURL.path)
+    }
+
+    /// Checks the release binary too, when one has been built (`swift build -c release`). It
+    /// checks whatever is at `.build/release/mdpreview`, so rebuild it after changing the code.
+    @Test(
+        "The crash path is also clean in the release build",
+        .enabled(if: FileManager.default.isExecutableFile(atPath: releaseExecutable.path),
+                 "no release build at .build/release/mdpreview"))
+    func crashPathIsSignalSafeInRelease() throws {
+        try expectCrashPathIsSignalSafe(in: releaseExecutable.path)
+    }
+
+    private func expectCrashPathIsSignalSafe(in binary: String) throws {
+        let calls = try crashPathCalls(in: binary)
+        // The handler must be found, with its own calls, so a rename cannot make this vacuous.
+        let handlerCalls = Set(calls.filter { $0.function.contains("handleCrashSignal") }.map(\.target))
+        #expect(handlerCalls.contains("_signal") && handlerCalls.contains("_raise"), "handler calls: \(handlerCalls)")
+        #expect(calls.contains { $0.target == "_tcsetattr" }, "the restore function should be found")
+        let indirect = calls.filter { $0.target.hasPrefix("<indirect") }
+        #expect(indirect.isEmpty, "indirect calls cannot be checked: \(indirect)")
+        let forbidden = calls.filter { $0.target.hasPrefix("_swift_") || $0.target == "_malloc" || $0.target == "_free" }
+        #expect(forbidden.isEmpty, "forbidden calls: \(forbidden)")
+        // Stricter still: outside the binary, only these. All are on sigaction(2)'s async-signal-safe
+        // list, except `__error` (where `errno` lives; it only returns a thread-local address) and
+        // `__stack_chk_fail` (reached only if the stack guard is found smashed).
+        let allowed: Set = [
+            "_write", "___error", "_sigemptyset", "_sigaddset", "_sigprocmask", "_tcsetattr", "_signal", "_raise",
+            "___stack_chk_fail",
+        ]
+        let unexpected = calls.filter { !$0.isLocal && !allowed.contains($0.target) }
+        #expect(unexpected.isEmpty, "unexpected calls: \(unexpected)")
+    }
+
+    @Test("Ctrl-Z from a job-control shell leaves, stops, and re-enters on fg")
+    func suspendUnderShell() async throws {
+        let pty = try PseudoTerminal(
+            arguments: ["--terminal-check"], columns: 80, rows: 24, underJobControlShell: true)
+        _ = try await pty.waitForOutput(containing: "READY 80x24", timeout: timeout)
+        let job = pty.foregroundProcessGroup
+        #expect(job != pty.processID, "mdpreview should run as its own foreground job")
+
+        try pty.send("\u{1A}")
+        let stopped = try await pty.waitForOutput(
+            describedAs: "the leave sequences after the frame", timeout: timeout
+        ) { output in
+            guard let frame = output.range(of: "READY 80x24") else { return false }
+            return occursInOrder([cursorShown, alternateScreenOff], in: output, from: frame.upperBound)
+        }
+        try await pty.waitForStop(of: job, timeout: timeout)
+        // No settings check here: bash puts back its own terminal modes when a job stops, so the
+        // pty's state now says nothing about what mdpreview restored. The orphaned-group test and
+        // the termination tests check the restore itself.
+
+        // `fg` gives the job the terminal and sends it SIGCONT.
+        try pty.send("fg\r")
+        _ = try await pty.waitForOutput(
+            describedAs: "a redraw after continuing", timeout: timeout
+        ) { output in
+            occursInOrder(
+                [alternateScreenOn, "READY 80x24"], in: output,
+                from: output.utf8.index(output.startIndex, offsetBy: stopped.utf8.count))
+        }
+        #expect(!pty.isInCanonicalEchoMode)
+
+        try pty.send("q")
+        let quitAt = pty.outputSoFar.utf8.count
+        _ = try await pty.waitForOutput(containing: PseudoTerminal.shellPrompt, afterOffset: quitAt, timeout: timeout)
+        #expect(pty.isInCanonicalEchoMode)
+        try pty.send("exit\r")  // The shell exits with the job's status.
+        #expect(try await pty.waitForExit(timeout: timeout) == 0)
+    }
+
+    /// Stopped by Ctrl-Z, the job has already restored the terminal. Stopped by SIGSTOP from
+    /// outside, it has not, so `kill %1` makes it restore from the background, where `tcsetattr`
+    /// would raise SIGTTOU and stop it again unless the restore blocks that signal. With
+    /// `stty tostop`, so would the restore's `write` of the leave sequences.
+    @Test(
+        "After a stop and bg, the job stops again for the terminal and kill ends it",
+        arguments: ["Ctrl-Z", "SIGSTOP", "SIGSTOP with tostop", "SIGSTOP with resize"])
+    func backgroundJobCanBeKilled(stop: String) async throws {
+        let (pty, job) = try await startJobAndSendToBackground(stop: stop)
+        // SIGTERM from `kill %1` (bash adds SIGCONT for a stopped job): the job restores and exits.
+        try pty.send("kill %1\r")
+        try await pty.waitForProcessToEnd(job, timeout: timeout)
+        #expect(pty.isInCanonicalEchoMode)
+        try pty.send("exit\r")
+        _ = try await pty.waitForExit(timeout: timeout)
+    }
+
+    @Test("After Ctrl-Z, bg and fg, the viewer redraws, reads keys and quits cleanly")
+    func backgroundThenForeground() async throws {
+        let (pty, job) = try await startJobAndSendToBackground(stop: "Ctrl-Z")
+        try await expectComesBackOnForeground(pty, job: job, size: "80x24")
+    }
+
+    @Test("A resize while stopped in the background draws nothing; fg shows the new size")
+    func resizeWhileInBackground() async throws {
+        let (pty, job) = try await startJobAndSendToBackground(stop: "Ctrl-Z")
+        let resizedAt = pty.outputSoFar.utf8.count
+        pty.resize(columns: 100, rows: 30)
+        try pty.send("jobs\r")  // A positive signal that the shell, not the job, saw the resize.
+        let afterResize = try await pty.waitForOutput(
+            containing: "+  Stopped", afterOffset: resizedAt, timeout: timeout)
+        #expect(!Self.drewAnything(in: afterResize, after: resizedAt))
+        try await expectComesBackOnForeground(pty, job: job, size: "100x30")
+    }
+
+    @Test("Started with &, the viewer stops for the terminal; fg brings it up")
+    func startedInBackground() async throws {
+        let pty = try PseudoTerminal(
+            arguments: ["--terminal-check"], columns: 80, rows: 24, underJobControlShell: true, inBackground: true)
+        let job = try await pty.waitForBackgroundJob(timeout: timeout)
+        try await pty.waitForStop(of: job, by: SIGTTOU, timeout: timeout)
+        try pty.send("jobs\r")
+        let stopped = try await pty.waitForOutput(containing: "+  Stopped", timeout: timeout)
+        #expect(!Self.drewAnything(in: stopped, after: 0))
+        // SIGCONT must already be caught when the process stops inside `enter`, or `fg` waits
+        // for the kernel's next one-second retry.
+        try await expectComesBackOnForeground(pty, job: job, size: "80x24", within: .milliseconds(500))
+    }
+
+    /// Runs the diagnostic as a job, stops it (Ctrl-Z, or SIGSTOP from outside), then `bg`. Waits
+    /// for positive signs that the job stopped again for the terminal: the kernel reports it
+    /// stopped by SIGTTOU and bash lists the job as "Stopped". Checks nothing was drawn after `bg`.
+    private func startJobAndSendToBackground(stop: String) async throws -> (PseudoTerminal, pid_t) {
+        let pty = try PseudoTerminal(
+            arguments: ["--terminal-check"], columns: 80, rows: 24, underJobControlShell: true)
+        _ = try await pty.waitForOutput(containing: "READY 80x24", timeout: timeout)
+        let job = pty.foregroundProcessGroup
+        if stop == "Ctrl-Z" {
+            try pty.send("\u{1A}")
+        } else {
+            #expect(pty.sendSignal(SIGSTOP, toProcess: job))
+        }
+        try await pty.waitForStop(of: job, timeout: timeout)
+        if stop.hasSuffix("with resize") {
+            // A size change reaching the stopped job: on `bg` its source may run before the
+            // SIGCONT one, while the job still counts the terminal as taken.
+            #expect(pty.sendSignal(SIGWINCH, toProcess: job))
+        }
+        if stop.hasSuffix("with tostop") {
+            // Background writes to the terminal now stop the writer with SIGTTOU.
+            let sttyAt = pty.outputSoFar.utf8.count
+            try pty.send("stty tostop\r")
+            _ = try await pty.waitForOutput(containing: PseudoTerminal.shellPrompt, afterOffset: sttyAt, timeout: timeout)
+        }
+
+        let backgroundAt = pty.outputSoFar.utf8.count
+        try pty.send("bg\r")
+        // Stopped again, this time by SIGTTOU: the first stop's state cannot satisfy this.
+        try await pty.waitForStop(of: job, by: SIGTTOU, timeout: timeout)
+        try pty.send("jobs\r")
+        let output = try await pty.waitForOutput(
+            containing: "+  Stopped", afterOffset: backgroundAt, timeout: timeout)
+        #expect(!Self.drewAnything(in: output, after: backgroundAt), "a background job must not draw")
+        #expect(pty.isInCanonicalEchoMode)
+        return (pty, job)
+    }
+
+    /// `fg`, then expects a frame of the given size, a key echoed and a clean quit.
+    private func expectComesBackOnForeground(
+        _ pty: PseudoTerminal, job: pid_t, size: String, within limit: Duration? = nil
+    ) async throws {
+        let foregroundAt = pty.outputSoFar.utf8.count
+        let sentAt = ContinuousClock.now
+        try pty.send("fg\r")
+        let redrawn = try await pty.waitForOutput(containing: "READY \(size)", afterOffset: foregroundAt, timeout: timeout)
+        if let limit {
+            #expect(ContinuousClock.now - sentAt < limit, "READY should follow fg within \(limit)")
+        }
+        #expect(occursInOrder(
+            [alternateScreenOn, "READY \(size)"], in: redrawn,
+            from: redrawn.utf8.index(redrawn.startIndex, offsetBy: foregroundAt)))
+        #expect(!pty.isInCanonicalEchoMode)
+        try pty.send("x")
+        _ = try await pty.waitForOutput(containing: "KEY char x", afterOffset: foregroundAt, timeout: timeout)
+        let quitAt = pty.outputSoFar.utf8.count
+        try pty.send("q")
+        let quit = try await pty.waitForOutput(containing: PseudoTerminal.shellPrompt, afterOffset: quitAt, timeout: timeout)
+        #expect(occursInOrder(
+            [cursorShown, alternateScreenOff, PseudoTerminal.shellPrompt], in: quit,
+            from: quit.utf8.index(quit.startIndex, offsetBy: quitAt)))
+        try await pty.waitForProcessToEnd(job, timeout: timeout)
+        #expect(pty.isInCanonicalEchoMode)
+        try pty.send("exit\r")
+        #expect(try await pty.waitForExit(timeout: timeout) == 0)
+    }
+
+    /// Whether the output after `offset` contains anything the viewer draws.
+    private static func drewAnything(in output: String, after offset: Int) -> Bool {
+        let tail = output[output.utf8.index(output.startIndex, offsetBy: offset)...]
+        return tail.contains(alternateScreenOn) || tail.contains("READY") || tail.contains("\u{1B}[?2026h")
+    }
+
+    @Test("Ctrl-Z with no job-control shell to resume it re-enters at once")
+    func suspendWhenOrphaned() async throws {
+        // A direct child of the test leads its own session, so its process group is orphaned and
+        // the kernel discards the stop signal, exactly as it would for Ctrl-Z typed in such a group.
+        let pty = try await startCheck()
+        let before = pty.outputSoFar.utf8.count
+        try pty.send("\u{1A}")
+        let output = try await pty.waitForOutput(containing: "READY 80x24", afterOffset: before, timeout: timeout)
+        let start = output.utf8.index(output.startIndex, offsetBy: before)
+        #expect(occursInOrder([cursorShown, alternateScreenOff, alternateScreenOn, "READY 80x24"], in: output, from: start))
+        try pty.send("q")
+        #expect(try await pty.waitForExit(timeout: timeout) == 0)
+    }
+
+    @Test("SIGCONT after an outside stop re-enters and redraws")
+    func continueAfterStop() async throws {
+        let pty = try await startCheck()
+        pty.signal(SIGSTOP)
+        try await pty.waitForStop(of: pty.processID, timeout: timeout)
+        let before = pty.outputSoFar.utf8.count
+        pty.signal(SIGCONT)
+        _ = try await pty.waitForOutput(containing: "READY 80x24", afterOffset: before, timeout: timeout)
+        try pty.send("q")
+        try await expectRestored(pty, ending: .exited(0))
+    }
+
+    @Test(
+        "The diagnostic reports whether colour is used",
+        arguments: [
+            ([String: String](), "COLOUR on"),
+            (["TERM": "dumb"], "COLOUR off"),
+            (["NO_COLOR": "1"], "COLOUR off"),
+        ])
+    func colourReport(environment: [String: String], expected: String) async throws {
+        let pty = try await startCheck(environment: environment)
+        _ = try await pty.waitForOutput(containing: expected, timeout: timeout)
+        try pty.send("q")
+        #expect(try await pty.waitForExit(timeout: timeout) == 0)
+    }
+
+    @Test("With no controlling terminal it exits 70 with a message")
+    func noTerminal() async throws {
+        let (termination, standardError) = try await PseudoTerminal.runWithoutTerminal(
+            arguments: ["--terminal-check"], timeout: timeout)
+        #expect(termination == .exited(70))
+        #expect(standardError == "mdpreview: no terminal available\n")
+    }
+}
+
+/// The release build of `mdpreview`, next to the debug one under `.build`.
+private let releaseExecutable = PseudoTerminal.executableURL
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("release/mdpreview")
+
+/// A call or tail call found in the disassembly: the function it is in and the symbol it calls.
+private struct Call: CustomStringConvertible {
+    var function: String
+    var target: String
+    /// Whether the target is defined in the binary (its own calls are then included too).
+    var isLocal: Bool
+    var description: String { "\(function) -> \(target)" }
+}
+
+/// The calls made by the crash-signal handler and the restore function, following calls into
+/// other functions defined in the same binary. Uses `otool -tV`, which names each call target:
+/// a function in the binary by its symbol, one in a library as "symbol stub for: <name>".
+private func crashPathCalls(in binary: String) throws -> [Call] {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/otool")
+    process.arguments = ["-tV", binary]
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    #expect(process.terminationStatus == 0, "otool failed")
+
+    var callsByFunction: [String: [String]] = [:]
+    var current: String?
+    for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+        if line.hasSuffix(":") && !line.hasPrefix("0") && !line.contains("\t") {
+            current = String(line.dropLast())
+            callsByFunction[current!, default: []] = []
+            continue
+        }
+        guard let function = current else { continue }
+        let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+        guard fields.count >= 3 else { continue }
+        if fields[1] == "blr" || fields[1] == "br" || fields[1].hasPrefix("blra") || fields[1].hasPrefix("bra") {
+            callsByFunction[function, default: []].append("<indirect: \(fields[1]) \(fields[2])>")
+            continue
+        }
+        guard fields[1] == "bl" || fields[1] == "b" else { continue }
+        let operand = fields[2]
+        if let stub = operand.range(of: "symbol stub for: ") {
+            callsByFunction[function, default: []].append(String(operand[stub.upperBound...]))
+        } else if operand.hasPrefix("_") {
+            callsByFunction[function, default: []].append(String(operand))
+        }
+    }
+
+    var pending = callsByFunction.keys.filter { $0.contains("restoreIfActive") || $0.contains("handleCrashSignal") }
+    var visited: Set<String> = []
+    var calls: [Call] = []
+    while let function = pending.popLast() {
+        guard visited.insert(function).inserted else { continue }
+        for target in callsByFunction[function] ?? [] {
+            let isLocal = callsByFunction[target] != nil
+            calls.append(Call(function: function, target: target, isLocal: isLocal))
+            if isLocal { pending.append(target) }
+        }
+    }
+    return calls
+}

@@ -5,6 +5,7 @@ import Foundation
 public func run(arguments: [String]) async -> Int32 {
     // A write to a closed pipe (`mdpreview --help | head -1`) must fail with EPIPE, not end the process.
     signal(SIGPIPE, SIG_IGN)
+    if arguments == [TerminalCheck.argument] { return await TerminalCheck.run() }  // Hidden; for tests.
     let command: Command
     do {
         command = try Arguments.parse(arguments)

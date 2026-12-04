@@ -1,0 +1,663 @@
+import Darwin
+import Foundation
+import Testing
+
+/// How a child process ended.
+enum Termination: Equatable, CustomStringConvertible {
+    case exited(Int32)
+    case signalled(Int32)
+
+    /// The status a shell would report: the exit code, or 128 plus the signal number.
+    var shellStatus: Int32 {
+        switch self {
+        case .exited(let code): code
+        case .signalled(let signal): 128 + signal
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .exited(let code): "exited with status \(code)"
+        case .signalled(let signal): "killed by signal \(signal)"
+        }
+    }
+
+    /// Decodes a `waitpid` status (the `WIFEXITED` family are C macros Swift cannot import).
+    init?(waitStatus status: Int32) {
+        switch status & 0x7F {
+        case 0: self = .exited((status >> 8) & 0xFF)
+        case 0x7F: return nil  // Stopped, not ended.
+        default: self = .signalled(status & 0x7F)
+        }
+    }
+}
+
+enum PseudoTerminalError: Error, CustomStringConvertible {
+    case executableMissing(String)
+    case systemCall(String, Int32)
+    case timedOut(String, output: String)
+    case unsafeJob(String)
+
+    var description: String {
+        switch self {
+        case .executableMissing(let path):
+            "the mdpreview executable was not found at \(path)"
+        case .systemCall(let name, let code):
+            "\(name) failed: \(String(cString: strerror(code)))"
+        case .unsafeJob(let reason):
+            "the announced job cannot be used: \(reason)"
+        case .timedOut(let what, let output):
+            "timed out waiting for \(what); output so far: \(PseudoTerminal.visible(output))"
+        }
+    }
+}
+
+/// Runs the built `mdpreview` under a pseudo-terminal, as a person's terminal would.
+///
+/// The child is started through `/bin/sh` with `POSIX_SPAWN_SETSID`, so it leads a new session.
+/// macOS gives a session leader a controlling terminal when it opens a terminal device, but
+/// `posix_spawn` runs its file actions before it applies `POSIX_SPAWN_SETSID`, so a file action
+/// cannot do it. Instead the shell, already the session leader, opens the pty's secondary side
+/// itself and then `exec`s `mdpreview` in the same process: same pid, same session, and the pty as
+/// its controlling terminal, so `/dev/tty` opens.
+///
+/// Output is collected by a dispatch read source on the primary side; waits are woken by those
+/// reads and bounded by a timeout. The child is killed and reaped when this object is released.
+final class PseudoTerminal: @unchecked Sendable {
+    /// The mdpreview executable SwiftPM builds beside the test bundle. The test target depends on
+    /// the `mdpreview` target, so it is built first. With Swift 6.4's build system both land in
+    /// `.build/out/Products/Debug/` (`.build/debug` links there): `mdpreview` next to
+    /// `MDPreviewTerminalTests.xctest`. The older build system also puts them side by side.
+    static var executableURL: URL {
+        Bundle(for: BundleMarker.self).bundleURL.deletingLastPathComponent()
+            .appendingPathComponent("mdpreview")
+    }
+
+    /// The environment every child starts from; the caller's `environment` is merged over it.
+    /// `HOME` is a fresh temporary directory, never the developer's own, so nothing a child writes
+    /// there (shell history, remembered positions) reaches their files.
+    static func baseEnvironment(home: URL) -> [String: String] {
+        [
+            "TERM": "xterm-256color",
+            "HOME": home.path,
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        ]
+    }
+
+    /// Creates an empty, private temporary directory to use as a child's `HOME`.
+    static func makeTemporaryHome() throws -> URL {
+        var template = Array((NSTemporaryDirectory() as NSString).appendingPathComponent("mdpreview-test-home.XXXXXX").utf8CString)
+        guard let created = mkdtemp(&template) else { throw PseudoTerminalError.systemCall("mkdtemp", errno) }
+        return URL(fileURLWithPath: String(cString: created), isDirectory: true)
+    }
+
+    /// The prompt of the job-control shell, so tests can tell when it is waiting for a command.
+    static let shellPrompt = "mdpreview-test$ "
+
+    /// The process that was spawned: `mdpreview`, or the shell when running under one.
+    let processID: pid_t
+
+    /// The child's `HOME`: a temporary directory created for it and removed with this object.
+    let homeDirectory: URL
+
+    /// The pty's settings before the child was started, to compare with after it ends.
+    private let initialSettings: termios
+
+    private let primary: Int32
+    private let secondary: Int32
+    private let outputQueue = DispatchQueue(label: "PseudoTerminal.output")
+    private let readSource: DispatchSourceRead
+
+    // Confined to `outputQueue`.
+    private var output: [UInt8] = []
+    private var waiters: [Int: Waiter] = [:]
+    private var nextWaiterID = 0
+
+    private let processLock = NSLock()
+    private var termination: Termination?  // Guarded by `processLock`.
+    private var jobGroups: Set<pid_t> = []  // Guarded by `processLock`.
+    /// Every process or group ID this helper may signal: its own child and the jobs it found
+    /// itself (the pty's foreground group, or a complete "[1] <pid>" line). Guarded by `processLock`.
+    private var signallable: Set<pid_t> = []
+
+    private struct Waiter {
+        var predicate: @Sendable (String) -> Bool
+        var continuation: CheckedContinuation<String, any Error>
+    }
+
+    /// Runs the built `mdpreview` with these arguments under a pty of this size.
+    ///
+    /// With `inBackground` (needs `underJobControlShell`), the command line ends in `&`.
+    ///
+    /// With `underJobControlShell`, the pty runs an interactive `/bin/bash` with job control
+    /// instead, which is sent the command line: `mdpreview` then runs as a foreground job in its own
+    /// process group, as from a person's shell, so Ctrl-Z can stop it (the kernel discards the
+    /// stop signal in an orphaned process group, which is what a direct child of the test is).
+    init(
+        arguments: [String], columns: Int, rows: Int, environment: [String: String] = [:],
+        underJobControlShell: Bool = false, inBackground: Bool = false
+    ) throws {
+        precondition(!inBackground || underJobControlShell, "a background job needs the job-control shell")
+        let executable = Self.executableURL.path
+        guard FileManager.default.isExecutableFile(atPath: executable) else {
+            throw PseudoTerminalError.executableMissing(executable)
+        }
+
+        let home = try Self.makeTemporaryHome()
+        var primary: Int32 = -1
+        var secondary: Int32 = -1
+        var started = false
+        defer {
+            if !started {
+                if primary >= 0 { close(primary) }
+                if secondary >= 0 { close(secondary) }
+                try? FileManager.default.removeItem(at: home)
+            }
+        }
+        var size = winsize(ws_row: UInt16(rows), ws_col: UInt16(columns), ws_xpixel: 0, ws_ypixel: 0)
+        guard openpty(&primary, &secondary, nil, nil, &size) == 0 else {
+            throw PseudoTerminalError.systemCall("openpty", errno)
+        }
+        _ = fcntl(primary, F_SETFD, FD_CLOEXEC)
+        _ = fcntl(secondary, F_SETFD, FD_CLOEXEC)
+        _ = fcntl(primary, F_SETFL, fcntl(primary, F_GETFL) | O_NONBLOCK)
+        var settings = termios()
+        guard tcgetattr(primary, &settings) == 0 else { throw PseudoTerminalError.systemCall("tcgetattr", errno) }
+
+        var nameBuffer = [CChar](repeating: 0, count: 128)
+        guard ptsname_r(primary, &nameBuffer, nameBuffer.count) == 0 else {
+            throw PseudoTerminalError.systemCall("ptsname_r", errno)
+        }
+        let secondaryPath = String(decoding: nameBuffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+
+        var childEnvironment = Self.baseEnvironment(home: home).merging(environment) { _, new in new }
+        let command: [String]
+        if underJobControlShell {
+            childEnvironment["BASH_SILENCE_DEPRECATION_WARNING"] = "1"
+            childEnvironment["HISTFILE"] = "/dev/null"  // Belt and braces: HOME is temporary too.
+            command = ["/bin/bash", "--norc", "--noprofile", "--noediting", "-i"]
+        } else {
+            command = [executable] + arguments
+        }
+        // `exec` applies the redirections in this (session-leading) shell, then replaces it.
+        let script = #"tty=$1; shift; exec "$@" 0<>"$tty" 1>&0 2>&0"#
+        let processID = try Self.spawn(
+            ["/bin/sh", "-c", script, "sh", secondaryPath] + command,
+            environment: childEnvironment, standardError: nil)
+        started = true
+        LeftoverCleanup.register(processID: processID, home: home)
+
+        self.processID = processID
+        self.signallable = [processID]
+        self.homeDirectory = home
+        self.initialSettings = settings
+        self.primary = primary
+        // The secondary side stays open here so the pty, and its settings, outlive the child.
+        self.secondary = secondary
+        self.readSource = DispatchSource.makeReadSource(fileDescriptor: primary, queue: outputQueue)
+        readSource.setEventHandler { [weak self] in self?.readAvailableOutput() }
+        readSource.setCancelHandler { close(primary) }
+        readSource.resume()
+
+        if underJobControlShell {
+            // bash does not take PS1 from the environment here, so set it first. It is written in two
+            // quoted halves so the echoed command line never looks like the prompt itself.
+            try send("PS1='mdpreview-''test$ '\r")
+            try send(
+                ([executable] + arguments).map(Self.shellQuoted).joined(separator: " ") + (inBackground ? " &" : "")
+                    + "\r")
+        }
+    }
+
+    deinit {
+        processLock.lock()
+        let groups = jobGroups
+        let ended = termination != nil
+        processLock.unlock()
+        for group in groups { sendSignal(SIGKILL, toGroup: group) }
+        if !ended {
+            sendSignal(SIGKILL, toProcess: processID)
+            var status: Int32 = 0
+            while waitpid(processID, &status, 0) == -1 && errno == EINTR {}
+        }
+        readSource.cancel()
+        close(secondary)
+        try? FileManager.default.removeItem(at: homeDirectory)
+        LeftoverCleanup.unregister(processID: processID, home: homeDirectory)
+    }
+
+    // MARK: - Input
+
+    /// Types `bytes` into the pty. Throws if the pty has not accepted them all within `timeout`
+    /// (nothing is reading the input), or if writing fails.
+    func send(_ bytes: String, timeout: Duration = .seconds(5)) throws {
+        let deadline = ContinuousClock.now + timeout
+        var remaining = Array(bytes.utf8)[...]
+        while !remaining.isEmpty {
+            let written = remaining.withUnsafeBytes { write(primary, $0.baseAddress, $0.count) }
+            if written > 0 {
+                remaining = remaining.dropFirst(written)
+            } else if written < 0 && errno == EAGAIN {
+                let left = deadline - ContinuousClock.now
+                guard left > .zero else {
+                    throw PseudoTerminalError.timedOut(
+                        "the pty to accept input (\(remaining.count) bytes left)", output: outputSoFar)
+                }
+                let (seconds, attoseconds) = left.components
+                let milliseconds = Int32(clamping: seconds * 1000 + attoseconds / 1_000_000_000_000_000 + 1)
+                var descriptor = pollfd(fd: primary, events: Int16(POLLOUT), revents: 0)
+                _ = poll(&descriptor, 1, milliseconds)
+            } else if written < 0 && errno != EINTR {
+                throw PseudoTerminalError.systemCall("write", errno)
+            }
+        }
+    }
+
+    func resize(columns: Int, rows: Int) {
+        var size = winsize(ws_row: UInt16(rows), ws_col: UInt16(columns), ws_xpixel: 0, ws_ypixel: 0)
+        _ = ioctl(primary, TIOCSWINSZ, &size)
+    }
+
+    /// Sends a signal to the spawned process, unless it has already been reaped.
+    func signal(_ signal: Int32) {
+        sendSignal(signal, toProcess: processID)
+    }
+
+    // MARK: - Signalling safely
+
+    /// Why signalling `id` (as a process or a process group) would be unsafe, or nil if it may be.
+    /// `kill(-1, …)` signals every process the user owns and `kill(0, …)` the caller's own group,
+    /// so anything 1 or below is refused, as are the test process and its group.
+    static func signalRefusal(for id: pid_t) -> String? {
+        if id <= 1 { return "\(id) does not name one process or group" }
+        if id == getpid() { return "\(id) is the test process" }
+        if id == getpgrp() { return "\(id) is the test process's group" }
+        return nil
+    }
+
+    /// Sends `signal` to process `id` if the guard allows it: a safe ID that this helper obtained
+    /// itself, and not its own child once reaped (the pid may then belong to anything). Otherwise
+    /// records a test issue, sends nothing and returns false.
+    @discardableResult
+    func sendSignal(_ signal: Int32, toProcess id: pid_t) -> Bool {
+        guard let target = permittedTarget(id) else { return false }
+        return kill(target, signal) == 0
+    }
+
+    /// As `sendSignal(_:toProcess:)`, for the whole process group `id`.
+    @discardableResult
+    func sendSignal(_ signal: Int32, toGroup id: pid_t) -> Bool {
+        guard let target = permittedTarget(id) else { return false }
+        return kill(-target, signal) == 0
+    }
+
+    private func permittedTarget(_ id: pid_t) -> pid_t? {
+        processLock.lock()
+        let known = signallable.contains(id)
+        let reaped = id == processID && termination != nil
+        processLock.unlock()
+        let refusal = Self.signalRefusal(for: id)
+            ?? (known ? nil : "\(id) was not obtained by this helper")
+        if let refusal {
+            Issue.record("refused to signal: \(refusal)")
+            return nil
+        }
+        return reaped ? nil : id
+    }
+
+    /// Records a job's process group, after checking it, so it may be signalled and is killed
+    /// with everything else when this object is released.
+    private func recordJob(_ group: pid_t) {
+        guard Self.signalRefusal(for: group) == nil, group != processID else { return }
+        processLock.lock()
+        jobGroups.insert(group)
+        signallable.insert(group)
+        processLock.unlock()
+    }
+
+    // MARK: - State
+
+    /// The pty's terminal settings, to check they were restored.
+    var isInCanonicalEchoMode: Bool {
+        var settings = termios()
+        guard tcgetattr(primary, &settings) == 0 else { return false }
+        let flags = tcflag_t(ICANON | ECHO)
+        return settings.c_lflag & flags == flags
+    }
+
+    /// The names of the `termios` fields (flags, control characters, speeds) that differ from the
+    /// pty's settings before the child started; empty when they were restored exactly.
+    var settingsDifferencesFromInitial: [String] {
+        var current = termios()
+        guard tcgetattr(primary, &current) == 0 else { return ["tcgetattr failed"] }
+        let initial = initialSettings
+        var differences: [String] = []
+        if current.c_iflag != initial.c_iflag { differences.append("c_iflag") }
+        if current.c_oflag != initial.c_oflag { differences.append("c_oflag") }
+        if current.c_cflag != initial.c_cflag { differences.append("c_cflag") }
+        if current.c_lflag != initial.c_lflag { differences.append("c_lflag") }
+        if current.c_ispeed != initial.c_ispeed { differences.append("c_ispeed") }
+        if current.c_ospeed != initial.c_ospeed { differences.append("c_ospeed") }
+        let currentCharacters = withUnsafeBytes(of: current.c_cc) { Array($0) }
+        let initialCharacters = withUnsafeBytes(of: initial.c_cc) { Array($0) }
+        for index in currentCharacters.indices where currentCharacters[index] != initialCharacters[index] {
+            differences.append("c_cc[\(index)]")
+        }
+        return differences
+    }
+
+    /// The pty's foreground process group: under a job-control shell, the running job. It is
+    /// remembered so the job may be signalled and is killed when this object is released.
+    var foregroundProcessGroup: pid_t {
+        let group = tcgetpgrp(primary)
+        recordJob(group)
+        return group
+    }
+
+    /// Waits for bash's announcement of a background job, "[1] <pid>", and returns the pid
+    /// (which leads the job's process group). Only a complete line counts, so a number cut off
+    /// mid-way by a split read can never be taken for a pid.
+    func waitForBackgroundJob(timeout: Duration) async throws -> pid_t {
+        let pattern = #"\[1\] ([0-9]+)\r\n"#
+        let output = try await waitForOutput(describedAs: "a complete job announcement line", timeout: timeout) {
+            $0.range(of: pattern, options: .regularExpression) != nil
+        }
+        let line = try #require(output.range(of: pattern, options: .regularExpression))
+        let digits = output[line].dropFirst(4).prefix { $0.isNumber }
+        let job = try #require(pid_t(digits))
+        if let refusal = Self.signalRefusal(for: job) {
+            throw PseudoTerminalError.unsafeJob(refusal)
+        }
+        recordJob(job)
+        return job
+    }
+
+    /// Everything written to the pty so far.
+    var outputSoFar: String {
+        outputQueue.sync { String(decoding: output, as: UTF8.self) }
+    }
+
+    // MARK: - Waiting
+
+    /// Waits until the output contains `text`; returns everything written to the pty so far.
+    func waitForOutput(containing text: String, timeout: Duration) async throws -> String {
+        try await waitForOutput(describedAs: "output containing \(Self.visible(text))", timeout: timeout) {
+            $0.contains(text)
+        }
+    }
+
+    /// Waits until `text` appears in the output after the first `offset` UTF-8 bytes.
+    func waitForOutput(containing text: String, afterOffset offset: Int, timeout: Duration) async throws -> String {
+        try await waitForOutput(
+            describedAs: "output containing \(Self.visible(text)) after byte \(offset)", timeout: timeout
+        ) { output in
+            let utf8 = output.utf8
+            let start = utf8.index(utf8.startIndex, offsetBy: min(offset, utf8.count))
+            return output[start...].contains(text)
+        }
+    }
+
+    /// Waits until the whole output so far satisfies `predicate`; returns it.
+    func waitForOutput(
+        describedAs description: String, timeout: Duration, where predicate: @escaping @Sendable (String) -> Bool
+    ) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            outputQueue.async { [self] in
+                let current = String(decoding: output, as: UTF8.self)
+                if predicate(current) {
+                    continuation.resume(returning: current)
+                    return
+                }
+                let id = nextWaiterID
+                nextWaiterID += 1
+                waiters[id] = Waiter(predicate: predicate, continuation: continuation)
+                outputQueue.asyncAfter(deadline: .now() + Self.interval(timeout)) { [weak self] in
+                    guard let self, let waiter = waiters.removeValue(forKey: id) else { return }
+                    let current = String(decoding: output, as: UTF8.self)
+                    waiter.continuation.resume(throwing: PseudoTerminalError.timedOut(description, output: current))
+                }
+            }
+        }
+    }
+
+    /// Waits for the spawned process to end and reaps it.
+    func waitForTermination(timeout: Duration) async throws -> Termination {
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            if let termination = reapIfEnded() { return termination }
+            guard ContinuousClock.now < deadline else {
+                throw PseudoTerminalError.timedOut("process \(processID) to end", output: outputSoFar)
+            }
+            // waitpid has no timeout and kqueue cannot report a stop, so poll the state briefly.
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    /// The exit status, or 128 plus the signal number when a signal ended the process.
+    func waitForExit(timeout: Duration) async throws -> Int32 {
+        try await waitForTermination(timeout: timeout).shellStatus
+    }
+
+    /// Waits until the process is stopped (job-control stop), as the kernel reports it; with
+    /// `signal`, stopped by that signal (`SIGTTOU` when it stopped for the terminal).
+    func waitForStop(of process: pid_t, by signal: Int32? = nil, timeout: Duration) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !Self.isStopped(process, by: signal) {
+            guard ContinuousClock.now < deadline else {
+                let by = signal.map { " by signal \($0)" } ?? ""
+                throw PseudoTerminalError.timedOut("process \(process) to stop\(by)", output: outputSoFar)
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    /// Waits until a process that is not this helper's child (a shell's job) no longer runs.
+    func waitForProcessToEnd(_ process: pid_t, timeout: Duration) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while Self.isRunning(process) {
+            guard ContinuousClock.now < deadline else {
+                throw PseudoTerminalError.timedOut("process \(process) to end", output: outputSoFar)
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    // MARK: - Running without a terminal
+
+    /// Runs `mdpreview` in a new session with no controlling terminal; standard input and output
+    /// are `/dev/null`. Returns how it ended and what it wrote to standard error.
+    static func runWithoutTerminal(
+        arguments: [String], timeout: Duration
+    ) async throws -> (termination: Termination, standardError: String) {
+        let executable = executableURL.path
+        guard FileManager.default.isExecutableFile(atPath: executable) else {
+            throw PseudoTerminalError.executableMissing(executable)
+        }
+        let home = try makeTemporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        var pipeEnds: [Int32] = [-1, -1]
+        guard pipe(&pipeEnds) == 0 else { throw PseudoTerminalError.systemCall("pipe", errno) }
+        _ = fcntl(pipeEnds[0], F_SETFD, FD_CLOEXEC)
+        _ = fcntl(pipeEnds[1], F_SETFD, FD_CLOEXEC)
+        defer { close(pipeEnds[0]) }
+        let processID: pid_t
+        do {
+            processID = try spawn([executable] + arguments, environment: baseEnvironment(home: home), standardError: pipeEnds[1])
+        } catch {
+            close(pipeEnds[1])
+            throw error
+        }
+        close(pipeEnds[1])
+
+        let deadline = ContinuousClock.now + timeout
+        var status: Int32 = 0
+        while true {
+            let result = waitpid(processID, &status, WNOHANG)
+            if result == processID, let termination = Termination(waitStatus: status) {
+                var errorOutput: [UInt8] = []
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while case let count = read(pipeEnds[0], &buffer, buffer.count), count > 0 {
+                    errorOutput += buffer[..<count]
+                }
+                return (termination, String(decoding: errorOutput, as: UTF8.self))
+            }
+            if ContinuousClock.now >= deadline {
+                if signalRefusal(for: processID) == nil { kill(processID, SIGKILL) }
+                while waitpid(processID, &status, 0) == -1 && errno == EINTR {}
+                throw PseudoTerminalError.timedOut("mdpreview without a terminal to end", output: "")
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    // MARK: - Helpers
+
+    /// Makes escape sequences readable in failure messages.
+    static func visible(_ text: String) -> String {
+        text.replacingOccurrences(of: "\u{1B}", with: "\\e").replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\n", with: "\\n")
+    }
+
+    private func readAvailableOutput() {
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        while true {
+            let count = read(primary, &buffer, buffer.count)
+            if count > 0 {
+                output += buffer[..<count]
+                continue
+            }
+            if count < 0 && errno == EINTR { continue }
+            break  // EAGAIN: drained for now. The secondary stays open here, so there is no EOF.
+        }
+        let current = String(decoding: output, as: UTF8.self)
+        for (id, waiter) in waiters where waiter.predicate(current) {
+            waiters.removeValue(forKey: id)
+            waiter.continuation.resume(returning: current)
+        }
+    }
+
+    private func reapIfEnded() -> Termination? {
+        processLock.lock()
+        defer { processLock.unlock() }
+        if let termination { return termination }
+        var status: Int32 = 0
+        guard waitpid(processID, &status, WNOHANG) == processID,
+            let ended = Termination(waitStatus: status)
+        else { return nil }
+        termination = ended
+        LeftoverCleanup.unregister(processID: processID, home: nil)
+        return ended
+    }
+
+    /// True while the process exists and has not ended (a zombie counts as ended).
+    private static func isRunning(_ process: pid_t) -> Bool {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, process]
+        guard sysctl(&name, UInt32(name.count), &info, &size, nil, 0) == 0, size > 0 else { return false }
+        return Int32(info.kp_proc.p_stat) != SZOMB
+    }
+
+    /// Whether the process is stopped (and, with `signal`, by that signal: for a stopped process
+    /// `p_xstat` holds the signal that stopped it).
+    private static func isStopped(_ process: pid_t, by signal: Int32? = nil) -> Bool {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, process]
+        guard sysctl(&name, UInt32(name.count), &info, &size, nil, 0) == 0, size > 0 else { return false }
+        guard Int32(info.kp_proc.p_stat) == SSTOP else { return false }
+        return signal.map { Int32(info.kp_proc.p_xstat) == $0 } ?? true
+    }
+
+    private static func shellQuoted(_ word: String) -> String {
+        "'" + word.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+    }
+
+    private static func interval(_ duration: Duration) -> DispatchTimeInterval {
+        let (seconds, attoseconds) = duration.components
+        return .nanoseconds(Int(seconds) * 1_000_000_000 + Int(attoseconds / 1_000_000_000))
+    }
+
+    /// Spawns `arguments` in a new session with default signal handling and an empty signal mask.
+    /// Standard input and output are `/dev/null`; standard error is `standardError` or `/dev/null`.
+    /// Only those three descriptors are inherited (`POSIX_SPAWN_CLOEXEC_DEFAULT`), so concurrent
+    /// tests never leak one pty into another's child.
+    private static func spawn(
+        _ arguments: [String], environment: [String: String], standardError: Int32?
+    ) throws -> pid_t {
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDWR, 0)
+        posix_spawn_file_actions_adddup2(&actions, 0, 1)
+        if let standardError {
+            posix_spawn_file_actions_adddup2(&actions, standardError, 2)
+        } else {
+            posix_spawn_file_actions_adddup2(&actions, 0, 2)
+        }
+
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        posix_spawnattr_setflags(
+            &attributes,
+            Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
+        var allSignals = sigset_t()
+        sigfillset(&allSignals)
+        posix_spawnattr_setsigdefault(&attributes, &allSignals)
+        var noSignals = sigset_t()
+        sigemptyset(&noSignals)
+        posix_spawnattr_setsigmask(&attributes, &noSignals)
+
+        let argv = arguments.map { strdup($0) } + [nil]
+        let envp = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer {
+            argv.forEach { free($0) }
+            envp.forEach { free($0) }
+        }
+        var processID: pid_t = 0
+        let result = posix_spawn(&processID, arguments[0], &actions, &attributes, argv, envp)
+        guard result == 0 else { throw PseudoTerminalError.systemCall("posix_spawn", result) }
+        return processID
+    }
+}
+
+private final class BundleMarker {}
+
+/// The last reference to a `PseudoTerminal` can be its output reader finishing a read on another
+/// queue, so when the final test ends the test process may exit before `deinit` runs. This
+/// catches what `deinit` would have done: at exit it kills every child not yet reaped or released
+/// and removes every temporary home not yet removed.
+private enum LeftoverCleanup {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var processes: Set<pid_t> = []
+    nonisolated(unsafe) private static var homes: Set<URL> = []
+    nonisolated(unsafe) private static var installed = false
+
+    static func register(processID: pid_t, home: URL) {
+        lock.lock()
+        defer { lock.unlock() }
+        processes.insert(processID)
+        homes.insert(home)
+        if !installed {
+            installed = true
+            atexit { LeftoverCleanup.cleanUp() }
+        }
+    }
+
+    /// Forgets the process (it has been reaped, so its pid may be reused) and, if given, the home.
+    static func unregister(processID: pid_t, home: URL?) {
+        lock.lock()
+        defer { lock.unlock() }
+        processes.remove(processID)
+        if let home { homes.remove(home) }
+    }
+
+    private static func cleanUp() {
+        lock.lock()
+        defer { lock.unlock() }
+        // Only children this helper spawned are registered; the guard is checked again anyway.
+        for process in processes where PseudoTerminal.signalRefusal(for: process) == nil { kill(process, SIGKILL) }
+        for home in homes { try? FileManager.default.removeItem(at: home) }
+    }
+}
