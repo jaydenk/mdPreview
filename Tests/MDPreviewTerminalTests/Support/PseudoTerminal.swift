@@ -198,7 +198,7 @@ final class PseudoTerminal: @unchecked Sendable {
         self.secondary = secondary
         self.readSource = DispatchSource.makeReadSource(fileDescriptor: primary, queue: outputQueue)
         readSource.setEventHandler { [weak self] in self?.readAvailableOutput() }
-        readSource.setCancelHandler { close(primary) }
+        // The descriptors are closed by `Reaper`, after the child has been reaped (see `deinit`).
         readSource.resume()
 
         if underJobControlShell {
@@ -211,6 +211,12 @@ final class PseudoTerminal: @unchecked Sendable {
         }
     }
 
+    /// Kills the child (and any job) and hands the rest to `Reaper`, without waiting.
+    ///
+    /// `deinit` can run on any thread, including this helper's own output queue when the reader
+    /// held the last reference. It must not block: a killed session leader's exit drains its
+    /// terminal output to the primary side, so waiting for it while nothing reads the primary can
+    /// wait for ever (seen as a hung test run). The reaper keeps reading until the child is reaped.
     deinit {
         processLock.lock()
         let groups = jobGroups
@@ -218,15 +224,10 @@ final class PseudoTerminal: @unchecked Sendable {
         processLock.unlock()
         // Silently skip refusals here: a job that has already ended is refused by design.
         for group in groups { _ = attemptSignal(SIGKILL, to: group, asGroup: true) { _ in } }
-        if !ended {
-            _ = attemptSignal(SIGKILL, to: processID, asGroup: false) { _ in }
-            var status: Int32 = 0
-            while waitpid(processID, &status, 0) == -1 && errno == EINTR {}
-        }
+        if !ended { _ = attemptSignal(SIGKILL, to: processID, asGroup: false) { _ in } }
         readSource.cancel()
-        close(secondary)
-        try? FileManager.default.removeItem(at: homeDirectory)
-        LeftoverCleanup.unregister(processID: processID, home: homeDirectory)
+        Reaper.finish(
+            processID: ended ? nil : processID, primary: primary, secondary: secondary, home: homeDirectory)
     }
 
     // MARK: - Input
@@ -552,7 +553,8 @@ final class PseudoTerminal: @unchecked Sendable {
         let deadline = ContinuousClock.now + timeout
         while Self.isRunning(process) {
             guard ContinuousClock.now < deadline else {
-                throw PseudoTerminalError.timedOut("process \(process) to end", output: outputSoFar)
+                let state = Self.stopSignal(of: process).map { " (it is stopped, by signal \($0))" } ?? ""
+                throw PseudoTerminalError.timedOut("process \(process) to end\(state)", output: outputSoFar)
             }
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -620,6 +622,7 @@ final class PseudoTerminal: @unchecked Sendable {
 
     private func readAvailableOutput() {
         var buffer = [UInt8](repeating: 0, count: 65536)
+        var ended = false
         while true {
             let count = read(primary, &buffer, buffer.count)
             if count > 0 {
@@ -627,8 +630,13 @@ final class PseudoTerminal: @unchecked Sendable {
                 continue
             }
             if count < 0 && errno == EINTR { continue }
-            break  // EAGAIN: drained for now. The secondary stays open here, so there is no EOF.
+            // EAGAIN: drained for now. End of file or an error: the terminal was revoked (its
+            // session leader exited), so nothing more can arrive; stop the read source, which
+            // would otherwise report the same condition again at once, for ever.
+            ended = !(count < 0 && errno == EAGAIN)
+            break
         }
+        if ended { readSource.cancel() }
         let current = String(decoding: output, as: UTF8.self)
         for (id, waiter) in waiters where waiter.predicate(current) {
             waiters.removeValue(forKey: id)
@@ -660,6 +668,17 @@ final class PseudoTerminal: @unchecked Sendable {
 
     /// Whether the process is stopped (and, with `signal`, by that signal: for a stopped process
     /// `p_xstat` holds the signal that stopped it).
+    /// The signal that stopped the process, or nil if it is not stopped.
+    private static func stopSignal(of process: pid_t) -> Int32? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, process]
+        guard sysctl(&name, UInt32(name.count), &info, &size, nil, 0) == 0, size > 0,
+            Int32(info.kp_proc.p_stat) == SSTOP
+        else { return nil }
+        return Int32(info.kp_proc.p_xstat)
+    }
+
     private static func isStopped(_ process: pid_t, by signal: Int32? = nil) -> Bool {
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride
@@ -759,5 +778,38 @@ private enum LeftoverCleanup {
         // Only children this helper spawned are registered; the guard is checked again anyway.
         for process in processes where PseudoTerminal.unsafeIDRefusal(for: process) == nil { kill(process, SIGKILL) }
         for home in homes { try? FileManager.default.removeItem(at: home) }
+    }
+}
+
+/// Finishes what `PseudoTerminal.deinit` starts, on a thread of its own: keeps reading (and
+/// discarding) the primary side until the killed child is reaped, so its exit can drain its
+/// terminal output, then closes the pty and removes the temporary home. Gives up waiting after
+/// ten seconds; the exit hook then kills the child again and removes the home.
+private enum Reaper {
+    static func finish(processID: pid_t?, primary: Int32, secondary: Int32, home: URL) {
+        let thread = Thread {
+            if let processID {
+                let deadline = ContinuousClock.now + .seconds(10)
+                var buffer = [UInt8](repeating: 0, count: 65536)
+                var status: Int32 = 0
+                while ContinuousClock.now < deadline {
+                    let reaped = waitpid(processID, &status, WNOHANG)
+                    if reaped == processID || (reaped == -1 && errno == ECHILD) {
+                        LeftoverCleanup.unregister(processID: processID, home: nil)
+                        break
+                    }
+                    var descriptor = pollfd(fd: primary, events: Int16(POLLIN), revents: 0)
+                    let readable = poll(&descriptor, 1, 20) > 0
+                    if !readable || read(primary, &buffer, buffer.count) <= 0 {
+                        usleep(5_000)  // Nothing to drain (or end of file): just wait for the exit.
+                    }
+                }
+            }
+            close(primary)
+            close(secondary)
+            try? FileManager.default.removeItem(at: home)
+            LeftoverCleanup.unregister(processID: processID ?? 0, home: home)
+        }
+        thread.start()
     }
 }
