@@ -7,8 +7,10 @@ public struct LoadedDocument: Sendable, Equatable {
 }
 
 public enum DocumentLoader {
-    /// Files larger than this are refused before any byte is read.
-    public static let maximumByteCount = 100 * 1024 * 1024
+    /// Files larger than this (16 MiB) are refused before any byte is read.
+    /// Parsing needs many times the file's size in memory, so the cap keeps a
+    /// stray huge file from taking gigabytes.
+    public static let maximumByteCount = 16 * 1024 * 1024
 
     /// Reads and parses the Markdown file at `url`.
     ///

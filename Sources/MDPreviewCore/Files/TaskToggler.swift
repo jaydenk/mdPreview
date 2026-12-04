@@ -3,8 +3,9 @@ import Foundation
 /// Why a task could not be ticked. In every case the file is left untouched.
 public enum ToggleError: Error, Equatable, Sendable {
     /// The file is no longer what the caller last saw: the task's index, state,
-    /// line number or line text differs, or the file changed while the tick was
-    /// in progress.
+    /// line number or line text differs, the file changed while the tick was in
+    /// progress, or it is now larger than `DocumentLoader.maximumByteCount` (the
+    /// loader would not have shown it).
     case fileChanged
     /// The path, or a folder on the way to it, does not exist.
     case fileMissing
@@ -64,6 +65,9 @@ public enum TaskToggler {
         } catch {
             throw error == .notAFile ? .notAFile : .notWritable
         }
+        // The caller only holds tasks from a file the loader accepted, so a file
+        // over its limit has changed since; refuse it before reading it.
+        guard before.size <= Int64(DocumentLoader.maximumByteCount) else { throw .fileChanged }
 
         let bytes = try readAll(descriptor)
         guard isValidUTF8(bytes) else { throw .notUTF8 }
@@ -93,7 +97,8 @@ public enum TaskToggler {
         return ToggleResult(isChecked: isChecked, identity: identity)
     }
 
-    /// Reads from the descriptor's current position to end of file.
+    /// Reads from the descriptor's current position to end of file. A file that
+    /// grows past the loader's limit while being read has changed.
     private static func readAll(_ descriptor: Int32) throws(ToggleError) -> Data {
         var data = Data()
         let chunkSize = 64 * 1024
@@ -105,6 +110,7 @@ public enum TaskToggler {
                 throw .notWritable
             }
             if count == 0 { return data }
+            guard data.count + count <= DocumentLoader.maximumByteCount else { throw .fileChanged }
             data.append(contentsOf: chunk[0..<count])
         }
     }

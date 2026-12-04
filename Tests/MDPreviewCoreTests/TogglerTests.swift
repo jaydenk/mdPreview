@@ -422,6 +422,26 @@ private func inode(of url: URL) throws -> UInt64 {
         #expect(throws: ToggleError.notAFile) { try result.get() }
     }
 
+    /// The tools only tick files the loader accepted, so a file over the loader's
+    /// limit has changed since it was shown. It is refused before it is read.
+    @Test func fileOverTheLoaderLimitIsRefused() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("big.md")
+            try write("- [ ] a\n", to: url)
+            let task = try reference(0, in: "- [ ] a\n")
+            // Sparse: the rest of the file reads as zeros but no blocks are written.
+            let descriptor = open(url.path, O_WRONLY)
+            try #require(descriptor >= 0)
+            defer { close(descriptor) }
+            try #require(ftruncate(descriptor, off_t(DocumentLoader.maximumByteCount) + 1) == 0)
+            let before = try FileIdentity(path: url.path)
+
+            #expect(throws: ToggleError.fileChanged) { try TaskToggler.toggle(task, at: url) }
+
+            #expect(try FileIdentity(path: url.path) == before)
+        }
+    }
+
     @Test func invalidUTF8IsRefusedAndTheFileUntouched() throws {
         try withTempDirectory { directory in
             let url = directory.appendingPathComponent("a.md")

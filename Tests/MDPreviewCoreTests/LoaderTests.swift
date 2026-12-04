@@ -181,6 +181,10 @@ import Testing
         #expect(throws: LoadError.unreadable) { try FileIdentity(descriptor: -1) }
     }
 
+    @Test func limitIsSixteenMebibytes() {
+        #expect(DocumentLoader.maximumByteCount == 16 * 1024 * 1024)
+    }
+
     @Test func fileOverTheLimitIsTooLarge() throws {
         try withTempDirectory { directory in
             let url = directory.appendingPathComponent("big.md")
