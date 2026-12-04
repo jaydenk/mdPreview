@@ -116,8 +116,9 @@ struct StyledLine: Sendable, Equatable {
 /// Span text should already have passed through `Sanitiser.clean` and been split into lines. As
 /// a second line of defence the encoder itself replaces every C0 control (newline and tab
 /// included), DEL and C1 control left in span text with U+FFFD, so the only control
-/// sequences in the output are the encoder's own. Link destinations are checked again with `Sanitiser.cleanLinkDestination`; a link that fails
-/// is dropped, so no OSC 8 sequence ever carries unsafe bytes.
+/// sequences in the output are the encoder's own. Link destinations are checked again with
+/// `Sanitiser.cleanLinkDestination`; a link that fails is dropped, so no OSC 8 sequence ever
+/// carries unsafe bytes.
 struct ANSIEncoder: Sendable {
     var usesColour: Bool
     var usesHyperlinks: Bool
