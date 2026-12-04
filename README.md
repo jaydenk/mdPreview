@@ -82,6 +82,7 @@ swift run mdpreview --color=always README.md | less -R
 - Mouse support is off by default, because capturing the mouse stops the terminal's own text selection.
 - Highlighting covers the languages of the bundled highlight.js; code in other languages, or longer than 100,000 bytes, is shown plain.
 - A task nested deeper than the core's 256-level cap cannot be focused or ticked.
+- Pasted text is ignored outside search: the viewer turns on bracketed paste, so a paste is never read as keys. In search, the first line of the paste is added to the search text.
 
 ## Build
 

@@ -8,6 +8,8 @@ private let alternateScreenOn = "\u{1B}[?1049h"
 private let alternateScreenOff = "\u{1B}[?1049l"
 private let cursorHidden = "\u{1B}[?25l"
 private let cursorShown = "\u{1B}[?25h"
+private let bracketedPasteOn = "\u{1B}[?2004h"
+private let bracketedPasteOff = "\u{1B}[?2004l"
 private let timeout = Duration.seconds(10)
 
 /// True when every string occurs in `text` in the given order, each after the previous one.
@@ -88,12 +90,46 @@ struct TerminalTests {
             (.pageUp, "pageUp"), (.pageDown, "pageDown"), (.home, "home"), (.end, "end"),
             (.character("é"), "char é"), (.control("a"), "control a"),
             (.mouseDown(column: 3, row: 7), "mouse 3,7"), (.scrollUp, "scrollUp"), (.scrollDown, "scrollDown"),
+            (.paste("é q"), "paste 4"),
         ])
     func keyDescriptions(key: Key, description: String) {
         #expect(TerminalCheck.description(of: key) == description)
     }
 
+    @Test("Bracketed paste is turned on when entering and off when leaving, crash path included")
+    func bracketedPasteSequences() {
+        #expect(Terminal.enterSequence.contains(bracketedPasteOn))
+        #expect(Terminal.leaveSequence.contains(bracketedPasteOff))
+    }
+
     // MARK: - The real binary under a pty
+
+    @Test("A bracketed paste arrives as one key")
+    func paste() async throws {
+        let pty = try await startCheck()
+        #expect(pty.outputSoFar.contains(bracketedPasteOn))
+        try pty.send("\(escape)[200~ q\r\(escape)[201~x")
+        let output = try await pty.waitForOutput(containing: "KEY char x", timeout: timeout)
+        #expect(occursInOrder(["KEY paste 3", "KEY char x"], in: output))
+        try pty.send("q")
+        try await expectRestored(pty, ending: .exited(0))
+        #expect(pty.outputSoFar.range(of: bracketedPasteOff, options: .backwards).map {
+            $0.lowerBound > pty.outputSoFar.range(of: "KEY char x")!.upperBound
+        } == true)
+    }
+
+    @Test("Bracketed paste is turned off by the crash handler and by a termination signal")
+    func bracketedPasteOffOnEveryPath() async throws {
+        let crashed = try await startCheck()
+        try crashed.send("#")
+        try await expectRestored(crashed, ending: .signalled(SIGUSR1))
+        #expect(crashed.outputSoFar.contains(bracketedPasteOff))
+
+        let signalled = try await startCheck()
+        signalled.signal(SIGTERM)
+        try await expectRestored(signalled, ending: .exited(143))
+        #expect(signalled.outputSoFar.contains(bracketedPasteOff))
+    }
 
     @Test("Enters before the first frame and leaves in order on q")
     func enterAndLeave() async throws {

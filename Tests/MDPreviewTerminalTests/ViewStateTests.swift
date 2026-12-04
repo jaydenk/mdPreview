@@ -634,6 +634,37 @@ struct ViewStateTests {
         #expect(short.state.focus == nil)
     }
 
+    // MARK: Pasting
+
+    @Test func aPasteGoesIntoAnOpenSearchAsItsFirstLineWithoutControls() {
+        var viewer = Viewer(needlesMarkdown)
+        viewer.press(.character("/"), .character("N"))
+        #expect(viewer.press(.paste("eed\u{1B}[31mle\tx\r\nsecond line")) == [])
+        #expect(viewer.state.mode == .search(text: "Need[31mlex"))
+        viewer.press(.enter)
+        #expect(viewer.state.searchText == "Need[31mlex")
+    }
+
+    @Test(arguments: ["  q", " \r\n ", "c", "m", "o", "/x\r", "\u{1A}", "\u{03}"])
+    func aPasteOutsideASearchDoesNothing(text: String) throws {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.state.focus = .task(0)
+        let before = viewer.state
+        #expect(viewer.press(.paste(text)) == [])
+        #expect(viewer.state == before)
+
+        viewer.press(.character("o"))
+        let outline = viewer.state
+        #expect(viewer.press(.paste(text)) == [])
+        #expect(viewer.state == outline)
+
+        var code = Viewer(codeMarkdown)
+        code.press(.character("c"))
+        let choosing = code.state
+        #expect(code.press(.paste(text)) == [])
+        #expect(code.state == choosing)
+    }
+
     // MARK: Quitting and other keys
 
     @Test func quitSuspendAndRedrawKeys() {

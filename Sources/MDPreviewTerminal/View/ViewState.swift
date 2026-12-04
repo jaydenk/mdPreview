@@ -68,6 +68,11 @@ struct ViewState: Sendable, Equatable {
     /// Handles one key against the document and layout currently on screen.
     mutating func handle(_ key: Key, document: Document, layout: LaidOutDocument) -> [Effect] {
         notice = nil
+        // Pasted text is never run as keys: it can only add to an open search.
+        if case .paste(let text) = key {
+            if case .search(let current) = mode { mode = .search(text: current + Self.searchText(pasted: text)) }
+            return []
+        }
         switch key {
         case .control("c"): return [.quit]
         case .control("z"):
@@ -409,6 +414,16 @@ struct ViewState: Sendable, Equatable {
         default:
             break
         }
+    }
+
+    /// What a paste adds to a search: its first line, without control characters.
+    private static func searchText(pasted text: String) -> String {
+        var kept = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if scalar == "\n" || scalar == "\r" { break }
+            if scalar.properties.generalCategory != .control { kept.append(scalar) }
+        }
+        return String(kept)
     }
 
     /// Jumps to the next or previous matching line that moves the view, wrapping. Matches

@@ -7,7 +7,9 @@ import Foundation
 ///
 /// Sequences are xterm's (ctlseqs): `CSI ? 1049 h/l` alternate screen, `CSI ? 25 h/l` cursor,
 /// `CSI ? 7 h/l` auto-wrap, `CSI ? 1000 h/l` and `CSI ? 1006 h/l` mouse reporting in SGR form,
-/// `CSI H` cursor home, `CSI K` erase to end of line and `CSI 0 m` reset attributes.
+/// `CSI H` cursor home, `CSI K` erase to end of line, `CSI 0 m` reset attributes and
+/// `CSI ? 2004 h/l` bracketed paste (terminfo `BE`/`BD`), so pasted text arrives marked and is
+/// never run as keys; terminals without it ignore the mode.
 /// `CSI ? 2026 h/l` is not in ctlseqs: it is the synchronised-output extension (begin and end
 /// synchronised update), which terminfo describes with the `Sync` capability; terminals without
 /// it ignore the unknown private mode.
@@ -15,8 +17,10 @@ import Foundation
 /// One per process: the restore record used by the crash handler is process-wide.
 @MainActor
 final class Terminal {
-    nonisolated static let enterSequence = "\u{1B}[?1049h\u{1B}[?25l\u{1B}[?7l"
-    nonisolated static let leaveSequence = "\u{1B}[?1000l\u{1B}[?1006l\u{1B}[0m\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l"
+    nonisolated static let enterSequence = "\u{1B}[?1049h\u{1B}[?25l\u{1B}[?7l\u{1B}[?2004h"
+    /// Also the bytes the crash handler writes (prepared in `init`, before it is installed).
+    nonisolated static let leaveSequence =
+        "\u{1B}[?2004l\u{1B}[?1000l\u{1B}[?1006l\u{1B}[0m\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l"
     nonisolated static let mouseOnSequence = "\u{1B}[?1000h\u{1B}[?1006h"
     nonisolated static let mouseOffSequence = "\u{1B}[?1000l\u{1B}[?1006l"
 
@@ -52,6 +56,11 @@ final class Terminal {
 
     /// How long a lone ESC waits for the rest of a sequence before it is the Escape key.
     var escapeDelay = KeyDecoder.escapeDelay
+
+    /// How long a paste whose end marker has not arrived waits for more input before it is
+    /// abandoned. Longer than `escapeDelay`, so a paste that reaches the terminal in pieces
+    /// (through tmux or ssh) is not cut short and its remainder read as keys.
+    static let unterminatedPasteDelay = Duration.seconds(1)
 
     /// Opens /dev/tty for input and output (so piped standard input still leaves the keyboard
     /// usable). Nil when there is no controlling terminal.
@@ -315,11 +324,12 @@ final class Terminal {
         }
     }
 
-    /// A lone ESC is only the Escape key if nothing follows within `escapeDelay`.
+    /// A lone ESC is only the Escape key if nothing follows within `escapeDelay`; an unfinished
+    /// paste is abandoned if nothing follows within `unterminatedPasteDelay`.
     private func scheduleFlush() {
         flushGeneration &+= 1
         let generation = flushGeneration
-        let (seconds, attoseconds) = escapeDelay.components
+        let (seconds, attoseconds) = (decoder.isInPaste ? Self.unterminatedPasteDelay : escapeDelay).components
         let delay = DispatchTimeInterval.nanoseconds(Int(seconds) * 1_000_000_000 + Int(attoseconds / 1_000_000_000))
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             MainActor.assumeIsolated {

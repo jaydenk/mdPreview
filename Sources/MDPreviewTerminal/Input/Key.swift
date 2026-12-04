@@ -9,4 +9,6 @@ enum Key: Sendable, Equatable {
     /// A left-button press. Column and row are 0-based.
     case mouseDown(column: Int, row: Int)
     case scrollUp, scrollDown
+    /// Text the terminal delivered as one bracketed paste, as it was sent (decoded as UTF-8).
+    case paste(String)
 }

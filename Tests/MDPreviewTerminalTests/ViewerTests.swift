@@ -279,6 +279,30 @@ struct ViewerTests {
         try await pty.quit()
     }
 
+    @Test("Pasting spaces and q with a task focused neither ticks nor quits")
+    func pasteIsIgnored() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let pty = try workspace.open([file.path])
+        try await pty.waitForScreen("the document") { $0.statusBar.contains("0/3 done") }
+        #expect(pty.outputSoFar.contains("\u{1B}[?2004h"), "bracketed paste should be turned on")
+        var offset = pty.offset
+        try pty.send("\t\t")
+        try await pty.waitForScreen(after: offset, "the first task focused") {
+            $0.row(containing: "[ ] Apples")?.hasPrefix("> ") == true
+        }
+
+        // `]` after the paste: once its effect shows, the paste before it has been handled.
+        offset = pty.offset
+        try pty.send("\u{1B}[200~  q\u{1B}[201~]")
+        let rows = try await pty.waitForScreen(after: offset, "the next heading focused") {
+            $0.row(containing: "Notes")?.hasPrefix("> ") == true
+        }
+        #expect(rows.statusBar.contains("0/3 done"))
+        #expect(try Data(contentsOf: file) == Data(shopping.utf8))
+        try await pty.quit()
+    }
+
     @Test("A file replaced between display and Space is not written, and the reader is told")
     func replacedBeforeSpace() async throws {
         let workspace = try Workspace()

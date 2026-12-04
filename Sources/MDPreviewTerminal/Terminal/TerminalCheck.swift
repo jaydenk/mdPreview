@@ -52,6 +52,7 @@ enum TerminalCheck {
         case .end: "end"
         case .scrollUp: "scrollUp"
         case .scrollDown: "scrollDown"
+        case .paste(let text): "paste \(text.utf8.count)"
         }
     }
 

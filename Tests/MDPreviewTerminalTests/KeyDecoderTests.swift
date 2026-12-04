@@ -162,8 +162,7 @@ struct KeyDecoderTests {
     }
 
     @Test func unknownCSISequencesAreConsumedWhole() {
-        #expect(decode("1B 5B 32 30 30 7E").isEmpty)  // bracketed paste start
-        #expect(decode("1B 5B 32 30 31 7E").isEmpty)  // bracketed paste end
+        #expect(decode("1B 5B 32 30 31 7E").isEmpty)  // bracketed paste end, with no start
         #expect(decode("1B 5B 31 3B 35 41").isEmpty)  // Ctrl-Up
         #expect(decode("1B 5B 32 7E 61") == [.character("a")])  // Insert, then a
     }
@@ -249,6 +248,54 @@ struct KeyDecoderTests {
         }
         _ = decoder.flush()
         #expect(decoder.feed(hex("61")) == [.character("a")])
+    }
+
+    // MARK: Bracketed paste
+
+    private static let pasteStart = Array("\u{1B}[200~".utf8)
+    private static let pasteEnd = Array("\u{1B}[201~".utf8)
+
+    @Test func aBracketedPasteIsOneKey() {
+        var decoder = KeyDecoder()
+        let keys = decoder.feed(Self.pasteStart + Array("  q\r\nc é".utf8) + Self.pasteEnd + Array("j".utf8))
+        #expect(keys == [.paste("  q\r\nc é"), .character("j")])
+    }
+
+    @Test func aPasteSplitAtEveryPointIsStillOneKey() {
+        let input = Array("a".utf8) + Self.pasteStart + Array("x 1\u{1B}[20y~".utf8) + Self.pasteEnd + Array("b".utf8)
+        let expected: [Key] = [.character("a"), .paste("x 1\u{1B}[20y~"), .character("b")]
+        for split in 0...input.count {
+            var decoder = KeyDecoder()
+            let keys = decoder.feed(Array(input[..<split])) + decoder.feed(Array(input[split...]))
+            #expect(keys == expected, "split at \(split)")
+        }
+    }
+
+    @Test func escapeSequencesInsideAPasteAreText() {
+        var decoder = KeyDecoder()
+        let inner = "\u{1B}[A\u{1B}[<0;5;3M\u{1B}[200~\u{1B}"
+        #expect(decoder.feed(Self.pasteStart + Array(inner.utf8) + Self.pasteEnd) == [.paste(inner)])
+    }
+
+    @Test func anUnterminatedPasteIsAbandonedByFlush() {
+        var decoder = KeyDecoder()
+        #expect(decoder.feed(Self.pasteStart + Array(" q".utf8)).isEmpty)
+        #expect(decoder.isInPaste)
+        #expect(decoder.flush().isEmpty)
+        #expect(!decoder.isInPaste)
+        #expect(decoder.feed(Array("j".utf8)) == [.character("j")])
+    }
+
+    @Test func aPasteOverTheBoundKeepsTheFirst64KiBAndStillEndsAtItsMarker() {
+        var decoder = KeyDecoder()
+        let long = [UInt8](repeating: 0x61, count: KeyDecoder.maximumPasteBytes + 1_000)
+        var keys = decoder.feed(Self.pasteStart)
+        for start in stride(from: 0, to: long.count, by: 4_096) {
+            keys += decoder.feed(Array(long[start..<min(start + 4_096, long.count)]))
+        }
+        keys += decoder.feed(Self.pasteEnd + Array("j".utf8))
+        #expect(KeyDecoder.maximumPasteBytes == 65_536)
+        #expect(keys == [.paste(String(repeating: "a", count: 65_536)), .character("j")])
     }
 
     @Test func escapeDelayIsFiftyMilliseconds() {
