@@ -23,15 +23,24 @@ public func run(arguments: [String]) async -> Int32 {
             write("not built yet\n", to: .standardError)
             return 70
         }
+        // A write to a closed pipe must fail with EPIPE, not end the process.
+        signal(SIGPIPE, SIG_IGN)
+        let path: String? = if case .file(let url) = input { typedPath(for: url, in: arguments) } else { nil }
         let result = await renderPlain(input: input, colour: colour, width: width,
-                                       standardInput: .standardInput)
+                                       standardInput: .standardInput, typedPath: path)
         if let message = result.error { write(message + "\n", to: .standardError) }
-        // A reader that has gone (`| head -1`) is not an error.
-        _ = PlainOutput.write(result.output, to: STDOUT_FILENO)
-        return result.status
+        switch PlainOutput.write(result.output, to: STDOUT_FILENO) {
+        case .complete, .readerGone:
+            // A reader that has gone (`| head -1`) is not an error.
+            return result.status
+        case .failed:
+            write("mdpreview: cannot write output\n", to: .standardError)
+            return result.status == 0 ? 74 : result.status
+        }
     }
 }
 
+/// Writes to a standard stream without ever raising: a closed stream just loses the text.
 private func write(_ text: String, to handle: FileHandle) {
-    handle.write(Data(text.utf8))
+    _ = PlainOutput.write(text, to: handle.fileDescriptor)
 }
