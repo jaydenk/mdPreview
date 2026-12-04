@@ -236,13 +236,15 @@ private func inode(of url: URL) throws -> UInt64 {
 
     /// The file on disk, and the reference the caller holds from an earlier look.
     @Test(arguments: [
-        ("- [ ] a\n", TaskReference(index: 0, isChecked: false, lineText: "- [ ] b")),
-        ("- [ ] a\n", TaskReference(index: 0, isChecked: true, lineText: "- [ ] a")),
-        ("- [ ] a\n", TaskReference(index: 1, isChecked: false, lineText: "- [ ] a")),
+        ("- [ ] a\n", TaskReference(index: 0, isChecked: false, line: 1, lineText: "- [ ] b")),
+        ("- [ ] a\n", TaskReference(index: 0, isChecked: true, line: 1, lineText: "- [ ] a")),
+        ("- [ ] a\n", TaskReference(index: 1, isChecked: false, line: 2, lineText: "- [ ] a")),
         // A line was inserted above: index 0 now holds different text.
-        ("- [ ] new\n- [ ] a\n- [ ] b\n", TaskReference(index: 0, isChecked: false, lineText: "- [ ] a")),
+        ("- [ ] new\n- [ ] a\n- [ ] b\n", TaskReference(index: 0, isChecked: false, line: 1, lineText: "- [ ] a")),
         // The task's text moved to index 1; index 0 holds something else.
-        ("- [ ] b\n- [ ] a\n", TaskReference(index: 0, isChecked: false, lineText: "- [ ] a")),
+        ("- [ ] b\n- [ ] a\n", TaskReference(index: 0, isChecked: false, line: 1, lineText: "- [ ] a")),
+        // A paragraph was inserted above: same index, state and text, different line.
+        ("intro\n\n- [ ] a\n", TaskReference(index: 0, isChecked: false, line: 1, lineText: "- [ ] a")),
     ])
     func staleReferenceIsRefusedAndTheFileUntouched(text: String, task: TaskReference) throws {
         try withTempDirectory { directory in
@@ -253,6 +255,25 @@ private func inode(of url: URL) throws -> UInt64 {
             #expect(throws: ToggleError.fileChanged) { try TaskToggler.toggle(task, at: url) }
 
             #expect(try Data(contentsOf: url) == before)
+        }
+    }
+
+    /// Two identical task lines, and the reader clicks the second. Another program
+    /// then inserts an identical task and a blank line above. Index 1 now holds the
+    /// same text and state, but it is the line the reader did not click.
+    @Test func identicalTaskInsertedAboveDuplicatesIsRefused() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("a.md")
+            let task = try reference(1, in: "- [ ] a\n- [ ] a\n")
+            let text = "- [ ] a\n\n- [ ] a\n- [ ] a\n"
+            try write(text, to: url)
+            let now = try reference(1, in: text)
+            try #require(now.index == task.index && now.isChecked == task.isChecked && now.lineText == task.lineText)
+            try #require(now.line == 3 && task.line == 2)
+
+            #expect(throws: ToggleError.fileChanged) { try TaskToggler.toggle(task, at: url) }
+
+            #expect(try Data(contentsOf: url) == Data(text.utf8))
         }
     }
 
@@ -351,7 +372,7 @@ private func inode(of url: URL) throws -> UInt64 {
     @Test func deletedPathIsMissing() throws {
         try withTempDirectory { directory in
             let url = directory.appendingPathComponent("a.md")
-            let task = TaskReference(index: 0, isChecked: false, lineText: "- [ ] a")
+            let task = TaskReference(index: 0, isChecked: false, line: 1, lineText: "- [ ] a")
             #expect(throws: ToggleError.fileMissing) { try TaskToggler.toggle(task, at: url) }
         }
     }
@@ -372,7 +393,7 @@ private func inode(of url: URL) throws -> UInt64 {
 
     @Test func directoryIsNotAFile() throws {
         try withTempDirectory { directory in
-            let task = TaskReference(index: 0, isChecked: false, lineText: "- [ ] a")
+            let task = TaskReference(index: 0, isChecked: false, line: 1, lineText: "- [ ] a")
             #expect(throws: ToggleError.notAFile) { try TaskToggler.toggle(task, at: directory) }
         }
     }
@@ -381,7 +402,7 @@ private func inode(of url: URL) throws -> UInt64 {
         try withTempDirectory { directory in
             let url = directory.appendingPathComponent("pipe.md")
             try #require(mkfifo(url.path, 0o600) == 0)
-            let task = TaskReference(index: 0, isChecked: false, lineText: "- [ ] a")
+            let task = TaskReference(index: 0, isChecked: false, line: 1, lineText: "- [ ] a")
             // Reading a FIFO with no data blocks, so it must be refused before any read.
             let outcome = resultWithin(seconds: 10) {
                 Result { () throws(ToggleError) in try TaskToggler.toggle(task, at: url) }
@@ -392,7 +413,7 @@ private func inode(of url: URL) throws -> UInt64 {
     }
 
     @Test func characterDeviceIsNotAFile() throws {
-        let task = TaskReference(index: 0, isChecked: false, lineText: "- [ ] a")
+        let task = TaskReference(index: 0, isChecked: false, line: 1, lineText: "- [ ] a")
         let outcome = resultWithin(seconds: 10) {
             Result { () throws(ToggleError) in try TaskToggler.toggle(task, at: URL(fileURLWithPath: "/dev/null")) }
         }

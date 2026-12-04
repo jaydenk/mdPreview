@@ -117,7 +117,7 @@ func singleTaskIsRecognised(markdown: String, isChecked: Bool) throws {
 
 @Test func taskReferenceCarriesIndexStateAndText() {
     let document = parse("- [ ] a\n- [x] b\n")
-    #expect(document.tasks[1].reference == TaskReference(index: 1, isChecked: true, lineText: "- [x] b"))
+    #expect(document.tasks[1].reference == TaskReference(index: 1, isChecked: true, line: 2, lineText: "- [x] b"))
 }
 
 // MARK: - Not tasks

@@ -2,8 +2,9 @@ import Foundation
 
 /// Why a task could not be ticked. In every case the file is left untouched.
 public enum ToggleError: Error, Equatable, Sendable {
-    /// The file is no longer what the caller last saw: the task's index, state
-    /// or line text differs, or the file changed while the tick was in progress.
+    /// The file is no longer what the caller last saw: the task's index, state,
+    /// line number or line text differs, or the file changed while the tick was
+    /// in progress.
     case fileChanged
     /// The path, or a folder on the way to it, does not exist.
     case fileMissing
@@ -56,7 +57,8 @@ public enum TaskToggler {
         let document = MarkdownParser.parse(bytes)
         guard document.tasks.indices.contains(task.index) else { throw .fileChanged }
         let current = document.tasks[task.index]
-        guard current.lineText == task.lineText, current.isChecked == task.isChecked else {
+        guard current.line == task.line, current.lineText == task.lineText, current.isChecked == task.isChecked
+        else {
             throw .fileChanged
         }
         let offset = current.markOffset
