@@ -269,35 +269,86 @@ struct PlainOutputTests {
 
     // MARK: Hostile content
 
-    private static let hostileControls: [Unicode.Scalar] = ["\u{1B}", "\u{07}", "\u{9B}", "\u{9C}", "\u{7F}"]
+    /// Text that must appear in the output, visible, with U+FFFD where the control was. Each
+    /// marker is one payload in one place in `hostile.md`; markers 5, 7 and 12 sit in places that
+    /// are not drawn (link destination, image source, fence info) or that wrap.
+    private static let visibleMarkers = [
+        "\u{FFFD}[31mPWN1", "\u{FFFD}]0;PWN2\u{FFFD}", "\u{FFFD}31mPWN3",
+        "\u{FFFD}]8;;http://evil.example/PWN4\u{FFFD}", "\u{FFFD}31mPWN6", "\u{FFFD}31mPWN8",
+        "\u{FFFD}[31mPWN9", "\u{FFFD}]0;PWN10\u{FFFD}", "\u{FFFD}]8;;http://evil.example/PWN11\u{FFFD}\\",
+        "\u{FFFD}]0;PWN13\u{FFFD}", "\u{FFFD}31mPWN14", "\u{FFFD}]8;;http://evil.example/PWN15\u{FFFD}\\",
+        "\u{FFFD}[31mPWN16", "\u{FFFD}]0;PWN17\u{FFFD}",
+    ]
 
-    @Test(arguments: [ColourChoice.auto, .never, .always])
-    func hostileDocumentsCarryNoControls(colour: ColourChoice) async throws {
+    private static func isControl(_ scalar: Unicode.Scalar) -> Bool {
+        (0x00...0x1F).contains(scalar.value) || (0x7F...0x9F).contains(scalar.value)
+    }
+
+    @Test(arguments: [ColourChoice.auto, .never])
+    func hostileDocumentsCarryNoControlsWithoutColour(colour: ColourChoice) async throws {
         let scratch = try Scratch()
         let markdown = try fixture("hostile")
-        for control in Self.hostileControls {
-            #expect(markdown.unicodeScalars.contains(control), "fixture lacks U+\(String(control.value, radix: 16))")
-        }
         let url = try scratch.file("hostile.md", Data(markdown.utf8))
         let result = await render(.file(url), colour: colour)
         #expect(result.status == 0)
+        for scalar in result.output.unicodeScalars where scalar != "\n" {
+            #expect(!Self.isControl(scalar), "control U+\(String(scalar.value, radix: 16)) in output")
+        }
+        for marker in Self.visibleMarkers {
+            #expect(result.output.contains(marker), "\(marker)")
+        }
+    }
 
-        var text = result.output
-        if colour == .always {
-            // Remove the encoder's own sequences, checking each hyperlink destination first.
-            let openers = text.matches(of: /\u{1B}\]8;;([^\u{1B}]+)\u{1B}\\/)
-            #expect(!openers.isEmpty)
-            for opener in openers {
-                #expect(opener.1.unicodeScalars.allSatisfy { (0x20...0x7E).contains($0.value) }, "\(opener.1)")
+    /// Under `always` the output holds the encoder's own escape sequences, so the check is built
+    /// from what the encoder is given, not from patterns in what comes out.
+    @Test func hostileDocumentsReachTheEncoderCleanAndAddNoEscapes() async throws {
+        let scratch = try Scratch()
+        let markdown = try fixture("hostile")
+        for control in ["\u{1B}", "\u{07}", "\u{9B}", "\u{7F}"] as [Unicode.Scalar] {
+            #expect(markdown.unicodeScalars.contains(control))
+        }
+        let url = try scratch.file("hostile.md", Data(markdown.utf8))
+        let result = await render(.file(url), colour: .always)
+        #expect(result.status == 0)
+
+        // (1) Nothing hostile enters the encoder: laid-out spans hold no control, and every link
+        // destination is printable ASCII.
+        let laidOut = DocumentLayout.layOut(MarkdownParser.parse(Data(markdown.utf8)),
+                                            options: LayoutOptions(width: 78))
+        var linkCount = 0
+        for line in laidOut.lines {
+            for span in line.content.spans {
+                #expect(!span.text.unicodeScalars.contains(where: Self.isControl), "\(span.text)")
+                if let link = span.style.link {
+                    linkCount += 1
+                    #expect(link.unicodeScalars.allSatisfy { (0x20...0x7E).contains($0.value) }, "\(link)")
+                    #expect(!link.contains("evil.example"))
+                }
             }
-            text.replace(/\u{1B}\]8;;[^\u{1B}]*\u{1B}\\/, with: "")
-            text.replace(/\u{1B}\[[0-9;]*m/, with: "")
         }
-        for scalar in text.unicodeScalars where scalar != "\n" {
-            #expect(!(0x00...0x1F).contains(scalar.value) && !(0x7F...0x9F).contains(scalar.value),
-                    "control U+\(String(scalar.value, radix: 16)) in output")
+        #expect(linkCount > 0)
+
+        // (2) The output holds exactly the ESC bytes the encoder makes for those spans.
+        let encoder = ANSIEncoder(usesColour: true, usesHyperlinks: true)
+        let gutter = Span(text: "  ", style: .plain)
+        let expected = laidOut.lines.map { line -> String in
+            let shown = StyledLine(spans: [gutter] + line.content.spans).removingTrailingSpaces()
+            return shown.spans.isEmpty ? "" : encoder.encode(shown)
+        }.joined(separator: "\n") + "\n"
+        func escapes(_ text: String) -> Int { text.unicodeScalars.filter { $0 == "\u{1B}" }.count }
+        #expect(escapes(result.output) == escapes(expected))
+        #expect(result.output == expected)
+
+        // (3) The payloads are visible text, and no hyperlink goes to the attacker's address.
+        for marker in Self.visibleMarkers {
+            #expect(result.output.contains(marker), "\(marker)")
         }
-        #expect(text.contains("Heading"))
+        let openers = result.output.matches(of: /\u{1B}\]8;;([^\u{1B}]+)\u{1B}\\/)
+        #expect(!openers.isEmpty)
+        for opener in openers {
+            #expect(!opener.1.contains("evil.example"))
+            #expect(opener.1.unicodeScalars.allSatisfy { (0x20...0x7E).contains($0.value) })
+        }
     }
 
     @Test func theEncoderExposesItsControlNeutraliser() {

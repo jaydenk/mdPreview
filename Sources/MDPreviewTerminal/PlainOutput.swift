@@ -141,7 +141,7 @@ private func readCapped(_ handle: FileHandle) -> ReadOutcome {
     }
 }
 
-private extension StyledLine {
+extension StyledLine {
     /// The line without the spaces at its end; spans left empty are dropped.
     func removingTrailingSpaces() -> StyledLine {
         var spans = spans
