@@ -76,6 +76,16 @@ final class Terminal {
                 exit(128 + signal)
             }
         }
+        // After any stop (our own suspend, or SIGSTOP from outside) the shell may have changed
+        // the terminal, so take it again: raw mode, the screen, a redraw. Caught without
+        // SA_RESTART so that SIGCONT also wakes a `tcsetattr` waiting in the background. Set up
+        // here, not in `start`, because `enter` may stop the process (started with `&`) before
+        // `start` is called.
+        signals.observe(SIGCONT, catching: .interrupting) { [weak self] in
+            guard let self, entered else { return }
+            taken = false
+            takeTerminal()
+        }
     }
 
     /// The window size in cells; a zero dimension (some terminals report none) falls back to 80 × 24.
@@ -110,13 +120,14 @@ final class Terminal {
 
     func setMouseReporting(_ on: Bool) {
         mouseReporting = on
-        if taken { write(on ? Self.mouseOnSequence : Self.mouseOffSequence) }
+        if ownsTerminal { write(on ? Self.mouseOnSequence : Self.mouseOffSequence) }
     }
 
-    /// Writes one whole frame inside a synchronised-output bracket. Does nothing until the
-    /// terminal is taken; taking it calls the resize callback, which redraws at the current size.
+    /// Writes one whole frame inside a synchronised-output bracket. Does nothing unless the
+    /// terminal is taken and still in this process's hands; taking it calls the resize callback,
+    /// which redraws at the current size.
     func draw(_ lines: [String]) {
-        guard taken else { return }
+        guard ownsTerminal else { return }
         write(Self.frame(lines, rows: size.rows))
     }
 
@@ -141,14 +152,6 @@ final class Terminal {
         signals.observe(SIGWINCH) { [weak self] in
             guard let self, taken else { return }
             self.onResize?()
-        }
-        // After any stop (our own suspend, or SIGSTOP from outside) the shell may have changed
-        // the terminal, so take it again: raw mode, the screen, a redraw. Caught without
-        // SA_RESTART so that SIGCONT also wakes a `tcsetattr` waiting in the background.
-        signals.observe(SIGCONT, catching: .interrupting) { [weak self] in
-            guard let self, entered else { return }
-            taken = false
-            takeTerminal()
         }
     }
 
@@ -253,6 +256,17 @@ final class Terminal {
         readSource.suspend()
     }
 
+    /// Whether the terminal is taken and this process's group is still its foreground group.
+    /// After a stop from outside and `bg`, the terminal still counts as taken until the SIGCONT
+    /// source runs, but belongs to the shell; events that run before then must neither draw
+    /// nor read. A failed `tcgetpgrp` means the terminal is gone.
+    private var ownsTerminal: Bool {
+        guard taken else { return false }
+        let group = tcgetpgrp(descriptor)
+        guard group != -1 else { terminalGone() }
+        return group == getpgrp()
+    }
+
     private func readInput() {
         guard taken else {
             pauseReads()
@@ -261,9 +275,7 @@ final class Terminal {
         // Taken, but the terminal may since have been given to another process group (a stop
         // from outside, then `bg`): take it again, which stops this process until `fg`, rather
         // than read from the background.
-        let group = tcgetpgrp(descriptor)
-        guard group != -1 else { terminalGone() }
-        guard group == getpgrp() else {
+        guard ownsTerminal else {
             taken = false
             pauseReads()
             takeTerminal()
@@ -287,7 +299,7 @@ final class Terminal {
         let delay = DispatchTimeInterval.nanoseconds(Int(seconds) * 1_000_000_000 + Int(attoseconds / 1_000_000_000))
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.flushGeneration == generation else { return }
+                guard let self, self.flushGeneration == generation, self.ownsTerminal else { return }
                 // The rest of a sequence may already be waiting to be read (the main queue was
                 // busy when it arrived); then the read source will deliver it and schedule a
                 // new flush, so do not cut the sequence short now.

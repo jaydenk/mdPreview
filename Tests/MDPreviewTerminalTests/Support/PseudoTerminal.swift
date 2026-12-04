@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Testing
 
 /// How a child process ended.
 enum Termination: Equatable, CustomStringConvertible {
@@ -35,6 +36,7 @@ enum PseudoTerminalError: Error, CustomStringConvertible {
     case executableMissing(String)
     case systemCall(String, Int32)
     case timedOut(String, output: String)
+    case unsafeJob(String)
 
     var description: String {
         switch self {
@@ -42,6 +44,8 @@ enum PseudoTerminalError: Error, CustomStringConvertible {
             "the mdpreview executable was not found at \(path)"
         case .systemCall(let name, let code):
             "\(name) failed: \(String(cString: strerror(code)))"
+        case .unsafeJob(let reason):
+            "the announced job cannot be used: \(reason)"
         case .timedOut(let what, let output):
             "timed out waiting for \(what); output so far: \(PseudoTerminal.visible(output))"
         }
@@ -112,6 +116,9 @@ final class PseudoTerminal: @unchecked Sendable {
     private let processLock = NSLock()
     private var termination: Termination?  // Guarded by `processLock`.
     private var jobGroups: Set<pid_t> = []  // Guarded by `processLock`.
+    /// Every process or group ID this helper may signal: its own child and the jobs it found
+    /// itself (the pty's foreground group, or a complete "[1] <pid>" line). Guarded by `processLock`.
+    private var signallable: Set<pid_t> = []
 
     private struct Waiter {
         var predicate: @Sendable (String) -> Bool
@@ -181,6 +188,7 @@ final class PseudoTerminal: @unchecked Sendable {
         LeftoverCleanup.register(processID: processID, home: home)
 
         self.processID = processID
+        self.signallable = [processID]
         self.homeDirectory = home
         self.initialSettings = settings
         self.primary = primary
@@ -206,9 +214,9 @@ final class PseudoTerminal: @unchecked Sendable {
         let groups = jobGroups
         let ended = termination != nil
         processLock.unlock()
-        for group in groups { kill(-group, SIGKILL) }
+        for group in groups { sendSignal(SIGKILL, toGroup: group) }
         if !ended {
-            kill(processID, SIGKILL)
+            sendSignal(SIGKILL, toProcess: processID)
             var status: Int32 = 0
             while waitpid(processID, &status, 0) == -1 && errno == EINTR {}
         }
@@ -252,9 +260,59 @@ final class PseudoTerminal: @unchecked Sendable {
 
     /// Sends a signal to the spawned process, unless it has already been reaped.
     func signal(_ signal: Int32) {
+        sendSignal(signal, toProcess: processID)
+    }
+
+    // MARK: - Signalling safely
+
+    /// Why signalling `id` (as a process or a process group) would be unsafe, or nil if it may be.
+    /// `kill(-1, …)` signals every process the user owns and `kill(0, …)` the caller's own group,
+    /// so anything 1 or below is refused, as are the test process and its group.
+    static func signalRefusal(for id: pid_t) -> String? {
+        if id <= 1 { return "\(id) does not name one process or group" }
+        if id == getpid() { return "\(id) is the test process" }
+        if id == getpgrp() { return "\(id) is the test process's group" }
+        return nil
+    }
+
+    /// Sends `signal` to process `id` if the guard allows it: a safe ID that this helper obtained
+    /// itself, and not its own child once reaped (the pid may then belong to anything). Otherwise
+    /// records a test issue, sends nothing and returns false.
+    @discardableResult
+    func sendSignal(_ signal: Int32, toProcess id: pid_t) -> Bool {
+        guard let target = permittedTarget(id) else { return false }
+        return kill(target, signal) == 0
+    }
+
+    /// As `sendSignal(_:toProcess:)`, for the whole process group `id`.
+    @discardableResult
+    func sendSignal(_ signal: Int32, toGroup id: pid_t) -> Bool {
+        guard let target = permittedTarget(id) else { return false }
+        return kill(-target, signal) == 0
+    }
+
+    private func permittedTarget(_ id: pid_t) -> pid_t? {
         processLock.lock()
-        defer { processLock.unlock() }
-        if termination == nil { kill(processID, signal) }
+        let known = signallable.contains(id)
+        let reaped = id == processID && termination != nil
+        processLock.unlock()
+        let refusal = Self.signalRefusal(for: id)
+            ?? (known ? nil : "\(id) was not obtained by this helper")
+        if let refusal {
+            Issue.record("refused to signal: \(refusal)")
+            return nil
+        }
+        return reaped ? nil : id
+    }
+
+    /// Records a job's process group, after checking it, so it may be signalled and is killed
+    /// with everything else when this object is released.
+    private func recordJob(_ group: pid_t) {
+        guard Self.signalRefusal(for: group) == nil, group != processID else { return }
+        processLock.lock()
+        jobGroups.insert(group)
+        signallable.insert(group)
+        processLock.unlock()
     }
 
     // MARK: - State
@@ -288,24 +346,30 @@ final class PseudoTerminal: @unchecked Sendable {
         return differences
     }
 
-    /// Remembers a job's process group so it is killed with everything else when this object is
-    /// released (`foregroundProcessGroup` does this for jobs read while in the foreground).
-    func noteJob(_ group: pid_t) {
-        processLock.lock()
-        jobGroups.insert(group)
-        processLock.unlock()
-    }
-
     /// The pty's foreground process group: under a job-control shell, the running job. It is
-    /// remembered so the job is killed with everything else when this object is released.
+    /// remembered so the job may be signalled and is killed when this object is released.
     var foregroundProcessGroup: pid_t {
         let group = tcgetpgrp(primary)
-        if group > 0 && group != processID {
-            processLock.lock()
-            jobGroups.insert(group)
-            processLock.unlock()
-        }
+        recordJob(group)
         return group
+    }
+
+    /// Waits for bash's announcement of a background job, "[1] <pid>", and returns the pid
+    /// (which leads the job's process group). Only a complete line counts, so a number cut off
+    /// mid-way by a split read can never be taken for a pid.
+    func waitForBackgroundJob(timeout: Duration) async throws -> pid_t {
+        let pattern = #"\[1\] ([0-9]+)\r\n"#
+        let output = try await waitForOutput(describedAs: "a complete job announcement line", timeout: timeout) {
+            $0.range(of: pattern, options: .regularExpression) != nil
+        }
+        let line = try #require(output.range(of: pattern, options: .regularExpression))
+        let digits = output[line].dropFirst(4).prefix { $0.isNumber }
+        let job = try #require(pid_t(digits))
+        if let refusal = Self.signalRefusal(for: job) {
+            throw PseudoTerminalError.unsafeJob(refusal)
+        }
+        recordJob(job)
+        return job
     }
 
     /// Everything written to the pty so far.
@@ -438,7 +502,7 @@ final class PseudoTerminal: @unchecked Sendable {
                 return (termination, String(decoding: errorOutput, as: UTF8.self))
             }
             if ContinuousClock.now >= deadline {
-                kill(processID, SIGKILL)
+                if signalRefusal(for: processID) == nil { kill(processID, SIGKILL) }
                 while waitpid(processID, &status, 0) == -1 && errno == EINTR {}
                 throw PseudoTerminalError.timedOut("mdpreview without a terminal to end", output: "")
             }
@@ -592,7 +656,8 @@ private enum LeftoverCleanup {
     private static func cleanUp() {
         lock.lock()
         defer { lock.unlock() }
-        for process in processes { kill(process, SIGKILL) }
+        // Only children this helper spawned are registered; the guard is checked again anyway.
+        for process in processes where PseudoTerminal.signalRefusal(for: process) == nil { kill(process, SIGKILL) }
         for home in homes { try? FileManager.default.removeItem(at: home) }
     }
 }

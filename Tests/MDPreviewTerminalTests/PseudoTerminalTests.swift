@@ -65,4 +65,34 @@ struct PseudoTerminalTests {
         _ = try await pty.waitForExit(timeout: timeout)
         #expect(pty.settingsDifferencesFromInitial.isEmpty)
     }
+
+    // MARK: - Signal-target guard
+
+    /// IDs that must never be signalled: `kill(-1, …)` signals every process the user owns, 0 the
+    /// caller's own group, and the test process must never signal itself or its group.
+    @Test(
+        "The guard refuses unsafe process and group IDs",
+        arguments: [0, 1, -1, getpid(), getpgrp()] as [pid_t])
+    func guardRefusesUnsafeIDs(id: pid_t) {
+        #expect(PseudoTerminal.signalRefusal(for: id) != nil)
+    }
+
+    @Test("Nothing is signalled for an unsafe or foreign ID, and an issue is recorded")
+    func guardSendsNothing() async throws {
+        let pty = try PseudoTerminal(arguments: ["--terminal-check"], columns: 80, rows: 24)
+        _ = try await pty.waitForOutput(containing: "READY 80x24", timeout: timeout)
+        // Signal 0 only checks that the target exists, so a broken guard would still harm nothing.
+        for id in [0, 1, -1, getpid(), getpgrp(), getppid()] as [pid_t] {
+            withKnownIssue("refused: \(id)") {
+                #expect(!pty.sendSignal(0, toGroup: id))
+            }
+            withKnownIssue("refused: \(id)") {
+                #expect(!pty.sendSignal(0, toProcess: id))
+            }
+        }
+        // The helper's own child is allowed.
+        #expect(pty.sendSignal(0, toProcess: pty.processID))
+        try pty.send("q")
+        _ = try await pty.waitForExit(timeout: timeout)
+    }
 }

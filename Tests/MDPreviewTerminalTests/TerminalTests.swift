@@ -287,7 +287,7 @@ struct TerminalTests {
     /// `stty tostop`, so would the restore's `write` of the leave sequences.
     @Test(
         "After a stop and bg, the job stops again for the terminal and kill ends it",
-        arguments: ["Ctrl-Z", "SIGSTOP", "SIGSTOP with tostop"])
+        arguments: ["Ctrl-Z", "SIGSTOP", "SIGSTOP with tostop", "SIGSTOP with resize"])
     func backgroundJobCanBeKilled(stop: String) async throws {
         let (pty, job) = try await startJobAndSendToBackground(stop: stop)
         // SIGTERM from `kill %1` (bash adds SIGCONT for a stopped job): the job restores and exits.
@@ -320,18 +320,14 @@ struct TerminalTests {
     func startedInBackground() async throws {
         let pty = try PseudoTerminal(
             arguments: ["--terminal-check"], columns: 80, rows: 24, underJobControlShell: true, inBackground: true)
-        // An interactive bash announces a background job as "[1] <pid>".
-        let announced = try await pty.waitForOutput(
-            describedAs: "the job announcement", timeout: timeout
-        ) { $0.range(of: #"\[1\] [0-9]+"#, options: .regularExpression) != nil }
-        let match = try #require(announced.range(of: #"\[1\] [0-9]+"#, options: .regularExpression))
-        let job = try #require(pid_t(announced[match].dropFirst(4)))
-        pty.noteJob(job)
+        let job = try await pty.waitForBackgroundJob(timeout: timeout)
         try await pty.waitForStop(of: job, by: SIGTTOU, timeout: timeout)
         try pty.send("jobs\r")
         let stopped = try await pty.waitForOutput(containing: "+  Stopped", timeout: timeout)
         #expect(!Self.drewAnything(in: stopped, after: 0))
-        try await expectComesBackOnForeground(pty, job: job, size: "80x24")
+        // SIGCONT must already be caught when the process stops inside `enter`, or `fg` waits
+        // for the kernel's next one-second retry.
+        try await expectComesBackOnForeground(pty, job: job, size: "80x24", within: .milliseconds(500))
     }
 
     /// Runs the diagnostic as a job, stops it (Ctrl-Z, or SIGSTOP from outside), then `bg`. Waits
@@ -345,9 +341,14 @@ struct TerminalTests {
         if stop == "Ctrl-Z" {
             try pty.send("\u{1A}")
         } else {
-            kill(job, SIGSTOP)
+            #expect(pty.sendSignal(SIGSTOP, toProcess: job))
         }
         try await pty.waitForStop(of: job, timeout: timeout)
+        if stop.hasSuffix("with resize") {
+            // A size change reaching the stopped job: on `bg` its source may run before the
+            // SIGCONT one, while the job still counts the terminal as taken.
+            #expect(pty.sendSignal(SIGWINCH, toProcess: job))
+        }
         if stop.hasSuffix("with tostop") {
             // Background writes to the terminal now stop the writer with SIGTTOU.
             let sttyAt = pty.outputSoFar.utf8.count
@@ -368,10 +369,16 @@ struct TerminalTests {
     }
 
     /// `fg`, then expects a frame of the given size, a key echoed and a clean quit.
-    private func expectComesBackOnForeground(_ pty: PseudoTerminal, job: pid_t, size: String) async throws {
+    private func expectComesBackOnForeground(
+        _ pty: PseudoTerminal, job: pid_t, size: String, within limit: Duration? = nil
+    ) async throws {
         let foregroundAt = pty.outputSoFar.utf8.count
+        let sentAt = ContinuousClock.now
         try pty.send("fg\r")
         let redrawn = try await pty.waitForOutput(containing: "READY \(size)", afterOffset: foregroundAt, timeout: timeout)
+        if let limit {
+            #expect(ContinuousClock.now - sentAt < limit, "READY should follow fg within \(limit)")
+        }
         #expect(occursInOrder(
             [alternateScreenOn, "READY \(size)"], in: redrawn,
             from: redrawn.utf8.index(redrawn.startIndex, offsetBy: foregroundAt)))
