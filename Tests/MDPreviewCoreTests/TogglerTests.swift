@@ -159,6 +159,26 @@ private func inode(of url: URL) throws -> UInt64 {
         }
     }
 
+    /// A nested task indented with a tab, and a task whose text holds tabs.
+    /// `markOffset` is the offset of task `index`'s mark.
+    @Test(arguments: [
+        ("- [ ] parent\n\t- [ ] child\n", 1, 17),
+        ("- [ ] a\tb\t\tc\n", 0, 3),
+        ("- [ ] parent\n\t- [ ] child\twith\ttabs\n", 1, 17),
+    ])
+    func ticksWithTabs(text: String, index: Int, markOffset: Int) throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("tabs.md")
+            try write(text, to: url)
+            let before = try Data(contentsOf: url)
+
+            #expect(try TaskToggler.toggle(try reference(index, in: text), at: url).isChecked == true)
+
+            assertSingleByteDifference(
+                before: before, after: try Data(contentsOf: url), at: markOffset, from: space, to: lowerX)
+        }
+    }
+
     @Test func ticksAfterMultiByteText() throws {
         try withTempDirectory { directory in
             let url = directory.appendingPathComponent("accents.md")
