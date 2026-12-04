@@ -7,8 +7,10 @@ import Foundation
 ///
 /// Sequences are xterm's (ctlseqs): `CSI ? 1049 h/l` alternate screen, `CSI ? 25 h/l` cursor,
 /// `CSI ? 7 h/l` auto-wrap, `CSI ? 1000 h/l` and `CSI ? 1006 h/l` mouse reporting in SGR form,
-/// `CSI ? 2026 h/l` synchronised output (ignored by terminals without it), `CSI H` cursor home,
-/// `CSI K` erase to end of line and `CSI 0 m` reset attributes.
+/// `CSI H` cursor home, `CSI K` erase to end of line and `CSI 0 m` reset attributes.
+/// `CSI ? 2026 h/l` is not in ctlseqs: it is the synchronised-output extension (begin and end
+/// synchronised update), which terminfo describes with the `Sync` capability; terminals without
+/// it ignore the unknown private mode.
 ///
 /// One per process: the restore record used by the crash handler is process-wide.
 @MainActor
@@ -51,6 +53,7 @@ final class Terminal {
 
         TerminalRestore.prepare(descriptor: descriptor, settings: original, leaveBytes: Array(Self.leaveSequence.utf8))
         TerminalRestore.installCrashHandlers()
+        TerminalRestore.ignoreBrokenPipes()
         for signal in [SIGTERM, SIGHUP, SIGINT, SIGQUIT] {
             signals.observe(signal, catching: true) { [weak self] in
                 self?.leave()

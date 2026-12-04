@@ -4,7 +4,8 @@ import Foundation
 ///
 /// It enters the terminal and draws a frame of `READY <columns>x<rows>`, `COLOUR on|off` and a
 /// `KEY <description>` line for each key received. `q` or Ctrl-C quits with status 0, Ctrl-Z
-/// suspends, and `!` traps deliberately so the tests can check the terminal is restored on a crash.
+/// suspends, `!` traps deliberately so the tests can check the terminal is restored on a crash,
+/// and `#` runs the same crash-handler path for `SIGUSR1`, which leaves no crash report.
 /// It is not listed in the help text.
 @MainActor
 enum TerminalCheck {
@@ -72,6 +73,9 @@ enum TerminalCheck {
                 terminal.suspend()
             case .character("!"):
                 fatalError("deliberate trap requested through --terminal-check")
+            case .character("#"):
+                TerminalRestore.installCrashHandler(for: SIGUSR1)
+                raise(SIGUSR1)
             default:
                 keyLines.append("KEY \(TerminalCheck.description(of: key))")
                 redraw()

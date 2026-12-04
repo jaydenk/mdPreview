@@ -1,4 +1,5 @@
 import Darwin
+import Foundation
 import Testing
 @testable import MDPreviewTerminal
 
@@ -150,12 +151,52 @@ struct TerminalTests {
         try await expectRestored(pty, ending: .exited(status))
     }
 
-    @Test("A crash restores the terminal, then the process dies from its signal")
+    @Test("The crash handler restores the terminal, then the process dies from the re-raised signal")
+    func crashHandlerPath() async throws {
+        // `#` installs the crash handler for SIGUSR1 and raises it: the same restore, default-action
+        // and re-raise path as a real crash, but SIGUSR1's default action leaves no crash report.
+        let pty = try await startCheck()
+        try pty.send("#")
+        try await expectRestored(pty, ending: .signalled(SIGUSR1))
+    }
+
+    /// The real trap leaves a crash report in ~/Library/Logs/DiagnosticReports on every run, so it
+    /// is opt-in: run it with `MDPREVIEW_CRASH_TESTS=1 swift test --filter Terminal`.
+    @Test(
+        "A crash restores the terminal, then the process dies from its signal",
+        .enabled(if: ProcessInfo.processInfo.environment["MDPREVIEW_CRASH_TESTS"] == "1"))
     func crash() async throws {
         let pty = try await startCheck()
         try pty.send("!")
         // A Swift trap is a `brk` instruction on Apple silicon, which raises SIGTRAP.
         try await expectRestored(pty, ending: .signalled(SIGTRAP))
+    }
+
+    @Test("A broken pipe does not end the process")
+    func brokenPipe() async throws {
+        let pty = try await startCheck()
+        pty.signal(SIGPIPE)
+        try pty.send("x")
+        _ = try await pty.waitForOutput(containing: "KEY char x", timeout: timeout)
+        try pty.send("q")
+        try await expectRestored(pty, ending: .exited(0))
+    }
+
+    @Test("The crash handler and the restore it calls make no Swift runtime or allocator calls")
+    func crashPathIsSignalSafe() throws {
+        let calls = try crashPathCalls(in: PseudoTerminal.executableURL.path)
+        #expect(calls.contains { $0.target == "_tcsetattr" }, "the crash handler and restore functions should be found")
+        let forbidden = calls.filter { $0.target.hasPrefix("_swift_") || $0.target == "_malloc" || $0.target == "_free" }
+        #expect(forbidden.isEmpty, "forbidden calls: \(forbidden)")
+        // Stricter still: outside the binary, only these. All are on sigaction(2)'s async-signal-safe
+        // list, except `__error` (where `errno` lives; it only returns a thread-local address) and
+        // `__stack_chk_fail` (reached only if the stack guard is found smashed).
+        let allowed: Set = [
+            "_write", "___error", "_sigemptyset", "_sigaddset", "_sigprocmask", "_tcsetattr", "_signal", "_raise",
+            "___stack_chk_fail",
+        ]
+        let unexpected = calls.filter { !$0.isLocal && !allowed.contains($0.target) }
+        #expect(unexpected.isEmpty, "unexpected calls: \(unexpected)")
     }
 
     @Test("Ctrl-Z from a job-control shell leaves, stops, and re-enters on fg")
@@ -244,4 +285,61 @@ struct TerminalTests {
         #expect(termination == .exited(70))
         #expect(standardError == "mdpreview: no terminal available\n")
     }
+}
+
+/// A call or tail call found in the disassembly: the function it is in and the symbol it calls.
+private struct Call: CustomStringConvertible {
+    var function: String
+    var target: String
+    /// Whether the target is defined in the binary (its own calls are then included too).
+    var isLocal: Bool
+    var description: String { "\(function) -> \(target)" }
+}
+
+/// The calls made by the crash-signal handler and the restore function, following calls into
+/// other functions defined in the same binary. Uses `otool -tV`, which names each call target:
+/// a function in the binary by its symbol, one in a library as "symbol stub for: <name>".
+private func crashPathCalls(in binary: String) throws -> [Call] {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/otool")
+    process.arguments = ["-tV", binary]
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    #expect(process.terminationStatus == 0, "otool failed")
+
+    var callsByFunction: [String: [String]] = [:]
+    var current: String?
+    for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+        if line.hasSuffix(":") && !line.hasPrefix("0") && !line.contains("\t") {
+            current = String(line.dropLast())
+            callsByFunction[current!, default: []] = []
+            continue
+        }
+        guard let function = current else { continue }
+        let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+        guard fields.count >= 3, fields[1] == "bl" || fields[1] == "b" else { continue }
+        let operand = fields[2]
+        if let stub = operand.range(of: "symbol stub for: ") {
+            callsByFunction[function, default: []].append(String(operand[stub.upperBound...]))
+        } else if operand.hasPrefix("_") {
+            callsByFunction[function, default: []].append(String(operand))
+        }
+    }
+
+    var pending = callsByFunction.keys.filter { $0.contains("restoreIfActive") || $0.contains("handleCrashSignal") }
+    var visited: Set<String> = []
+    var calls: [Call] = []
+    while let function = pending.popLast() {
+        guard visited.insert(function).inserted else { continue }
+        for target in callsByFunction[function] ?? [] {
+            let isLocal = callsByFunction[target] != nil
+            calls.append(Call(function: function, target: target, isLocal: isLocal))
+            if isLocal { pending.append(target) }
+        }
+    }
+    return calls
 }
