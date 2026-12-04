@@ -639,16 +639,68 @@ struct ViewStateTests {
     }
 
     @Test func adoptKeepsTheSourceLineAtTheTopAcrossWidths() throws {
-        var viewer = Viewer(Self.blocksMarkdown)
+        // A long paragraph above the anchored one wraps onto more lines at the narrower width, so
+        // the anchored line's index differs between the layouts.
+        let above = Array(repeating: "lorem", count: 40).joined(separator: " ")
+        var viewer = Viewer(above + "\n\n" + Self.blocksMarkdown)
         let first = try #require(viewer.layout.lines.firstIndex { $0.content.plainText.hasPrefix("word") })
         viewer.state.top = first + 1
         let anchor = viewer.state.anchor(in: viewer.layout)
         #expect(anchor.offset == 1)
         let narrow = Viewer.layOut(viewer.document, columns: 30)
+        let narrowFirst = narrow.firstLineIndex(atOrAfterSourceLine: anchor.sourceLine)
+        #expect(narrowFirst != first)
         viewer.state.size = TerminalSize(columns: 30, rows: 20)
         viewer.state.adopt(layout: narrow, document: viewer.document, keeping: anchor, previousFocus: nil)
         #expect(narrow.lines[viewer.state.top].sourceLine == anchor.sourceLine)
-        #expect(viewer.state.top == narrow.firstLineIndex(atOrAfterSourceLine: anchor.sourceLine) + 1)
+        #expect(viewer.state.top == narrowFirst + 1)
+    }
+
+    /// A task on rendered line 50 of 101.
+    private static let deepTaskMarkdown = filler(1...25) + "\n\n- [ ] target\n\n" + filler(26...50)
+
+    /// Anchors with the task focused on row 15 at 60 × 20, resizes to `rows`, adopts the same
+    /// layout, and checks the focus is visible whenever the viewport has rows.
+    private static func adoptAfterResize(rows: Int, sourceLocation: SourceLocation = #_sourceLocation) throws -> Viewer {
+        var viewer = Viewer(deepTaskMarkdown)
+        let line = try viewer.line(of: .task(0))
+        #expect(line == 50, sourceLocation: sourceLocation)
+        viewer.state.top = line - 15
+        viewer.state.focus = .task(0)
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        #expect(anchor.focusRow == 15, sourceLocation: sourceLocation)
+        viewer.state.size = TerminalSize(columns: 60, rows: rows)
+        viewer.state.adopt(layout: viewer.layout, document: viewer.document, keeping: anchor,
+                           previousFocus: (stop: .task(0), text: "- [ ] target"))
+        #expect(viewer.state.focus == .task(0), sourceLocation: sourceLocation)
+        #expect((0...viewer.maximumTop).contains(viewer.state.top), sourceLocation: sourceLocation)
+        if viewer.state.viewportHeight > 0 {
+            #expect((viewer.state.top..<viewer.state.top + viewer.state.viewportHeight).contains(line),
+                    sourceLocation: sourceLocation)
+        }
+        return viewer
+    }
+
+    @Test func adoptKeepsAFocusVisibleWhenTheViewportShrinks() throws {
+        let viewer = try Self.adoptAfterResize(rows: 5)
+        #expect(viewer.state.viewportHeight == 4)
+        #expect(try viewer.line(of: .task(0)) - viewer.state.top == 3)
+    }
+
+    @Test func adoptKeepsAFocusVisibleInAOneRowViewport() throws {
+        let viewer = try Self.adoptAfterResize(rows: 2)
+        #expect(viewer.state.top == 50)
+    }
+
+    @Test func adoptWithAZeroRowViewportDoesNotTrap() throws {
+        let viewer = try Self.adoptAfterResize(rows: 1)
+        #expect(viewer.state.viewportHeight == 0)
+        #expect(viewer.state.top == 50)
+    }
+
+    @Test func adoptKeepsTheFocusRowWhenTheViewportGrows() throws {
+        let viewer = try Self.adoptAfterResize(rows: 40)
+        #expect(try viewer.line(of: .task(0)) - viewer.state.top == 15)
     }
 
     @Test func anchorRecordsTheVisibleFocusRow() throws {

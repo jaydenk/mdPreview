@@ -105,7 +105,8 @@ struct ViewState: Sendable, Equatable {
     ///
     /// The view is placed, in order:
     /// 1. with a re-found focus that was visible (`anchor.focusRow`), so that stop's first line is
-    ///    on the same screen row, which holds even when lines were inserted or removed above;
+    ///    on the same screen row, which holds even when lines were inserted or removed above. The
+    ///    row is limited to the current viewport, so the focus stays visible after a shrink;
     /// 2. otherwise `anchor.offset` lines into the run of lines with `anchor.sourceLine`, or at
     ///    the first line after it when that source line has no lines now.
     /// `top` is then clamped. A focus found only by the fallback never moves the view.
@@ -130,7 +131,10 @@ struct ViewState: Sendable, Equatable {
         if layout.lines.isEmpty {
             top = 0
         } else if let refound, let row = anchor.focusRow, let line = stopLines.index(of: refound) {
-            top = clampedTop(line - row, in: layout)
+            // The anchor may come from a taller viewport: keep the row only as far down as the
+            // new viewport reaches, so a focus that was visible stays visible.
+            let targetRow = min(max(row, 0), max(viewportHeight - 1, 0))
+            top = clampedTop(line - targetRow, in: layout)
         } else {
             let first = layout.firstLineIndex(atOrAfterSourceLine: anchor.sourceLine)
             var offset = 0
