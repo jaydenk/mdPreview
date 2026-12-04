@@ -321,7 +321,9 @@ final class PseudoTerminal: @unchecked Sendable {
             onRefusal(refusal)
             return false
         }
-        return signalSender(asGroup ? -id : id, signal) == 0
+        // Wrapping negation: the guard has already refused `Int32.min` (whose negation overflows),
+        // but this line must not trap even if the guard were wrong.
+        return signalSender(asGroup ? 0 &- id : id, signal) == 0
     }
 
     /// The comment a refusal records as a test issue starts with this.
