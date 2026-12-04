@@ -22,15 +22,15 @@ import Testing
         }
     }
 
-    @Test func missingPathIsMissing() {
-        withTempDirectory { directory in
+    @Test func missingPathIsMissing() throws {
+        try withTempDirectory { directory in
             let url = directory.appendingPathComponent("nope.md")
             #expect(throws: LoadError.missing) { try DocumentLoader.load(url) }
         }
     }
 
-    @Test func missingParentDirectoryIsMissing() {
-        withTempDirectory { directory in
+    @Test func missingParentDirectoryIsMissing() throws {
+        try withTempDirectory { directory in
             let url = directory.appendingPathComponent("no/such/dir/nope.md")
             #expect(throws: LoadError.missing) { try DocumentLoader.load(url) }
         }
@@ -45,10 +45,23 @@ import Testing
         }
     }
 
-    @Test func directoryIsNotAFile() {
-        withTempDirectory { directory in
+    @Test func directoryIsNotAFile() throws {
+        try withTempDirectory { directory in
             #expect(throws: LoadError.notAFile) { try DocumentLoader.load(directory) }
             #expect(throws: LoadError.notAFile) { try FileIdentity(path: directory.path) }
+        }
+    }
+
+    @Test func fifoIsNotAFileAndDoesNotHang() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("pipe.md")
+            try #require(mkfifo(url.path, 0o600) == 0)
+            // No writer ever opens the FIFO, so a blocking open or read never returns.
+            let outcome = resultWithin(seconds: 10) {
+                Result { () throws(LoadError) in try DocumentLoader.load(url) }
+            }
+            let result = try #require(outcome, "loading a FIFO did not return within 10 seconds")
+            #expect(throws: LoadError.notAFile) { try result.get() }
         }
     }
 
@@ -106,6 +119,24 @@ import Testing
         }
     }
 
+    @Test func sameSizeEditThatRestoresTheModificationTimeChangesIdentity() throws {
+        try withTempDirectory { directory in
+            let url = directory.appendingPathComponent("a.md")
+            try write("# One\n", to: url)
+            let before = try FileIdentity(path: url.path)
+
+            overwriteInPlace("T", at: 2, in: url, keepingModificationTime: true)
+            let after = try FileIdentity(path: url.path)
+
+            #expect(try Data(contentsOf: url) == Data("# Tne\n".utf8))
+            #expect(after.inode == before.inode)
+            #expect(after.size == before.size)
+            #expect(after.modifiedSeconds == before.modifiedSeconds)
+            #expect(after.modifiedNanoseconds == before.modifiedNanoseconds)
+            #expect(after != before)
+        }
+    }
+
     @Test func replaceByRenameChangesInode() throws {
         try withTempDirectory { directory in
             let url = directory.appendingPathComponent("a.md")
@@ -150,8 +181,8 @@ import Testing
         #expect(throws: LoadError.unreadable) { try FileIdentity(descriptor: -1) }
     }
 
-    @Test func fileOverTheLimitIsTooLarge() {
-        withTempDirectory { directory in
+    @Test func fileOverTheLimitIsTooLarge() throws {
+        try withTempDirectory { directory in
             let url = directory.appendingPathComponent("big.md")
             // A sparse file: the size is large but no blocks are written.
             let descriptor = open(url.path, O_WRONLY | O_CREAT, 0o600)

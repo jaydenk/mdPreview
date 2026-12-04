@@ -2,14 +2,15 @@ import Foundation
 
 /// Creates a unique temporary directory, runs `body` with it, then removes it.
 ///
-/// Removal also happens when `body` throws. Permissions are restored on
-/// everything beneath the directory first, so a test that made an entry
-/// unreadable cannot stop the cleanup.
-func withTempDirectory<T>(_ body: (URL) throws -> T) rethrows -> T {
+/// Throws if the directory cannot be created, so a test never runs against a
+/// directory that is not there. Removal also happens when `body` throws.
+/// Permissions are restored on everything beneath the directory first, so a
+/// test that made an entry unreadable cannot stop the cleanup.
+func withTempDirectory<T>(_ body: (URL) throws -> T) throws -> T {
     let fileManager = FileManager.default
     let directory = fileManager.temporaryDirectory
         .appendingPathComponent("MDPreviewCoreTests-\(UUID().uuidString)", isDirectory: true)
-    try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+    try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
     defer {
         restorePermissions(under: directory)
         try? fileManager.removeItem(at: directory)

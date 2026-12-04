@@ -5,6 +5,7 @@ mdPreview shows Markdown files as a rendered preview and lets you tick task list
 ## What the core provides
 
 - Parse: turns Markdown into an immutable `Document` of blocks and inlines using the vendored md4c (`MarkdownParser`). Every block records the source line it starts on, and the document carries a headings outline with GitHub-style anchors that are unique within the document.
+- Tick: flips one task-list checkbox in the file on disk (`TaskToggler`). It writes a single byte in place and refuses, leaving the file untouched, unless the file still holds the task exactly as the caller last saw it.
 - Highlight: turns a code string and a language tag into tokens using the vendored highlight.js 11.12.0, run in JavaScriptCore (`Highlighter`). The scripts are embedded in the library, so there is no resource bundle.
 
 ## Build
