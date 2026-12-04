@@ -165,4 +165,19 @@ struct StyleTests {
         let output = encoder.encode(line(("a", Style(isBold: true)), ("b", Style(isItalic: true))))
         #expect(output == "\u{1B}[1ma\u{1B}[0;3mb\u{1B}[0m")
     }
+
+    @Test func truncatedToZeroDropsLeadingZeroWidthCharacter() {
+        let styled = line(("\u{200B}abc", .plain))
+        #expect(styled.truncated(to: 0) == StyledLine(spans: []))
+        #expect(styled.truncated(to: -1) == StyledLine(spans: []))
+    }
+
+    @Test func encoderNeutralisesControlsLeftInSpanText() {
+        let output = encoder.encode(line(("a\nb\u{1B}[2Jc\t\u{7F}\u{9B}d", .plain)))
+        #expect(!output.unicodeScalars.contains("\n"))
+        #expect(!output.unicodeScalars.contains("\t"))
+        #expect(output == "a\u{FFFD}b\u{FFFD}[2Jc\u{FFFD}\u{FFFD}\u{FFFD}d\u{1B}[0m")
+        // The only ESC left is the encoder's own final reset.
+        #expect(count("\u{1B}", in: output) == 1)
+    }
 }

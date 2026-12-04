@@ -44,6 +44,11 @@ struct Span: Sendable, Equatable {
 }
 
 /// One line of styled text, measured in terminal cells.
+///
+/// Precondition: spans break only on grapheme-cluster boundaries. No `Character` may be split
+/// across two spans (for example a pair of regional indicators, or an emoji and a following
+/// zero-width joiner sequence), because `displayWidth` measures each span on its own and a
+/// split cluster is counted twice. Span text holds no newline: one `StyledLine` is one row.
 struct StyledLine: Sendable, Equatable {
     var spans: [Span]
 
@@ -56,9 +61,11 @@ struct StyledLine: Sendable, Equatable {
     }
 
     /// Cuts to at most `width` cells without splitting a character.
-    /// A wide character that would straddle the limit is dropped.
+    /// A wide character that would straddle the limit is dropped. A width of 0 or less gives
+    /// an empty line, zero-width characters included.
     func truncated(to width: Int) -> StyledLine {
-        var remaining = max(width, 0)
+        guard width > 0 else { return StyledLine(spans: []) }
+        var remaining = width
         var result: [Span] = []
         for span in spans {
             var kept = ""
@@ -106,8 +113,10 @@ struct StyledLine: Sendable, Equatable {
 
 /// Turns styled lines into terminal escape sequences (SGR attributes and OSC 8 hyperlinks).
 ///
-/// Span text is written exactly as given: callers must have passed it through `Sanitiser.clean`.
-/// Link destinations are checked again with `Sanitiser.cleanLinkDestination`; a link that fails
+/// Span text should already have passed through `Sanitiser.clean` and been split into lines. As
+/// a second line of defence the encoder itself replaces every C0 control (newline and tab
+/// included), DEL and C1 control left in span text with U+FFFD, so the only control
+/// sequences in the output are the encoder's own. Link destinations are checked again with `Sanitiser.cleanLinkDestination`; a link that fails
 /// is dropped, so no OSC 8 sequence ever carries unsafe bytes.
 struct ANSIEncoder: Sendable {
     var usesColour: Bool
@@ -137,10 +146,27 @@ struct ANSIEncoder: Sendable {
                     : Self.escape + "[" + parameters.map(String.init).joined(separator: ";") + "m"
                 currentCodes = codes
             }
-            output += span.text
+            output += Self.neutralisingControls(span.text)
         }
         if currentLink != nil { output += Self.hyperlink(to: "") }
         return output + Self.reset
+    }
+
+    /// The text with every C0 control, DEL and C1 control replaced by U+FFFD.
+    private static func neutralisingControls(_ text: String) -> String {
+        guard text.unicodeScalars.contains(where: isControl) else { return text }
+        var output = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            output.append(isControl(scalar) ? "\u{FFFD}" : scalar)
+        }
+        return String(output)
+    }
+
+    private static func isControl(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x00...0x1F, 0x7F...0x9F: true
+        default: false
+        }
     }
 
     /// `ESC ] 8 ; ; URI ST`; an empty URI closes the current hyperlink.
