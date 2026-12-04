@@ -157,6 +157,74 @@ struct LayoutTests {
         #expect(document.lines.map(\.stop) == [.heading(0), nil, nil, .task(0)])
     }
 
+    /// Eight levels of nested tasks, "task 0" outermost; the last one's text is longer.
+    private static let eightLevels = (0..<8).map { level in
+        String(repeating: "  ", count: level) + "- [ ] task \(level)" + (level == 7 ? " wraps here" : "")
+    }.joined(separator: "\n")
+
+    @Test func deeplyNestedTasksKeepTheirWholeMarkAtWidthForty() {
+        // The ancestors' indentation is cut to the 20-cell cap; each item's own mark follows whole.
+        #expect(Self.lines(Self.eightLevels, width: 40) == [
+            "[ ] task 0",
+            "    [ ] task 1",
+            "        [ ] task 2",
+            "            [ ] task 3",
+            "                [ ] task 4",
+            "                    [ ] task 5",
+            "                    [ ] task 6",
+            "                    [ ] task 7 wraps",
+            "                        here",
+        ])
+        #expect(layOut(Self.eightLevels, width: 40).lines.compactMap(\.stop) == (0..<8).map { .task($0) })
+    }
+
+    @Test func deeplyNestedTasksKeepTheirWholeMarkAtWidthTwenty() {
+        // The cap is 10 cells; content gets the 6 left after it and the mark. A continuation line
+        // is indented to match the mark.
+        #expect(Self.lines(Self.eightLevels, width: 20) == [
+            "[ ] task 0",
+            "    [ ] task 1",
+            "        [ ] task 2",
+            "          [ ] task 3",
+            "          [ ] task 4",
+            "          [ ] task 5",
+            "          [ ] task 6",
+            "          [ ] task 7",
+            "              wraps",
+            "              here",
+        ])
+    }
+
+    @Test func deeplyNestedBulletsKeepTheirWholeMarker() {
+        let markdown = (0..<8).map { String(repeating: "  ", count: $0) + "- b\($0)" }.joined(separator: "\n")
+        let lines = Self.lines(markdown, width: 20)
+        #expect(lines.count == 8)
+        for (level, line) in lines.enumerated() {
+            let bullet = ["•", "◦", "▪"][level % 3]
+            #expect(line.hasSuffix("\(bullet) b\(level)"), "\(line.debugDescription)")
+            #expect(line.displayWidth <= 20)
+        }
+    }
+
+    @Test func aMarkThatCannotFitWholeIsLeftOut() {
+        // Three cells cannot hold "[ ] " and a character: no partial mark such as "[".
+        #expect(Self.lines("- [ ] ab", width: 3) == ["a", "b"])
+        #expect(Self.lines("- [ ] ab", width: 5) == ["[ ] a", "    b"])
+    }
+
+    /// From 10 cells up; narrower, a wide character can need more room beside a mark than is left.
+    @Test(arguments: fixtureNames, widths.filter { $0 >= 10 })
+    func everyTaskShowsItsWholeMark(name: String, width: Int) throws {
+        let markdown = try fixture(name)
+        let parsed = MarkdownParser.parse(Data(markdown.utf8))
+        let document = layOut(markdown, width: width)
+        for line in document.lines {
+            guard case .task(let index)? = line.stop else { continue }
+            let mark = parsed.tasks[index].isChecked ? "[x]" : "[ ]"
+            #expect(line.content.plainText.contains(mark), "\(name) at \(width): \(line.content.plainText.debugDescription)")
+        }
+    }
+
     @Test func taskWhoseFirstContentIsANestedTaskGetsItsOwnMarkerLine() {
         let markdown = "- [ ] outer\n- [ ] - [ ] inner"
         let document = layOut(markdown, width: 40)

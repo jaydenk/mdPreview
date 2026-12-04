@@ -32,17 +32,68 @@ private struct Frame {
     /// prefixes. False for a code block's bar, which belongs to the block like a table's
     /// borders and is drawn whole after the capped prefix.
     let isNesting: Bool
+    /// True for a list item. The innermost one's marker (bullet, number or task mark) is drawn
+    /// whole after its ancestors' capped prefix, so deep nesting never cuts it.
+    let isListItem: Bool
 
-    init(first: [Span], rest: [Span], stop: Stop? = nil, isNesting: Bool = true) {
+    init(first: [Span], rest: [Span], stop: Stop? = nil, isNesting: Bool = true, isListItem: Bool = false) {
         self.first = first
         self.rest = rest
         self.stop = stop
         self.isNesting = isNesting
+        self.isListItem = isListItem
         width = StyledLine(spans: rest).displayWidth
     }
 
     init(both prefix: [Span], isNesting: Bool = true) {
         self.init(first: prefix, rest: prefix, isNesting: isNesting)
+    }
+}
+
+/// The prefix of one line, in pieces: runs of containers' prefixes that may be cut, and list
+/// item markers that are shown whole or not at all.
+private struct LinePrefix {
+    struct Piece {
+        var spans: [Span]
+        var width: Int
+        /// A list item's marker: never cut part-way.
+        var isWhole: Bool
+    }
+
+    var pieces: [Piece] = []
+
+    var width: Int { pieces.reduce(0) { $0 + $1.width } }
+    var line: StyledLine { StyledLine(spans: pieces.flatMap(\.spans)) }
+
+    /// Adds a prefix that may be cut, joining it to the piece before when that may be cut too.
+    mutating func appendCuttable(_ spans: [Span], width: Int) {
+        guard width > 0 else { return }
+        if let last = pieces.indices.last, !pieces[last].isWhole {
+            pieces[last].spans += spans
+            pieces[last].width += width
+        } else {
+            pieces.append(Piece(spans: spans, width: width, isWhole: false))
+        }
+    }
+
+    /// The prefix narrowed to at most `room` cells: pieces that may be cut lose cells first,
+    /// leftmost first and keeping each one's leftmost cells; then whole markers are left out,
+    /// innermost first.
+    func fitted(to room: Int) -> LinePrefix {
+        var excess = width - max(room, 0)
+        guard excess > 0 else { return self }
+        var fitted = self
+        for index in fitted.pieces.indices where !fitted.pieces[index].isWhole && excess > 0 {
+            let piece = fitted.pieces[index]
+            let cut = StyledLine(spans: piece.spans).truncated(to: max(piece.width - excess, 0))
+            excess -= piece.width - cut.displayWidth
+            fitted.pieces[index] = Piece(spans: cut.spans, width: cut.displayWidth, isWhole: false)
+        }
+        for index in fitted.pieces.indices.reversed() where fitted.pieces[index].isWhole && excess > 0 {
+            excess -= fitted.pieces[index].width
+            fitted.pieces[index] = Piece(spans: [], width: 0, isWhole: true)
+        }
+        return fitted
     }
 }
 
@@ -67,9 +118,11 @@ private struct LayoutBuilder {
     private var blockBarWidth = 0
     /// Containers whose first line is still to come. They are always the innermost ones.
     private var unstartedFrames = 0
+    /// The indices in `frames` of the open list items, outermost first.
+    private var listItemFrames: [Int] = []
     /// The capped prefix of a line inside every open container once all have started; nil
     /// until needed after the containers change.
-    private var cachedPrefix: StyledLine?
+    private var cachedPrefix: LinePrefix?
     private var listDepth = 0
     /// The walk's pending steps; the next is last.
     private var steps: [Step] = []
@@ -77,9 +130,10 @@ private struct LayoutBuilder {
     /// line shares with both the block above and the block below it.
     private var pendingBlankDepth: Int?
 
-    /// The most cells the nesting containers' prefixes may take: `max(width - 20, width / 2)`.
-    /// A block keeps at least `min(20, width - width / 2)` cells however deep the nesting, and
-    /// a narrow pane still has room for shallow prefixes such as a quote bar and a task mark.
+    /// The most cells the nesting containers' prefixes may take, the innermost list item's
+    /// marker aside: `max(width - 20, width / 2)`. However deep the nesting, a block keeps at
+    /// least `min(20, width - width / 2)` cells less that marker (and never fewer than 1), and a
+    /// narrow pane still has room for shallow prefixes such as a quote bar.
     let maximumPrefixWidth: Int
     static let contentWidthInWidePanes = 20
 
@@ -92,12 +146,14 @@ private struct LayoutBuilder {
 
     /// Cells left for content inside the open containers; at least 1.
     private var availableWidth: Int {
-        max(1, width - min(nestingWidth, maximumPrefixWidth) - blockBarWidth)
+        let marker = listItemFrames.last.map { frames[$0].width } ?? 0
+        return max(1, width - min(nestingWidth - marker, maximumPrefixWidth) - marker - blockBarWidth)
     }
 
     private mutating func push(_ frame: Frame) {
         frames.append(frame)
         if frame.isNesting { nestingWidth += frame.width } else { blockBarWidth += frame.width }
+        if frame.isListItem { listItemFrames.append(frames.count - 1) }
         unstartedFrames += 1
         cachedPrefix = nil
     }
@@ -105,6 +161,7 @@ private struct LayoutBuilder {
     private mutating func pop() {
         let frame = frames.removeLast()
         if frame.isNesting { nestingWidth -= frame.width } else { blockBarWidth -= frame.width }
+        if frame.isListItem { listItemFrames.removeLast() }
         if !frame.hasStarted { unstartedFrames -= 1 }
         cachedPrefix = nil
     }
@@ -239,7 +296,7 @@ private struct LayoutBuilder {
             let isChecked = document.tasks[taskIndex].isChecked
             let mark = Span(text: isChecked ? "[x]" : "[ ]", style: isChecked ? Palette.taskDone : Palette.taskOpen)
             return Frame(first: [mark, Span(text: " ", style: .plain)],
-                         rest: [Span(text: "    ", style: .plain)], stop: .task(taskIndex))
+                         rest: [Span(text: "    ", style: .plain)], stop: .task(taskIndex), isListItem: true)
         }
         let marker = ordered ? "\(number)." : Self.bullets[listDepth % Self.bullets.count]
         let padding = ordered ? String(repeating: " ", count: max(numberWidth - marker.count, 0)) : ""
@@ -247,7 +304,8 @@ private struct LayoutBuilder {
         return Frame(
             first: [Span(text: padding, style: .plain), Span(text: marker, style: Palette.listMarker),
                     Span(text: " ", style: .plain)].filter { !$0.text.isEmpty },
-            rest: [Span(text: String(repeating: " ", count: markerWidth + 1), style: .plain)]
+            rest: [Span(text: String(repeating: " ", count: markerWidth + 1), style: .plain)],
+            isListItem: true
         )
     }
 
@@ -326,16 +384,16 @@ private struct LayoutBuilder {
         let prefix = prefixAndStartFrames(through: frames.count - 1)
         // A sideways-scrolling line is wider than the pane by design; the view shifts and cuts it.
         let shown = scrollsSideways
-            ? StyledLine(spans: prefix.spans + content.spans)
+            ? StyledLine(spans: prefix.line.spans + content.spans)
             : fit(prefix: prefix, content: content)
         append(shown, line: line, stop: stop ?? frameStop, codeBlock: codeBlock, table: table,
                scrollsSideways: scrollsSideways)
     }
 
-    /// The prefix of the containers up to `last`, cut to `maximumPrefixWidth` keeping its
-    /// leftmost cells, and marks those containers started. Costs no more than the cap allows
-    /// however deep the nesting, and nothing once every container has started.
-    private mutating func prefixAndStartFrames(through last: Int) -> StyledLine {
+    /// The prefix of the containers up to `last`, capped (see `cappedPrefix`), and marks those
+    /// containers started. Costs little more than the cap allows however deep the nesting, and
+    /// nothing once every container has started.
+    private mutating func prefixAndStartFrames(through last: Int) -> LinePrefix {
         if last == frames.count - 1, unstartedFrames == 0, let cachedPrefix { return cachedPrefix }
         let prefix = cappedPrefix(of: frames.prefix(last + 1), laterLines: false)
         if firstUnstartedFrame <= last {
@@ -347,39 +405,69 @@ private struct LayoutBuilder {
     }
 
     /// The containers' prefixes: each container's later-lines prefix, or with `laterLines` false
-    /// its first-line prefix until it has started. The nesting containers' part is cut to
-    /// `maximumPrefixWidth`, keeping its leftmost cells, and reading stops once past the cap; a
-    /// code block's bar, always the innermost, follows whole.
-    private func cappedPrefix(of containers: ArraySlice<Frame>, laterLines: Bool) -> StyledLine {
+    /// its first-line prefix until it has started.
+    ///
+    /// The markers of the innermost list item, and (on a first line) of the item whose stop the
+    /// line carries, are drawn whole, the way a code block's bar is. The other nesting
+    /// containers' prefixes share `maximumPrefixWidth` cells, outermost first, each cut keeping
+    /// its leftmost cells; once the cells are used up the walk skips to the next whole marker.
+    /// A code block's bar, always the innermost, follows whole.
+    private func cappedPrefix(of containers: ArraySlice<Frame>, laterLines: Bool) -> LinePrefix {
         func prefix(of frame: Frame) -> [Span] {
             laterLines || frame.hasStarted ? frame.rest : frame.first
         }
-        var spans: [Span] = []
-        var cells = 0
-        for frame in containers where frame.isNesting {
-            guard cells < maximumPrefixWidth else { break }
-            spans += prefix(of: frame)
-            cells += frame.width
+        var whole: [Int] = []
+        if !laterLines, firstUnstartedFrame < containers.endIndex,
+           let stopFrame = containers[max(firstUnstartedFrame, containers.startIndex)...]
+               .firstIndex(where: { $0.stop != nil && !$0.hasStarted }) {
+            whole.append(stopFrame)
         }
-        var line = StyledLine(spans: spans)
-        if cells > maximumPrefixWidth { line = line.truncated(to: maximumPrefixWidth) }
-        if let bar = containers.last, !bar.isNesting { line.spans += prefix(of: bar) }
-        return line
+        if let innermost = listItemFrames.last(where: { $0 < containers.endIndex }), !whole.contains(innermost) {
+            whole.append(innermost)
+        }
+        whole.sort()
+
+        var result = LinePrefix()
+        var cells = maximumPrefixWidth
+        var index = containers.startIndex
+        while index < containers.endIndex {
+            let frame = containers[index]
+            if whole.contains(index) {
+                result.pieces.append(LinePrefix.Piece(spans: prefix(of: frame), width: frame.width, isWhole: true))
+            } else if frame.isNesting {
+                guard cells > 0 else {
+                    index = whole.first { $0 > index } ?? containers.endIndex
+                    continue
+                }
+                let spans = prefix(of: frame)
+                if frame.width <= cells {
+                    result.appendCuttable(spans, width: frame.width)
+                    cells -= frame.width
+                } else {
+                    let cut = StyledLine(spans: spans).truncated(to: cells)
+                    result.appendCuttable(cut.spans, width: cut.displayWidth)
+                    cells = 0
+                }
+            }
+            index += 1
+        }
+        if let bar = containers.last, !bar.isNesting {
+            result.pieces.append(LinePrefix.Piece(spans: prefix(of: bar), width: bar.width, isWhole: false))
+        }
+        return result
     }
 
-    /// The prefix and content, with the prefix cut short if together they exceed the width.
-    /// Content is never cut: it was wrapped to at least one cell.
-    private func fit(prefix: StyledLine, content: StyledLine) -> StyledLine {
-        let room = width - content.displayWidth
-        let shownPrefix = prefix.displayWidth > room ? prefix.truncated(to: room) : prefix
-        return StyledLine(spans: shownPrefix.spans + content.spans)
+    /// The prefix and content, with the prefix narrowed (`LinePrefix.fitted`) if together they
+    /// exceed the width. Content is never cut: it was wrapped to at least one cell.
+    private func fit(prefix: LinePrefix, content: StyledLine) -> StyledLine {
+        StyledLine(spans: prefix.fitted(to: width - content.displayWidth).line.spans + content.spans)
     }
 
     private mutating func emitPendingBlankLine() {
         guard let depth = pendingBlankDepth else { return }
         pendingBlankDepth = nil
         guard let previous = lines.last else { return }
-        var spans = cappedPrefix(of: frames.prefix(depth), laterLines: true).spans
+        var spans = cappedPrefix(of: frames.prefix(depth), laterLines: true).fitted(to: width).line.spans
         // Only the bars of shared quotes show; trailing spaces are dropped.
         while let last = spans.indices.last {
             while spans[last].text.last == " " { spans[last].text.removeLast() }
