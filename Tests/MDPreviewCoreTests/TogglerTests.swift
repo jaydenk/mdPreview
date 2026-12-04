@@ -145,7 +145,7 @@ private func inode(of url: URL) throws -> UInt64 {
         }
     }
 
-    @Test(.disabled("needs byte-order-mark offsets from the parser hardening task"))
+    @Test
     func ticksInAFileWithAByteOrderMark() throws {
         try withTempDirectory { directory in
             let url = directory.appendingPathComponent("bom.md")
