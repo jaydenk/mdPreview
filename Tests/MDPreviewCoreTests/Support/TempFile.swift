@@ -37,3 +37,18 @@ private func restorePermissions(under directory: URL) {
         restore(url, isDirectory: isDirectory.boolValue)
     }
 }
+
+/// For async tests, which cannot use `withTempDirectory`'s synchronous body:
+/// a unique temporary folder the caller removes with `removeTempDirectory`.
+/// It sits behind the /var symbolic link on macOS, which is exactly what the
+/// watcher's path resolution has to cope with.
+func makeTempDirectory() throws -> URL {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("MDPreviewCoreTests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    return directory
+}
+
+func removeTempDirectory(_ directory: URL) {
+    try? FileManager.default.removeItem(at: directory)
+}

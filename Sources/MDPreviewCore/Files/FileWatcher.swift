@@ -25,8 +25,13 @@ import os
 ///
 /// All mutable state is confined to `queue`, which must be a serial queue, and
 /// `onEvent` is called on it.
-/// `start()`, `stop()` and `markSeen()` may be called from any thread, including
+/// `start`, `stop` and `markSeen` may be called from any thread, including
 /// `queue` itself.
+///
+/// To miss nothing, give the watcher the identity of what was actually shown:
+/// `start(baseline: loaded.identity)` after loading, and after a tick
+/// `markSeen(result.identity)` before reloading. A change that lands in between
+/// is then still reported.
 public final class FileWatcher: @unchecked Sendable {
     public enum Event: Sendable, Equatable {
         /// The file was modified, or replaced by a different file.
@@ -68,6 +73,9 @@ public final class FileWatcher: @unchecked Sendable {
     private var lastSeen: FileIdentity?
     private var firstUnreported: DispatchTime?
 
+    /// `queue` defaults to `.main`, which only works in a process that runs the
+    /// main queue (an app, or a tool that calls `dispatchMain()`). A tool that
+    /// does not must pass a serial queue of its own.
     public init(url: URL,
                 settleDelay: Duration = .milliseconds(75),
                 queue: DispatchQueue = .main,
@@ -86,10 +94,20 @@ public final class FileWatcher: @unchecked Sendable {
         queue.setSpecific(key: queueKey, value: nil)
     }
 
-    /// Starts watching. Does nothing if already started. The file's state at
-    /// this moment is the baseline; only later differences are reported.
-    public func start() {
-        onQueue { startOnQueue() }
+    /// Starts watching. Does nothing if already started.
+    ///
+    /// `baseline` is the file as the caller last saw it, normally
+    /// `LoadedDocument.identity`. If the file already differs from it, that is
+    /// reported as `.changed` (or `.removed`) shortly after the stream comes up.
+    /// With nil, the file's state at this moment is the baseline and only later
+    /// differences are reported, so a change made since the caller loaded the
+    /// file would go unnoticed.
+    ///
+    /// Returns false if the FSEvents stream could not be created or started, in
+    /// which case nothing will be reported; true if watching (or already was).
+    @discardableResult
+    public func start(baseline: FileIdentity? = nil) -> Bool {
+        onQueue { startOnQueue(baseline: baseline) }
     }
 
     /// Stops watching. Safe to call repeatedly. When it returns, `onEvent` will
@@ -99,7 +117,9 @@ public final class FileWatcher: @unchecked Sendable {
     }
 
     /// Treats the file's current state as already seen, so the caller's own
-    /// write does not come back as a change.
+    /// write does not come back as a change. Anything written by others since
+    /// that write is swallowed as well; prefer `markSeen(_:)` with the identity
+    /// the write produced.
     public func markSeen() {
         onQueue {
             guard let path = watchedPath else { return }
@@ -107,10 +127,24 @@ public final class FileWatcher: @unchecked Sendable {
         }
     }
 
+    /// Treats exactly `identity` as last seen, typically `ToggleResult.identity`
+    /// after a tick: call it, then reload. If the file has moved on from
+    /// `identity` (someone else wrote after the tick), that is still reported.
+    /// Does nothing if the watcher is not started.
+    public func markSeen(_ identity: FileIdentity) {
+        onQueue {
+            guard watchedPath != nil else { return }
+            lastSeen = identity
+            // Look again even if FSEvents has nothing more to say, in case the
+            // file already differs from `identity`.
+            folderChanged()
+        }
+    }
+
     // MARK: - Queue confinement
 
     /// Runs `body` on `queue`: directly if already there, otherwise synchronously.
-    private func onQueue(_ body: () -> Void) {
+    private func onQueue<T>(_ body: () -> T) -> T {
         if DispatchQueue.getSpecific(key: queueKey) != nil {
             body()
         } else {
@@ -120,8 +154,8 @@ public final class FileWatcher: @unchecked Sendable {
 
     // MARK: - Lifecycle (on queue)
 
-    private func startOnQueue() {
-        guard stream == nil else { return }
+    private func startOnQueue(baseline: FileIdentity?) -> Bool {
+        guard stream == nil else { return true }
 
         // FSEvents reports real paths, and the temporary directory (for one) sits
         // behind a symbolic link, so resolve the folder once and watch the file by
@@ -139,7 +173,7 @@ public final class FileWatcher: @unchecked Sendable {
         // (`FSEventStreamFlushSync` is no alternative here: it needs `queue` to
         // deliver callbacks, so it deadlocks when called on it.)
         let since = FSEventsGetCurrentEventId()
-        lastSeen = try? FileIdentity(path: path)
+        lastSeen = baseline ?? (try? FileIdentity(path: path))
 
         // A symbolic link to a file elsewhere: writes to the target happen in the
         // target's folder, so watch that as well.
@@ -174,16 +208,20 @@ public final class FileWatcher: @unchecked Sendable {
             nil, callback, &context, folders.sorted() as CFArray,
             since, 0.01, flags)
         else {
-            Self.log.error("FSEventStreamCreate failed for \(realParent, privacy: .public)")
-            return
+            Self.log.error("FSEventStreamCreate failed for \(realParent, privacy: .private)")
+            watchedPath = nil
+            lastSeen = nil
+            return false
         }
 
         FSEventStreamSetDispatchQueue(created, queue)
         guard FSEventStreamStart(created) else {
-            Self.log.error("FSEventStreamStart failed for \(realParent, privacy: .public)")
+            Self.log.error("FSEventStreamStart failed for \(realParent, privacy: .private)")
             FSEventStreamInvalidate(created)
             FSEventStreamRelease(created)
-            return
+            watchedPath = nil
+            lastSeen = nil
+            return false
         }
         stream = created
         callbackBox = box
@@ -192,6 +230,12 @@ public final class FileWatcher: @unchecked Sendable {
         timer.setEventHandler { [weak self] in self?.settled() }
         timer.resume()
         settleTimer = timer
+
+        // A caller-supplied baseline may already be out of date, and the change
+        // that made it so came before `since`, so it is not replayed. Look once
+        // the stream is up rather than rely on any other event arriving.
+        if baseline != nil { folderChanged() }
+        return true
     }
 
     private func stopOnQueue() {

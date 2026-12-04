@@ -2,73 +2,7 @@ import Foundation
 import Testing
 @testable import MDPreviewCore
 
-/// Collects watcher events and lets a test wait for the next one with a timeout.
-private final class Recorder: @unchecked Sendable {
-    private let lock = NSLock()
-    private var buffered: [FileWatcher.Event] = []
-    private var waiter: (token: Int, continuation: CheckedContinuation<FileWatcher.Event?, Never>)?
-    private var nextToken = 0
-
-    func record(_ event: FileWatcher.Event) {
-        let continuation: CheckedContinuation<FileWatcher.Event?, Never>? = lock.withLock {
-            if let waiting = waiter {
-                waiter = nil
-                return waiting.continuation
-            }
-            buffered.append(event)
-            return nil
-        }
-        continuation?.resume(returning: event)
-    }
-
-    /// The next event, or nil if none arrives within `timeout`.
-    func next(timeout: Duration) async -> FileWatcher.Event? {
-        await withCheckedContinuation { continuation in
-            let token: Int? = lock.withLock {
-                if !buffered.isEmpty {
-                    continuation.resume(returning: buffered.removeFirst())
-                    return nil
-                }
-                nextToken += 1
-                waiter = (nextToken, continuation)
-                return nextToken
-            }
-            guard let token else { return }
-            DispatchQueue.global().asyncAfter(deadline: .now() + .nanoseconds(Int(timeout.components.attoseconds / 1_000_000_000) + Int(timeout.components.seconds) * 1_000_000_000)) {
-                let expired: CheckedContinuation<FileWatcher.Event?, Never>? = self.lock.withLock {
-                    guard let waiting = self.waiter, waiting.token == token else { return nil }
-                    self.waiter = nil
-                    return waiting.continuation
-                }
-                expired?.resume(returning: nil)
-            }
-        }
-    }
-
-    /// The next event, waiting up to five seconds.
-    func event() async -> FileWatcher.Event? { await next(timeout: .seconds(5)) }
-
-    /// True if no event arrives within `duration` (waits exactly that long).
-    func isQuiet(for duration: Duration = .milliseconds(500)) async -> Bool {
-        await next(timeout: duration) == nil
-    }
-}
-
 private let settle: Duration = .milliseconds(20)
-
-/// `withTempDirectory` takes a synchronous body, and these tests wait on events,
-/// so they manage their own folder. It sits behind the /var symbolic link on
-/// macOS, which is exactly what the watcher's path resolution has to cope with.
-private func makeTempDirectory() throws -> URL {
-    let directory = FileManager.default.temporaryDirectory
-        .appendingPathComponent("MDPreviewCoreTests-\(UUID().uuidString)", isDirectory: true)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    return directory
-}
-
-private func removeTempDirectory(_ directory: URL) {
-    try? FileManager.default.removeItem(at: directory)
-}
 
 @Suite struct WatcherTests {
     /// A started watcher on `url`. No pause is needed before the test's first
@@ -195,6 +129,92 @@ private func removeTempDirectory(_ directory: URL) {
 
         try append("mine\n", to: url)
         watcher.markSeen()
+        #expect(await recorder.isQuiet())
+
+        try append("theirs\n", to: url)
+        #expect(await recorder.event() == .changed)
+    }
+
+    @Test func startReportsTrueAndIsIdempotent() async throws {
+        let directory = try makeTempDirectory()
+        defer { removeTempDirectory(directory) }
+        let url = directory.appendingPathComponent("a.md")
+        try write("# One\n", to: url)
+        let queue = DispatchQueue(label: "WatcherTests.\(UUID().uuidString)")
+        let watcher = FileWatcher(url: url, settleDelay: settle, queue: queue) { _ in }
+        defer { watcher.stop() }
+
+        #expect(watcher.start())
+        #expect(watcher.start())
+    }
+
+    @Test func baselineFromBeforeStartReportsAChangeMadeInTheGap() async throws {
+        let directory = try makeTempDirectory()
+        defer { removeTempDirectory(directory) }
+        let url = directory.appendingPathComponent("a.md")
+        try write("# One\n", to: url)
+        let loaded = try FileIdentity(path: url.path)
+        try append("theirs\n", to: url)
+        // Long enough for FSEvents to journal the change before the watcher takes
+        // its starting event ID, so only the baseline can reveal it.
+        try await Task.sleep(for: .seconds(1))
+        let recorder = Recorder()
+
+        let queue = DispatchQueue(label: "WatcherTests.\(UUID().uuidString)")
+        let watcher = FileWatcher(url: url, settleDelay: settle, queue: queue) { recorder.record($0) }
+        defer { watcher.stop() }
+
+        watcher.start(baseline: loaded)
+
+        #expect(await recorder.event() == .changed)
+        #expect(await recorder.isQuiet(for: .milliseconds(200)))
+    }
+
+    @Test func baselineThatMatchesReportsNothing() async throws {
+        let directory = try makeTempDirectory()
+        defer { removeTempDirectory(directory) }
+        let url = directory.appendingPathComponent("a.md")
+        try write("# One\n", to: url)
+        let recorder = Recorder()
+        let queue = DispatchQueue(label: "WatcherTests.\(UUID().uuidString)")
+        let watcher = FileWatcher(url: url, settleDelay: settle, queue: queue) { recorder.record($0) }
+        defer { watcher.stop() }
+
+        watcher.start(baseline: try FileIdentity(path: url.path))
+
+        #expect(await recorder.isQuiet())
+    }
+
+    /// The caller's own write is followed at once by someone else's. Marking the
+    /// identity of the caller's write as seen still lets the other one through.
+    @Test func markSeenWithAnIdentityKeepsALaterWriteVisible() async throws {
+        let directory = try makeTempDirectory()
+        defer { removeTempDirectory(directory) }
+        let url = directory.appendingPathComponent("a.md")
+        try write("# One\n", to: url)
+        let recorder = Recorder()
+        let watcher = makeWatcher(url, recorder: recorder)
+        defer { watcher.stop() }
+
+        try append("mine\n", to: url)
+        let mine = try FileIdentity(path: url.path)
+        try append("theirs\n", to: url)
+        watcher.markSeen(mine)
+
+        #expect(await recorder.event() == .changed)
+    }
+
+    @Test func markSeenWithTheCurrentIdentitySuppressesOwnWrite() async throws {
+        let directory = try makeTempDirectory()
+        defer { removeTempDirectory(directory) }
+        let url = directory.appendingPathComponent("a.md")
+        try write("# One\n", to: url)
+        let recorder = Recorder()
+        let watcher = makeWatcher(url, recorder: recorder)
+        defer { watcher.stop() }
+
+        try append("mine\n", to: url)
+        watcher.markSeen(try FileIdentity(path: url.path))
         #expect(await recorder.isQuiet())
 
         try append("theirs\n", to: url)

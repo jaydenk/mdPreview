@@ -91,7 +91,8 @@ private func inode(of url: URL) throws -> UInt64 {
 
             let result = try TaskToggler.toggle(try reference(0, in: text), at: url)
 
-            #expect(result == newState)
+            #expect(result.isChecked == newState)
+            #expect(result.identity == (try FileIdentity(path: url.path)))
             assertSingleByteDifference(before: before, after: try Data(contentsOf: url), at: 3, from: from, to: to)
         }
     }
@@ -125,7 +126,7 @@ private func inode(of url: URL) throws -> UInt64 {
 
             let result = try TaskToggler.toggle(task, at: url)
 
-            #expect(result == !isChecked)
+            #expect(result.isChecked == !isChecked)
             assertSingleByteDifference(
                 before: before, after: try Data(contentsOf: url), at: filler.utf8.count + markOffset,
                 from: oldMark, to: isChecked ? space : lowerX)
@@ -139,7 +140,7 @@ private func inode(of url: URL) throws -> UInt64 {
             try write(text, to: url)
             let before = try Data(contentsOf: url)
 
-            #expect(try TaskToggler.toggle(try reference(1, in: text), at: url) == false)
+            #expect(try TaskToggler.toggle(try reference(1, in: text), at: url).isChecked == false)
 
             assertSingleByteDifference(before: before, after: try Data(contentsOf: url), at: 16, from: lowerX, to: space)
         }
@@ -152,7 +153,7 @@ private func inode(of url: URL) throws -> UInt64 {
             let bytes = Data([0xEF, 0xBB, 0xBF]) + Data("- [ ] a\n".utf8)
             try write(bytes, to: url)
 
-            #expect(try TaskToggler.toggle(try reference(0, in: bytes), at: url) == true)
+            #expect(try TaskToggler.toggle(try reference(0, in: bytes), at: url).isChecked == true)
 
             assertSingleByteDifference(before: bytes, after: try Data(contentsOf: url), at: 6, from: space, to: lowerX)
         }
@@ -165,7 +166,7 @@ private func inode(of url: URL) throws -> UInt64 {
             try write(text, to: url)
             let before = try Data(contentsOf: url)
 
-            #expect(try TaskToggler.toggle(try reference(0, in: text), at: url) == false)
+            #expect(try TaskToggler.toggle(try reference(0, in: text), at: url).isChecked == false)
 
             assertSingleByteDifference(before: before, after: try Data(contentsOf: url), at: 17, from: lowerX, to: space)
         }
@@ -360,7 +361,7 @@ private func inode(of url: URL) throws -> UInt64 {
             try #require(newInode != oldInode)
             let before = try Data(contentsOf: url)
 
-            #expect(try TaskToggler.toggle(task, at: url) == true)
+            #expect(try TaskToggler.toggle(task, at: url).isChecked == true)
 
             #expect(try inode(of: url) == newInode)
             assertSingleByteDifference(before: before, after: try Data(contentsOf: url), at: 3, from: space, to: lowerX)

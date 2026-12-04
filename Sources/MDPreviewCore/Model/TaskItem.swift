@@ -24,12 +24,23 @@ public struct TaskItem: Sendable, Equatable {
 
 /// A task as last seen: its index, its state, its line number and the text of
 /// that line.
+///
+/// A reference is stale after its own tick, since its state no longer matches
+/// the file. After ticking, mark the result's identity as seen on the watcher
+/// and reload to get fresh references.
 public struct TaskReference: Sendable, Equatable {
     public var index: Int
     public var isChecked: Bool
     /// The 1-based source line the mark is on.
     public var line: Int
     public var lineText: String
+
+    public init(index: Int, isChecked: Bool, line: Int, lineText: String) {
+        self.index = index
+        self.isChecked = isChecked
+        self.line = line
+        self.lineText = lineText
+    }
 }
 
 /// A place in the document to move between: a heading or a task, each

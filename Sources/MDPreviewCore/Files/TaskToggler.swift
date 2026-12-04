@@ -16,6 +16,15 @@ public enum ToggleError: Error, Equatable, Sendable {
     case notAFile
 }
 
+/// The outcome of a successful tick.
+public struct ToggleResult: Sendable, Equatable {
+    /// The task's new state.
+    public var isChecked: Bool
+    /// The file's identity straight after the write, read with `fstat` on the
+    /// descriptor that wrote it. Hand it to `FileWatcher.markSeen(_:)`.
+    public var identity: FileIdentity
+}
+
 /// The one write the core makes: flipping a task-list checkbox in place.
 ///
 /// A tick changes exactly one byte, the mark between `[` and `]`, with a single
@@ -24,9 +33,14 @@ public enum ToggleError: Error, Equatable, Sendable {
 /// attributes and every other byte are kept. The tick is refused unless the
 /// file still holds the task exactly as the caller last saw it.
 public enum TaskToggler {
-    /// Flips the task and returns its new state.
+    /// Flips the task and returns its new state and the file's new identity.
+    ///
+    /// After a successful tick, call `watcher.markSeen(result.identity)` so the
+    /// tick is not reported back as an outside change, then reload the file (or
+    /// update the model). The `TaskReference` used is stale from now on: its
+    /// state no longer matches the file, so ticking it again is refused.
     @discardableResult
-    public static func toggle(_ task: TaskReference, at url: URL) throws(ToggleError) -> Bool {
+    public static func toggle(_ task: TaskReference, at url: URL) throws(ToggleError) -> ToggleResult {
         try toggle(task, at: url, beforeWrite: {})
     }
 
@@ -35,7 +49,7 @@ public enum TaskToggler {
     /// the file at the last moment.
     static func toggle(
         _ task: TaskReference, at url: URL, beforeWrite: () -> Void
-    ) throws(ToggleError) -> Bool {
+    ) throws(ToggleError) -> ToggleResult {
         let path = url.path
         // O_NONBLOCK and O_NOCTTY stop a FIFO or device blocking the open or
         // becoming the controlling terminal before fstat refuses it. Neither
@@ -72,7 +86,11 @@ public enum TaskToggler {
 
         let isChecked = !task.isChecked
         try writeByte(UInt8(ascii: isChecked ? "x" : " "), to: descriptor, at: offset)
-        return isChecked
+        // fstat on a descriptor that has just been read and written does not fail
+        // in practice; if it ever did, the byte is written and the caller is told
+        // the file could not be written, so it reloads rather than trusting its model.
+        guard let identity = try? FileIdentity(descriptor: descriptor) else { throw .notWritable }
+        return ToggleResult(isChecked: isChecked, identity: identity)
     }
 
     /// Reads from the descriptor's current position to end of file.
