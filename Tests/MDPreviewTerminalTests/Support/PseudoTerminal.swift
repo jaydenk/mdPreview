@@ -178,6 +178,7 @@ final class PseudoTerminal: @unchecked Sendable {
             ["/bin/sh", "-c", script, "sh", secondaryPath] + command,
             environment: childEnvironment, standardError: nil)
         started = true
+        LeftoverCleanup.register(processID: processID, home: home)
 
         self.processID = processID
         self.homeDirectory = home
@@ -214,6 +215,7 @@ final class PseudoTerminal: @unchecked Sendable {
         readSource.cancel()
         close(secondary)
         try? FileManager.default.removeItem(at: homeDirectory)
+        LeftoverCleanup.unregister(processID: processID, home: homeDirectory)
     }
 
     // MARK: - Input
@@ -479,6 +481,7 @@ final class PseudoTerminal: @unchecked Sendable {
             let ended = Termination(waitStatus: status)
         else { return nil }
         termination = ended
+        LeftoverCleanup.unregister(processID: processID, home: nil)
         return ended
     }
 
@@ -556,3 +559,40 @@ final class PseudoTerminal: @unchecked Sendable {
 }
 
 private final class BundleMarker {}
+
+/// The last reference to a `PseudoTerminal` can be its output reader finishing a read on another
+/// queue, so when the final test ends the test process may exit before `deinit` runs. This
+/// catches what `deinit` would have done: at exit it kills every child not yet reaped or released
+/// and removes every temporary home not yet removed.
+private enum LeftoverCleanup {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var processes: Set<pid_t> = []
+    nonisolated(unsafe) private static var homes: Set<URL> = []
+    nonisolated(unsafe) private static var installed = false
+
+    static func register(processID: pid_t, home: URL) {
+        lock.lock()
+        defer { lock.unlock() }
+        processes.insert(processID)
+        homes.insert(home)
+        if !installed {
+            installed = true
+            atexit { LeftoverCleanup.cleanUp() }
+        }
+    }
+
+    /// Forgets the process (it has been reaped, so its pid may be reused) and, if given, the home.
+    static func unregister(processID: pid_t, home: URL?) {
+        lock.lock()
+        defer { lock.unlock() }
+        processes.remove(processID)
+        if let home { homes.remove(home) }
+    }
+
+    private static func cleanUp() {
+        lock.lock()
+        defer { lock.unlock() }
+        for process in processes { kill(process, SIGKILL) }
+        for home in homes { try? FileManager.default.removeItem(at: home) }
+    }
+}
