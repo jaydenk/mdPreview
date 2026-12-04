@@ -234,6 +234,150 @@ private func removeTempDirectory(_ directory: URL) {
         #expect(await recorder.isQuiet())
     }
 
+    /// Appends to `url` every `interval` until cancelled.
+    private func startWriter(to url: URL, every interval: Duration) -> Task<Void, Never> {
+        Task.detached {
+            while !Task.isCancelled {
+                if let handle = try? FileHandle(forWritingTo: url) {
+                    _ = try? handle.seekToEnd()
+                    try? handle.write(contentsOf: Data("x".utf8))
+                    try? handle.close()
+                }
+                try? await Task.sleep(for: interval)
+            }
+        }
+    }
+
+    /// Seconds from now until the recorder's next event (nil if none within five seconds).
+    private func secondsToNextChange(_ recorder: Recorder) async -> Double? {
+        let start = ContinuousClock.now
+        guard await recorder.event() == .changed else { return nil }
+        let elapsed = ContinuousClock.now - start
+        return Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+    }
+
+    @Test func busySubfolderDoesNotDelayReporting() async throws {
+        let directory = try makeTempDirectory()
+        defer { removeTempDirectory(directory) }
+        let url = directory.appendingPathComponent("a.md")
+        let subfolder = directory.appendingPathComponent("sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: subfolder, withIntermediateDirectories: true)
+        let busy = subfolder.appendingPathComponent("noise")
+        try write("", to: url)
+        try write("", to: busy)
+        let recorder = Recorder()
+        let watcher = makeWatcher(url, recorder: recorder)
+        defer { watcher.stop() }
+
+        let writer = startWriter(to: busy, every: .milliseconds(5))
+        defer { writer.cancel() }
+        try await Task.sleep(for: .milliseconds(100))
+        try append("real\n", to: url)
+
+        let delay = try #require(await secondsToNextChange(recorder))
+        #expect(delay < 0.5, "reported after \(delay) s")
+    }
+
+    @Test func busySiblingDelaysReportingByAtMostTheCap() async throws {
+        let directory = try makeTempDirectory()
+        defer { removeTempDirectory(directory) }
+        let url = directory.appendingPathComponent("a.md")
+        let busy = directory.appendingPathComponent("noise")
+        try write("", to: url)
+        try write("", to: busy)
+        let recorder = Recorder()
+        let watcher = makeWatcher(url, recorder: recorder)
+        defer { watcher.stop() }
+
+        let writer = startWriter(to: busy, every: .milliseconds(10))
+        defer { writer.cancel() }
+        try await Task.sleep(for: .milliseconds(100))
+        try append("real\n", to: url)
+
+        // Cap is 4 x the 20 ms settle delay; allow generous scheduling slack.
+        let delay = try #require(await secondsToNextChange(recorder))
+        #expect(delay < 0.5, "reported after \(delay) s")
+    }
+
+    @Test func symlinkToAFileInAnotherFolderFollowsTheTarget() async throws {
+        let directory = try makeTempDirectory()
+        defer { removeTempDirectory(directory) }
+        let linkFolder = directory.appendingPathComponent("A", isDirectory: true)
+        let targetFolder = directory.appendingPathComponent("B", isDirectory: true)
+        try FileManager.default.createDirectory(at: linkFolder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: targetFolder, withIntermediateDirectories: true)
+        let target = targetFolder.appendingPathComponent("target.md")
+        let link = linkFolder.appendingPathComponent("link.md")
+        try write("# Target\n", to: target)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let recorder = Recorder()
+        let watcher = makeWatcher(link, recorder: recorder)
+        defer { watcher.stop() }
+
+        try append("more\n", to: target)
+        #expect(await recorder.event() == .changed)
+
+        try replaceByRename(target, with: "# Replaced\n")
+        #expect(await recorder.event() == .changed)
+    }
+
+    @Test func repointingASymlinkProducesChanged() async throws {
+        let directory = try makeTempDirectory()
+        defer { removeTempDirectory(directory) }
+        let linkFolder = directory.appendingPathComponent("A", isDirectory: true)
+        let targetFolder = directory.appendingPathComponent("B", isDirectory: true)
+        try FileManager.default.createDirectory(at: linkFolder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: targetFolder, withIntermediateDirectories: true)
+        let first = targetFolder.appendingPathComponent("first.md")
+        let second = targetFolder.appendingPathComponent("second.md")
+        let link = linkFolder.appendingPathComponent("link.md")
+        try write("# First\n", to: first)
+        try write("# Second, longer\n", to: second)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: first)
+        let recorder = Recorder()
+        let watcher = makeWatcher(link, recorder: recorder)
+        defer { watcher.stop() }
+
+        let temporary = linkFolder.appendingPathComponent(".tmp-link")
+        try FileManager.default.createSymbolicLink(at: temporary, withDestinationURL: second)
+        #expect(rename(temporary.path, link.path) == 0)
+
+        #expect(await recorder.event() == .changed)
+    }
+
+    @Test func movingTheParentFolderProducesRemoved() async throws {
+        let directory = try makeTempDirectory()
+        defer { removeTempDirectory(directory) }
+        let folder = directory.appendingPathComponent("sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("a.md")
+        try write("# One\n", to: url)
+        let recorder = Recorder()
+        let watcher = makeWatcher(url, recorder: recorder)
+        defer { watcher.stop() }
+
+        try FileManager.default.moveItem(at: folder, to: directory.appendingPathComponent("moved"))
+
+        #expect(await recorder.event() == .removed)
+    }
+
+    @Test func stopWhileASettleTimerIsArmedProducesNothing() async throws {
+        let directory = try makeTempDirectory()
+        defer { removeTempDirectory(directory) }
+        let url = directory.appendingPathComponent("a.md")
+        try write("# One\n", to: url)
+        let recorder = Recorder()
+        let queue = DispatchQueue(label: "WatcherTests.\(UUID().uuidString)")
+        let watcher = FileWatcher(url: url, settleDelay: .milliseconds(300), queue: queue) { recorder.record($0) }
+        watcher.start()
+
+        try append("more\n", to: url)
+        try await Task.sleep(for: .milliseconds(100))  // event delivered, timer armed
+        watcher.stop()
+
+        #expect(await recorder.isQuiet())
+    }
+
     @Test func stopFromTheEventHandlerDoesNotDeadlock() async throws {
         let directory = try makeTempDirectory()
         defer { removeTempDirectory(directory) }

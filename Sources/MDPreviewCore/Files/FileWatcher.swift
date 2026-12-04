@@ -1,6 +1,7 @@
 import CoreServices
 import Dispatch
 import Foundation
+import os
 
 /// Reports when a file changes or disappears.
 ///
@@ -14,7 +15,16 @@ import Foundation
 /// is compared with the last one seen. The decision never depends on which paths
 /// FSEvents reported, so coalesced or renamed-path events cannot be missed.
 ///
-/// All mutable state is confined to `queue`, and `onEvent` is called on it.
+/// Events from elsewhere in the folder tree are ignored, so a busy subfolder
+/// (`.git`, `node_modules`) neither wakes the queue nor delays reporting. A busy
+/// sibling file can delay a report by at most four settle delays.
+///
+/// If the file is a symbolic link to a file in another folder, that folder is
+/// watched too, while the identity is still read through the link so re-pointing
+/// the link is noticed as well.
+///
+/// All mutable state is confined to `queue`, which must be a serial queue, and
+/// `onEvent` is called on it.
 /// `start()`, `stop()` and `markSeen()` may be called from any thread, including
 /// `queue` itself.
 public final class FileWatcher: @unchecked Sendable {
@@ -25,11 +35,24 @@ public final class FileWatcher: @unchecked Sendable {
         case removed
     }
 
+    /// Carries the watcher into the C callback without retaining it. The weak
+    /// reference only covers deallocation; that no callback arrives after `stop()`
+    /// is FSEvents' own guarantee for `FSEventStreamStop`.
     private final class CallbackBox {
-        /// Cleared by `stop()` so a callback already queued cannot reach a stopped watcher.
         weak var watcher: FileWatcher?
-        init(_ watcher: FileWatcher) { self.watcher = watcher }
+        /// The real paths of the folders being watched (without trailing slashes).
+        let folders: Set<String>
+        init(_ watcher: FileWatcher, folders: Set<String>) {
+            self.watcher = watcher
+            self.folders = folders
+        }
     }
+
+    private static let log = Logger(subsystem: "mdpreview.core", category: "FileWatcher")
+
+    /// A settle timer never waits longer than this many settle delays from the
+    /// first unreported event, however busy the folder is.
+    private static let maximumSettleMultiple = 4
 
     private let url: URL
     private let settleDelay: Duration
@@ -43,6 +66,7 @@ public final class FileWatcher: @unchecked Sendable {
     private var settleTimer: DispatchSourceTimer?
     private var watchedPath: String?
     private var lastSeen: FileIdentity?
+    private var firstUnreported: DispatchTime?
 
     public init(url: URL,
                 settleDelay: Duration = .milliseconds(75),
@@ -57,6 +81,9 @@ public final class FileWatcher: @unchecked Sendable {
 
     deinit {
         stop()
+        // Specific values are keyed by the key object's address and live as long as
+        // the queue; remove ours so a later watcher cannot match a stale entry.
+        queue.setSpecific(key: queueKey, value: nil)
     }
 
     /// Starts watching. Does nothing if already started. The file's state at
@@ -114,26 +141,46 @@ public final class FileWatcher: @unchecked Sendable {
         let since = FSEventsGetCurrentEventId()
         lastSeen = try? FileIdentity(path: path)
 
-        let box = CallbackBox(self)
+        // A symbolic link to a file elsewhere: writes to the target happen in the
+        // target's folder, so watch that as well.
+        var folders: Set<String> = [realParent]
+        if let target = realPath(path) {
+            folders.insert((target as NSString).deletingLastPathComponent)
+        }
+
+        let box = CallbackBox(self, folders: folders)
         var context = FSEventStreamContext(
             version: 0,
             info: Unmanaged.passUnretained(box).toOpaque(),
             retain: nil,
             release: nil,
             copyDescription: nil)
-        let callback: FSEventStreamCallback = { _, info, _, _, _, _ in
+        let callback: FSEventStreamCallback = { _, info, count, eventPaths, eventFlags, _ in
             guard let info else { return }
-            Unmanaged<CallbackBox>.fromOpaque(info).takeUnretainedValue().watcher?.folderChanged()
+            let box = Unmanaged<CallbackBox>.fromOpaque(info).takeUnretainedValue()
+            // Without kFSEventStreamCreateFlagUseCFTypes, `eventPaths` is a C array of C strings.
+            let paths = eventPaths.assumingMemoryBound(to: UnsafePointer<CChar>.self)
+            for index in 0..<count where FileWatcher.isRelevant(
+                path: String(cString: paths[index]), flags: eventFlags[index], folders: box.folders) {
+                box.watcher?.folderChanged()
+                return
+            }
         }
+        // WatchRoot reports the watched folder itself being moved or deleted.
         let flags = FSEventStreamCreateFlags(
-            kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer)
+            kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer
+                | kFSEventStreamCreateFlagWatchRoot)
         guard let created = FSEventStreamCreate(
-            nil, callback, &context, [realParent] as CFArray,
+            nil, callback, &context, folders.sorted() as CFArray,
             since, 0.01, flags)
-        else { return }
+        else {
+            Self.log.error("FSEventStreamCreate failed for \(realParent, privacy: .public)")
+            return
+        }
 
         FSEventStreamSetDispatchQueue(created, queue)
         guard FSEventStreamStart(created) else {
+            Self.log.error("FSEventStreamStart failed for \(realParent, privacy: .public)")
             FSEventStreamInvalidate(created)
             FSEventStreamRelease(created)
             return
@@ -161,20 +208,48 @@ public final class FileWatcher: @unchecked Sendable {
         stream = nil
         watchedPath = nil
         lastSeen = nil
+        firstUnreported = nil
     }
 
     // MARK: - Events (on queue)
 
-    /// Any event in the folder restarts the settle timer.
+    /// Whether an FSEvents event should prompt a look at the file. Events for
+    /// entries directly inside a watched folder do; events deeper in the tree do
+    /// not. Flags that mean events were lost, or that the watched folder itself
+    /// changed, always do, because the paths can no longer be trusted.
+    private static func isRelevant(path: String, flags: FSEventStreamEventFlags, folders: Set<String>) -> Bool {
+        let alwaysRelevant = FSEventStreamEventFlags(
+            kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped
+                | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagRootChanged
+                | kFSEventStreamEventFlagHistoryDone)
+        if flags & alwaysRelevant != 0 { return true }
+        var trimmed = Substring(path)
+        while trimmed.count > 1, trimmed.hasSuffix("/") { trimmed = trimmed.dropLast() }
+        let entry = String(trimmed)
+        return folders.contains(entry) || folders.contains((entry as NSString).deletingLastPathComponent)
+    }
+
+    /// A relevant event (re)starts the settle timer, but never pushes it past the
+    /// maximum wait counted from the first event not yet checked.
     private func folderChanged() {
         guard let settleTimer else { return }
-        let components = settleDelay.components
-        let nanoseconds = components.seconds * 1_000_000_000 + components.attoseconds / 1_000_000_000
-        settleTimer.schedule(deadline: .now() + .nanoseconds(Int(clamping: nanoseconds)))
+        let now = DispatchTime.now()
+        let first = firstUnreported ?? now
+        firstUnreported = first
+        let delay = nanoseconds(of: settleDelay)
+        let latest = first + .nanoseconds(Int(clamping: UInt64(Self.maximumSettleMultiple) * delay))
+        settleTimer.schedule(deadline: min(now + .nanoseconds(Int(clamping: delay)), latest))
+    }
+
+    private func nanoseconds(of duration: Duration) -> UInt64 {
+        let components = duration.components
+        let total = components.seconds * 1_000_000_000 + components.attoseconds / 1_000_000_000
+        return UInt64(max(0, total))
     }
 
     /// The folder has been quiet for `settleDelay`: compare the file with what was last seen.
     private func settled() {
+        firstUnreported = nil
         guard stream != nil, let path = watchedPath else { return }
         do {
             let current = try FileIdentity(path: path)
