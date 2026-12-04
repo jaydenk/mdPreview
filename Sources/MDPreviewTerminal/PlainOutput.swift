@@ -1,0 +1,155 @@
+import Foundation
+import MDPreviewCore
+
+/// Printing a rendered document to standard output when it is not a terminal: no viewer, just
+/// the text, so `mdpreview README.md | less` works.
+enum PlainOutput {
+    enum WriteResult: Equatable {
+        case complete
+        /// The reader closed the pipe (EPIPE), as `| head -1` does. Not an error.
+        case readerGone
+        /// Any other failure, such as a full disk.
+        case failed
+    }
+
+    /// Writes all of `text` to `descriptor`, retrying after a signal or a partial write and
+    /// waiting with `poll` when a non-blocking descriptor is full. The caller must have
+    /// ignored SIGPIPE, or a write to a closed pipe ends the process instead of giving
+    /// `.readerGone`.
+    static func write(_ text: String, to descriptor: Int32) -> WriteResult {
+        var remaining = Array(text.utf8)[...]
+        while !remaining.isEmpty {
+            let count = remaining.withUnsafeBytes { Foundation.write(descriptor, $0.baseAddress, $0.count) }
+            if count < 0 {
+                switch errno {
+                case EINTR: continue
+                case EAGAIN: waitUntilWritable(descriptor)
+                case EPIPE: return .readerGone
+                default: return .failed
+                }
+                continue
+            }
+            remaining = remaining.dropFirst(count)
+        }
+        return .complete
+    }
+
+    private static func waitUntilWritable(_ descriptor: Int32) {
+        var request = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
+        while poll(&request, 1, -1) < 0 && errno == EINTR {}
+    }
+}
+
+/// The argument the person typed for `url`, so an error names the path exactly as given
+/// (a trailing slash included). Falls back to the URL's relative path.
+func typedPath(for url: URL, in arguments: [String]) -> String {
+    arguments.first { !$0.hasPrefix("-") || $0 == "-" ? URL(fileURLWithPath: $0) == url : false }
+        ?? url.relativePath
+}
+
+private let defaultWidth = 80
+private let failureStatus: Int32 = 66
+
+/// Renders the document for standard output that is not a terminal.
+///
+/// - `width` is the whole line width including the 2-cell gutter; 80 when nil.
+/// - Colour and hyperlinks are used only for `always`: here `auto` means no terminal, so none.
+///   With `always` the function waits for the highlighting of each code block, in document
+///   order, and a block that cannot be highlighted is printed plain.
+/// - A table too wide for the width is printed whole, so a line can exceed `width`.
+///
+/// On failure the output is empty, the status is 66 and `error` holds the message for standard error.
+func renderPlain(
+    input: Input, colour: ColourChoice, width: Int?, standardInput: FileHandle, typedPath: String? = nil
+) async -> (output: String, status: Int32, error: String?) {
+    let document: Document
+    switch input {
+    case .file(let url):
+        // `relativePath` keeps the path as it was typed; `path` would make it absolute.
+        let shown = typedPath ?? url.relativePath
+        do {
+            document = try DocumentLoader.load(url).document
+        } catch {
+            let reason = switch error {
+            case .missing: "no such file"
+            case .notAFile: "not a file"
+            case .unreadable: "cannot read"
+            case .tooLarge: "file is larger than 16 MB"
+            }
+            return ("", failureStatus, "mdpreview: \(reason): \(shown)")
+        }
+    case .standardInput:
+        switch readCapped(standardInput) {
+        case .data(let bytes): document = MarkdownParser.parse(bytes)
+        case .tooLarge: return ("", failureStatus, "mdpreview: input is larger than 16 MB")
+        case .failed: return ("", failureStatus, "mdpreview: cannot read input")
+        }
+    }
+
+    let contentWidth = max(1, (width ?? defaultWidth) - LayoutOptions.gutterWidth)
+    let options = LayoutOptions(width: contentWidth)
+    var laidOut = DocumentLayout.layOut(document, options: options)
+
+    let usesColour = colour == .always
+    if usesColour {
+        let highlights = await highlights(for: laidOut.codeBlocks)
+        if !highlights.isEmpty {
+            laidOut = DocumentLayout.layOut(document, options: options, highlights: highlights)
+        }
+    }
+
+    let encoder = ANSIEncoder(usesColour: usesColour, usesHyperlinks: usesColour)
+    let gutter = Span(text: String(repeating: " ", count: LayoutOptions.gutterWidth), style: .plain)
+    var output = ""
+    for line in laidOut.lines {
+        let shown = StyledLine(spans: [gutter] + line.content.spans).removingTrailingSpaces()
+        output += usesColour && !shown.spans.isEmpty
+            ? encoder.encode(shown)
+            : ANSIEncoder.neutralisingControls(shown.plainText)
+        output += "\n"
+    }
+    return (output, 0, nil)
+}
+
+/// Tokens for the code blocks that have a language and could be highlighted, by block index.
+private func highlights(for blocks: [CodeBlock]) async -> [Int: [HighlightToken]] {
+    let highlighter = Highlighter()
+    var result: [Int: [HighlightToken]] = [:]
+    for (index, block) in blocks.enumerated() {
+        guard let language = block.language, !language.isEmpty else { continue }
+        if let tokens = await highlighter.highlight(block.text, language: language) {
+            result[index] = tokens
+        }
+    }
+    return result
+}
+
+private enum ReadOutcome {
+    case data(Data), tooLarge, failed
+}
+
+/// Everything up to the end of the handle, unless it is longer than the document limit or a
+/// read fails (a read error is not the end of the input).
+private func readCapped(_ handle: FileHandle) -> ReadOutcome {
+    var data = Data()
+    while true {
+        let chunk: Data?
+        do { chunk = try handle.read(upToCount: 64 * 1024) } catch { return .failed }
+        guard let chunk, !chunk.isEmpty else { return .data(data) }
+        guard data.count + chunk.count <= DocumentLoader.maximumByteCount else { return .tooLarge }
+        data.append(chunk)
+    }
+}
+
+extension StyledLine {
+    /// The line without the spaces at its end; spans left empty are dropped.
+    func removingTrailingSpaces() -> StyledLine {
+        var spans = spans
+        while let last = spans.indices.last {
+            while spans[last].text.last == " " { spans[last].text.removeLast() }
+            guard spans[last].text.isEmpty else { break }
+            spans.removeLast()
+        }
+        return StyledLine(spans: spans)
+    }
+}

@@ -27,7 +27,20 @@ mdPreview shows Markdown files as a rendered preview and lets you tick task list
 
 ## Terminal tool
 
-`mdpreview` is under construction. For now it only parses its arguments; run `swift run mdpreview --help` to see the options and keys it will support.
+`mdpreview` is a Markdown viewer for the terminal. The full-screen viewer is still under construction; what works today is printing a rendered document when its output is not a terminal.
+
+```sh
+swift build
+swift run mdpreview README.md | less      # a file
+cat notes.md | swift run mdpreview -      # standard input, up to 16 MB
+swift run mdpreview --width 60 README.md > out.txt
+swift run mdpreview --color=always README.md | less -R
+```
+
+- Text wraps to `--width` columns (80 by default); a table too wide for that is printed whole.
+- Piped output has no colour or hyperlinks unless you pass `--color=always`, which also colours code blocks.
+- Errors go to standard error with status 66 (nothing is printed to standard output). Closing the reader early, as in `| head -1`, ends quietly with status 0.
+- Run `swift run mdpreview --help` to see all the options and the keys the viewer will support.
 
 ## Build
 

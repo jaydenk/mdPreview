@@ -154,7 +154,7 @@ struct ANSIEncoder: Sendable {
     }
 
     /// The text with every C0 control, DEL and C1 control replaced by U+FFFD.
-    private static func neutralisingControls(_ text: String) -> String {
+    static func neutralisingControls(_ text: String) -> String {
         guard text.unicodeScalars.contains(where: isControl) else { return text }
         var output = String.UnicodeScalarView()
         for scalar in text.unicodeScalars {

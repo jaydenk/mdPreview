@@ -3,6 +3,8 @@ import Foundation
 /// Runs the tool for the given arguments (without the program name) and returns the exit status.
 @MainActor
 public func run(arguments: [String]) async -> Int32 {
+    // A write to a closed pipe (`mdpreview --help | head -1`) must fail with EPIPE, not end the process.
+    signal(SIGPIPE, SIG_IGN)
     let command: Command
     do {
         command = try Arguments.parse(arguments)
@@ -18,12 +20,27 @@ public func run(arguments: [String]) async -> Int32 {
     case .version:
         write("mdpreview \(Arguments.version)\n", to: .standardOutput)
         return 0
-    case .view:
-        write("not built yet\n", to: .standardError)
-        return 70
+    case .view(let input, let colour, let width):
+        guard isatty(STDOUT_FILENO) == 0 else {
+            write("not built yet\n", to: .standardError)
+            return 70
+        }
+        let path: String? = if case .file(let url) = input { typedPath(for: url, in: arguments) } else { nil }
+        let result = await renderPlain(input: input, colour: colour, width: width,
+                                       standardInput: .standardInput, typedPath: path)
+        if let message = result.error { write(message + "\n", to: .standardError) }
+        switch PlainOutput.write(result.output, to: STDOUT_FILENO) {
+        case .complete, .readerGone:
+            // A reader that has gone (`| head -1`) is not an error.
+            return result.status
+        case .failed:
+            write("mdpreview: cannot write output\n", to: .standardError)
+            return result.status == 0 ? 74 : result.status
+        }
     }
 }
 
+/// Writes to a standard stream without ever raising: a closed stream just loses the text.
 private func write(_ text: String, to handle: FileHandle) {
-    handle.write(Data(text.utf8))
+    _ = PlainOutput.write(text, to: handle.fileDescriptor)
 }
