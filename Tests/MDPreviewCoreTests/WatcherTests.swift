@@ -9,10 +9,10 @@ private let settle: Duration = .milliseconds(20)
     /// write: the watcher asks FSEvents for events since an ID taken before its
     /// baseline, so a write made before the stream is live is replayed, not lost.
     private func makeWatcher(
-        _ url: URL, recorder: Recorder
+        _ url: URL, recorder: Recorder, settleDelay: Duration = settle
     ) -> FileWatcher {
         let queue = DispatchQueue(label: "WatcherTests.\(UUID().uuidString)")
-        let watcher = FileWatcher(url: url, settleDelay: settle, queue: queue) { recorder.record($0) }
+        let watcher = FileWatcher(url: url, settleDelay: settleDelay, queue: queue) { recorder.record($0) }
         watcher.start()
         return watcher
     }
@@ -74,7 +74,9 @@ private let settle: Duration = .milliseconds(20)
         let url = directory.appendingPathComponent("a.md")
         try write("", to: url)
         let recorder = Recorder()
-        let watcher = makeWatcher(url, recorder: recorder)
+        // Long enough that five back-to-back appends land within one settle
+        // delay even when the test process is descheduled between them.
+        let watcher = makeWatcher(url, recorder: recorder, settleDelay: .milliseconds(200))
         defer { watcher.stop() }
 
         for index in 0..<5 {
@@ -388,14 +390,18 @@ private let settle: Duration = .milliseconds(20)
         try write("# One\n", to: url)
         let recorder = Recorder()
         let queue = DispatchQueue(label: "WatcherTests.\(UUID().uuidString)")
-        let watcher = FileWatcher(url: url, settleDelay: .milliseconds(300), queue: queue) { recorder.record($0) }
+        // The pause lets the event arrive and arm the timer. A long settle delay
+        // keeps the timer from firing first even if the pause overruns badly,
+        // and the quiet check outlasts the delay, so a timer that survived
+        // `stop()` would be caught.
+        let watcher = FileWatcher(url: url, settleDelay: .seconds(1), queue: queue) { recorder.record($0) }
         watcher.start()
 
         try append("more\n", to: url)
-        try await Task.sleep(for: .milliseconds(100))  // event delivered, timer armed
+        try await Task.sleep(for: .milliseconds(200))
         watcher.stop()
 
-        #expect(await recorder.isQuiet())
+        #expect(await recorder.isQuiet(for: .milliseconds(1_500)))
     }
 
     @Test func stopFromTheEventHandlerDoesNotDeadlock() async throws {
