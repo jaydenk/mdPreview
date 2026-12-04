@@ -95,6 +95,15 @@ struct HighlightTests {
         }
     }
 
+    @Test func tokensThatAreOnlyCanonicallyEquivalentToTheBlockTextAreIgnored() {
+        // "e" and a combining acute accent in the block; a precomposed "é" in the tokens. Equal as
+        // Strings, but not the same scalars, so the code would not be shown as written.
+        let markdown = "```swift\nlet cafe\u{301}\n```"
+        let tokens = [HighlightToken(kind: "keyword", text: "let caf\u{E9}\n")]
+        #expect("let cafe\u{301}\n" == tokens[0].text)
+        #expect(layOut(markdown, width: 20, highlights: [0: tokens]) == layOut(markdown, width: 20))
+    }
+
     @Test func highlightsForOtherBlockIndicesDoNotApply() {
         let markdown = "```\na\n```\n\n```\nb\n```"
         let tokens = [HighlightToken(kind: "keyword", text: "b\n")]

@@ -3,7 +3,8 @@ import MDPreviewCore
 /// Lays out a document's blocks as styled lines for a given width. Pure: no input or output.
 enum DocumentLayout {
     /// `highlights` maps code block indices to their tokens. A block's tokens colour its code
-    /// only when their text joined is exactly the block's text; otherwise the code stays plain.
+    /// only when their text joined is exactly the block's text, scalar for scalar; otherwise the
+    /// code stays plain.
     static func layOut(
         _ document: Document, options: LayoutOptions, highlights: [Int: [HighlightToken]] = [:]
     ) -> LaidOutDocument {
@@ -333,7 +334,9 @@ private struct LayoutBuilder {
         codeBlocks.append(CodeBlock(language: language, text: text))
         push(Frame(both: [Span(text: "│ ", style: Palette.codeBar)], isNesting: false))
         let rows: [[StyledCharacter]]
-        if let tokens = highlights[index], tokens.map(\.text).joined() == text {
+        // Scalar by scalar: `==` on String is canonical equivalence, which would let tokens that
+        // spell the code differently (precomposed for decomposed) stand in for it.
+        if let tokens = highlights[index], tokens.map(\.text).joined().unicodeScalars.elementsEqual(text.unicodeScalars) {
             rows = InlineLayout.rows(verbatim: tokens.map { ($0.text, Palette.token(kind: $0.kind)) })
         } else {
             rows = InlineLayout.rows(verbatim: text, style: .plain)
