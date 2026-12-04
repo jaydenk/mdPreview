@@ -122,23 +122,21 @@ struct LayoutTests {
     }
 
     @Test func continuationLinesAreIndentedUnderTheText() {
-        // Widths of at least 22 leave room for prefixes beside the 20 cells content keeps.
-        #expect(snapshot("- alpha beta gamma delta epsilon zeta", width: 24)
-            == "• alpha beta gamma delta\n  epsilon zeta")
-        #expect(snapshot("1. alpha beta gamma delta epsilon", width: 24) == "1. alpha beta gamma\n   delta epsilon")
+        #expect(snapshot("- alpha beta gamma delta", width: 12) == "• alpha beta\n  gamma\n  delta")
+        #expect(snapshot("1. alpha beta gamma", width: 10) == "1. alpha\n   beta\n   gamma")
     }
 
     @Test func orderedListsStartAtTheirStartValueAndAlignNumbers() {
-        #expect(snapshot("3. three\n4. four", width: 40) == "3. three\n4. four")
-        #expect(snapshot("9. nine\n10. ten\n11. eleven", width: 40) == " 9. nine\n10. ten\n11. eleven")
+        #expect(snapshot("3. three\n4. four", width: 20) == "3. three\n4. four")
+        #expect(snapshot("9. nine\n10. ten\n11. eleven", width: 20) == " 9. nine\n10. ten\n11. eleven")
     }
 
     @Test func looseListsHaveBlankLinesBetweenItems() {
-        #expect(snapshot("- a\n\n- b\n\nafter", width: 40) == "• a\n\n• b\n\nafter")
+        #expect(snapshot("- a\n\n- b\n\nafter", width: 20) == "• a\n\n• b\n\nafter")
     }
 
     @Test func tightListIsFollowedByABlankLine() {
-        #expect(snapshot("- a\n- b\n\nafter", width: 40) == "• a\n• b\n\nafter")
+        #expect(snapshot("- a\n- b\n\nafter", width: 20) == "• a\n• b\n\nafter")
     }
 
     // MARK: Tasks
@@ -151,7 +149,7 @@ struct LayoutTests {
     }
 
     @Test func taskTextWrapsUnderItsText() {
-        #expect(snapshot("- [ ] alpha beta gamma delta epsilon", width: 24) == "[ ] alpha beta gamma\n    delta epsilon")
+        #expect(snapshot("- [ ] alpha beta gamma", width: 12) == "[ ] alpha\n    beta\n    gamma")
     }
 
     @Test func headingAndTaskStopsInOneDocument() {
@@ -172,10 +170,15 @@ struct LayoutTests {
     // MARK: Quotes
 
     @Test func quotesArePrefixedWithABar() {
-        #expect(snapshot("> one\n>\n> > two", width: 40) == "│ one\n│\n│ │ two")
-        #expect(snapshot("> alpha beta gamma delta epsilon zeta", width: 24)
-            == "│ alpha beta gamma delta\n│ epsilon zeta")
-        #expect(styledSnapshot("> one", width: 40) == "[brightBlack]│ [/]one")
+        #expect(snapshot("> one\n>\n> > two", width: 20) == "│ one\n│\n│ │ two")
+        #expect(snapshot("> alpha beta gamma", width: 10) == "│ alpha\n│ beta\n│ gamma")
+        #expect(styledSnapshot("> one", width: 20) == "[brightBlack]│ [/]one")
+    }
+
+    @Test func taskInAQuoteKeepsItsBarAndMarkInNarrowPanes() {
+        #expect(Self.lines("> - [ ] alpha beta", width: 20) == ["│ [ ] alpha beta"])
+        #expect(Self.lines("> - [ ] alpha beta", width: 12) == ["│ [ ] alpha", "│     beta"])
+        #expect(styledSnapshot("> - [x] alpha", width: 12) == "[brightBlack]│ [/][green][x][/] alpha")
     }
 
     // MARK: Code
@@ -418,10 +421,10 @@ struct LayoutTests {
         }
     }
 
-    @Test func atWidthTenTheContentGetsEveryCellAndNoBars() {
+    @Test func atWidthTenTheContentAndThePrefixGetFiveCellsEach() {
         let markdown = String(repeating: "> ", count: 100) + Self.longParagraph
-        #expect(Self.lines(markdown, width: 10) == Self.lines(Self.longParagraph, width: 10))
-        #expect(Self.lines("> - [ ] alpha beta", width: 10) == ["alpha beta"])
+        let expected = Self.lines(Self.longParagraph, width: 5).map { "│ │ │" + $0 }
+        #expect(Self.lines(markdown, width: 10) == expected)
     }
 
     @Test func deepPrefixCapAppliesToCodeAndTables() {

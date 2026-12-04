@@ -77,16 +77,17 @@ private struct LayoutBuilder {
     /// line shares with both the block above and the block below it.
     private var pendingBlankDepth: Int?
 
-    /// The most cells the nesting containers' prefixes may take, so a block always keeps
-    /// `min(width, minimumContentWidth)` cells however deep the nesting.
+    /// The most cells the nesting containers' prefixes may take: `max(width - 20, width / 2)`.
+    /// A block keeps at least `min(20, width - width / 2)` cells however deep the nesting, and
+    /// a narrow pane still has room for shallow prefixes such as a quote bar and a task mark.
     let maximumPrefixWidth: Int
-    static let minimumContentWidth = 20
+    static let contentWidthInWidePanes = 20
 
     init(document: Document, width: Int, highlights: [Int: [HighlightToken]]) {
         self.document = document
         self.width = width
         self.highlights = highlights
-        maximumPrefixWidth = max(0, width - Self.minimumContentWidth)
+        maximumPrefixWidth = max(width - Self.contentWidthInWidePanes, width / 2)
     }
 
     /// Cells left for content inside the open containers; at least 1.
