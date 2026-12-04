@@ -370,6 +370,17 @@ final class PseudoTerminal: @unchecked Sendable {
         }
     }
 
+    /// Waits until a process that is not this helper's child (a shell's job) no longer runs.
+    func waitForProcessToEnd(_ process: pid_t, timeout: Duration) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while Self.isRunning(process) {
+            guard ContinuousClock.now < deadline else {
+                throw PseudoTerminalError.timedOut("process \(process) to end", output: outputSoFar)
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
     // MARK: - Running without a terminal
 
     /// Runs `mdpreview` in a new session with no controlling terminal; standard input and output
@@ -454,6 +465,15 @@ final class PseudoTerminal: @unchecked Sendable {
         else { return nil }
         termination = ended
         return ended
+    }
+
+    /// True while the process exists and has not ended (a zombie counts as ended).
+    private static func isRunning(_ process: pid_t) -> Bool {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, process]
+        guard sysctl(&name, UInt32(name.count), &info, &size, nil, 0) == 0, size > 0 else { return false }
+        return Int32(info.kp_proc.p_stat) != SZOMB
     }
 
     private static func isStopped(_ process: pid_t) -> Bool {

@@ -31,6 +31,8 @@ final class Terminal {
     private var decoder = KeyDecoder()
     private var flushGeneration = 0
     private var readSource: DispatchSourceRead?
+    /// True while the read source is suspended because the process is in the background.
+    private var readsPaused = false
     private var onKey: (@MainActor (Key) -> Void)?
     private var onResize: (@MainActor () -> Void)?
 
@@ -72,10 +74,14 @@ final class Terminal {
     }
 
     /// Raw mode, alternate screen, hidden cursor. Idempotent.
+    ///
+    /// From a background process group (started with `&`, or continued with `bg`) the terminal
+    /// belongs to the shell, so nothing is changed or drawn and keys are not read; the terminal is
+    /// taken when the process is brought to the foreground, which sends `SIGCONT`.
     func enter() {
         guard !entered else { return }
         entered = true
-        applyTerminalState()
+        takeTerminalIfForeground()
     }
 
     /// Undoes `enter`. Idempotent. `atexit` and the crash handler use the same restore
@@ -88,12 +94,12 @@ final class Terminal {
 
     func setMouseReporting(_ on: Bool) {
         mouseReporting = on
-        if entered { write(on ? Self.mouseOnSequence : Self.mouseOffSequence) }
+        if entered && isForeground { write(on ? Self.mouseOnSequence : Self.mouseOffSequence) }
     }
 
     /// Writes one whole frame inside a synchronised-output bracket.
     func draw(_ lines: [String]) {
-        guard entered else { return }
+        guard entered && isForeground else { return }
         write(Self.frame(lines, rows: size.rows))
     }
 
@@ -107,15 +113,20 @@ final class Terminal {
         source.setEventHandler { [weak self] in
             MainActor.assumeIsolated { self?.readInput() }
         }
-        source.resume()
         readSource = source
+        if entered && !isForeground {
+            readsPaused = true  // Dispatch sources start suspended; resumed on reaching the foreground.
+        } else {
+            source.resume()
+        }
 
         signals.observe(SIGWINCH) { [weak self] in self?.onResize?() }
         // After any stop (our own suspend, or SIGSTOP from outside) the shell may have changed
-        // the terminal, so put raw mode and the screen back and redraw.
+        // the terminal, so put raw mode and the screen back and redraw. Continued in the
+        // background (`bg`), leave the terminal to the shell until `fg`.
         signals.observe(SIGCONT) { [weak self] in
             guard let self else { return }
-            if entered { applyTerminalState() }
+            if entered { takeTerminalIfForeground() }
             self.onResize?()
         }
     }
@@ -165,6 +176,27 @@ final class Terminal {
     }
 
     // MARK: - Private
+
+    /// Whether this process's group owns the terminal. Changing the settings or reading from a
+    /// background group would stop the process with `SIGTTOU` or `SIGTTIN` (termios(4)).
+    private var isForeground: Bool {
+        tcgetpgrp(descriptor) == getpgrp()
+    }
+
+    /// In the foreground: raw mode, the enter sequences and reading keys. In the background: stop
+    /// reading keys until the process is brought to the foreground.
+    private func takeTerminalIfForeground() {
+        if isForeground {
+            applyTerminalState()
+            if readsPaused {
+                readsPaused = false
+                readSource?.resume()
+            }
+        } else if let readSource, !readsPaused {
+            readsPaused = true
+            readSource.suspend()
+        }
+    }
 
     /// Raw mode, then the enter sequences (and mouse reporting if it was on).
     private func applyTerminalState() {

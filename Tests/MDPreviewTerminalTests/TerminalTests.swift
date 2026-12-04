@@ -238,6 +238,43 @@ struct TerminalTests {
         #expect(try await pty.waitForExit(timeout: timeout) == 0)
     }
 
+    /// Stopped by Ctrl-Z, the job has already restored the terminal. Stopped by SIGSTOP from
+    /// outside, it has not, so `kill %1` makes it restore from the background, where `tcsetattr`
+    /// would raise SIGTTOU and stop it again unless the restore blocks that signal.
+    @Test(
+        "After a stop and bg, the job waits quietly in the background and kill ends it",
+        arguments: ["Ctrl-Z", "SIGSTOP"])
+    func backgroundJobCanBeKilled(stop: String) async throws {
+        let pty = try PseudoTerminal(
+            arguments: ["--terminal-check"], columns: 80, rows: 24, underJobControlShell: true)
+        _ = try await pty.waitForOutput(containing: "READY 80x24", timeout: timeout)
+        let job = pty.foregroundProcessGroup
+        if stop == "Ctrl-Z" {
+            try pty.send("\u{1A}")
+        } else {
+            kill(job, SIGSTOP)
+        }
+        try await pty.waitForStop(of: job, timeout: timeout)
+
+        let backgroundAt = pty.outputSoFar.utf8.count
+        try pty.send("bg\r")
+        _ = try await pty.waitForOutput(containing: PseudoTerminal.shellPrompt, afterOffset: backgroundAt, timeout: timeout)
+        // A background job must not take the terminal back from the shell.
+        let afterBackground = try await pty.waitForOutput(
+            containing: PseudoTerminal.shellPrompt, afterOffset: backgroundAt, timeout: timeout)
+        let start = afterBackground.utf8.index(afterBackground.startIndex, offsetBy: backgroundAt)
+        #expect(!afterBackground[start...].contains(alternateScreenOn))
+        #expect(pty.isInCanonicalEchoMode)
+
+        // SIGTERM from `kill %1`: the job restores (tcsetattr from the background must not stop it)
+        // and exits.
+        try pty.send("kill %1\r")
+        try await pty.waitForProcessToEnd(job, timeout: timeout)
+        #expect(pty.isInCanonicalEchoMode)
+        try pty.send("exit\r")
+        _ = try await pty.waitForExit(timeout: timeout)
+    }
+
     @Test("Ctrl-Z with no job-control shell to resume it re-enters at once")
     func suspendWhenOrphaned() async throws {
         // A direct child of the test leads its own session, so its process group is orphaned and
