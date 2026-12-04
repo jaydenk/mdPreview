@@ -1,0 +1,7 @@
+TODO.md
+.DS_Store
+.build/
+DerivedData/
+*.xcodeproj
+xcuserdata/
+.swiftpm/
