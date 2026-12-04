@@ -4,7 +4,7 @@
 
 - Project: https://github.com/mity/md4c
 - Version: tag `v0.6.0`, commit `7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4`
-- Vendored files (unmodified, from `src/`): `Sources/CMD4C/md4c.c`, `Sources/CMD4C/md4c.h`
+- Vendored files (unmodified, from `src/`): `Sources/CMD4C/md4c.c`, `Sources/CMD4C/md4c.h`, `Sources/CMD4C/entity.c`, `Sources/CMD4C/entity.h`
 - Licence: MIT
 
 ```
@@ -31,7 +31,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 IN THE SOFTWARE.
 ```
 
-`entity.c` and `entity.h` are not vendored: `md4c.c` does not reference them (only `md4c-html.c` does).
+`md4c.c` does not need `entity.c` and `entity.h`; they are vendored for their table of HTML named entities, which the model builder uses to decode entities such as `&copy;`.
 
 ## highlight.js
 
