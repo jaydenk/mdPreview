@@ -97,19 +97,20 @@ private func inode(of url: URL) throws -> UInt64 {
     }
 
     /// Each list form the parser recognises, as the last task in a 50-task file.
-    /// `markOffset` is the offset of the last task's mark within `form`.
+    /// `markOffset` is the offset of the last task's mark within `form`, and
+    /// `oldMark` is the byte expected there before the tick.
     @Test(arguments: [
-        ("- [ ] dash", 3, false),
-        ("* [x] star", 3, true),
-        ("+ [X] plus", 3, true),
-        ("1. [ ] ordered with a dot", 4, false),
-        ("2) [x] ordered with a parenthesis", 4, true),
-        ("- [ ] outer\n  - [x] middle\n    - [ ] inner", 34, false),
-        ("> - [x] quoted", 5, true),
-        ("- item\n\n  > - [ ] deep", 15, false),
-        ("- [ ] see [x] later", 3, false),
+        ("- [ ] dash", 3, space),
+        ("* [x] star", 3, lowerX),
+        ("+ [X] plus", 3, upperX),
+        ("1. [ ] ordered with a dot", 4, space),
+        ("2) [x] ordered with a parenthesis", 4, lowerX),
+        ("- [ ] outer\n  - [x] middle\n    - [ ] inner", 34, space),
+        ("> - [x] quoted", 5, lowerX),
+        ("- item\n\n  > - [ ] deep", 15, space),
+        ("- [ ] see [x] later", 3, space),
     ])
-    func ticksTheLastTaskInALongFile(form: String, markOffset: Int, isChecked: Bool) throws {
+    func ticksTheLastTaskInALongFile(form: String, markOffset: Int, oldMark: UInt8) throws {
         try withTempDirectory { directory in
             let url = directory.appendingPathComponent("long.md")
             let formTaskCount = MarkdownParser.parse(Data(form.utf8)).tasks.count
@@ -119,15 +120,15 @@ private func inode(of url: URL) throws -> UInt64 {
             let before = try Data(contentsOf: url)
             let task = try reference(49, in: before)
             try #require(MarkdownParser.parse(before).tasks.count == 50)
+            let isChecked = oldMark != space
             #expect(task.isChecked == isChecked)
 
             let result = try TaskToggler.toggle(task, at: url)
 
             #expect(result == !isChecked)
-            let offset = filler.utf8.count + markOffset
             assertSingleByteDifference(
-                before: before, after: try Data(contentsOf: url), at: offset,
-                from: before[offset], to: isChecked ? space : lowerX)
+                before: before, after: try Data(contentsOf: url), at: filler.utf8.count + markOffset,
+                from: oldMark, to: isChecked ? space : lowerX)
         }
     }
 
