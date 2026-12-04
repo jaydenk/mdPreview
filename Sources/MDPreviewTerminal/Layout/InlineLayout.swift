@@ -195,8 +195,9 @@ enum InlineLayout {
         return pieces
     }
 
-    /// The characters with the first made safe to start a line (see `startingCharacter`).
-    private static func startingLine(_ characters: [StyledCharacter]) -> [StyledCharacter] {
+    /// The characters with the first made safe to start a line (see `startingCharacter`), as
+    /// wrapping draws them. Measure this, not the raw characters, to know a line's drawn width.
+    static func startingLine(_ characters: [StyledCharacter]) -> [StyledCharacter] {
         guard let first = characters.first else { return characters }
         var result = characters
         result[0] = startingCharacter(first)

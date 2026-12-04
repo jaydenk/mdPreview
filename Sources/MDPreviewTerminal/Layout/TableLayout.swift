@@ -74,8 +74,10 @@ enum TableLayout {
         var naturalWidths = Array(repeating: 1, count: columnCount)
         for row in parsed {
             for (column, cell) in row.cells.enumerated() {
+                // Measured as wrapping will draw it, so a cell starting with a lone mark that
+                // gets a dotted circle still fits its column on one row.
                 for line in cell {
-                    naturalWidths[column] = max(naturalWidths[column], cellCount(line))
+                    naturalWidths[column] = max(naturalWidths[column], cellCount(InlineLayout.startingLine(line)))
                 }
             }
         }

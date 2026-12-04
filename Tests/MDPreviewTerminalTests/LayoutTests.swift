@@ -444,19 +444,27 @@ struct LayoutTests {
         }
     }
 
-    @Test func longParagraphUnderDeepNestingLaysOutQuickly() {
+    /// Deep nesting must not make layout pathologically slower than the same text unnested (the
+    /// original bug was about 100 times slower per line). Both are measured in this process at
+    /// the same moment, interleaved, so they see the same load; an absolute limit would depend
+    /// on whatever else the machine is running.
+    @Test func longParagraphUnderDeepNestingIsNotMuchSlowerThanUnnested() {
         let words = Array(repeating: "word", count: 4_000).joined(separator: " ")
         #expect(words.count == 19_999)
-        let document = MarkdownParser.parse(Data((String(repeating: "> ", count: 255) + words).utf8))
+        let unnested = MarkdownParser.parse(Data(words.utf8))
+        let nested = MarkdownParser.parse(Data((String(repeating: "> ", count: 255) + words).utf8))
+        let options = LayoutOptions(width: 100)
         let clock = ContinuousClock()
-        var best = Duration.seconds(1_000)
-        for _ in 0..<3 {
-            let elapsed = clock.measure {
-                _ = DocumentLayout.layOut(document, options: LayoutOptions(width: 100))
-            }
-            best = min(best, elapsed)
+        var bestUnnested = Duration.seconds(1_000)
+        var bestNested = Duration.seconds(1_000)
+        for _ in 0..<5 {
+            bestUnnested = min(bestUnnested, clock.measure { _ = DocumentLayout.layOut(unnested, options: options) })
+            bestNested = min(bestNested, clock.measure { _ = DocumentLayout.layOut(nested, options: options) })
         }
-        #expect(best < .milliseconds(500), "best of 3: \(best)")
+        let allowed = max(bestUnnested * 25, .milliseconds(50))
+        #expect(bestNested <= allowed, "nested \(bestNested), unnested \(bestUnnested), allowed \(allowed)")
+        // A backstop so a true hang fails even if the unnested layout is also slow.
+        #expect(bestNested < .seconds(5), "nested \(bestNested)")
     }
 
     // MARK: Marks at the start of a wrapped line
@@ -476,5 +484,15 @@ struct LayoutTests {
             #expect(line.content.displayWidth == line.content.plainText.displayWidth,
                     "\(line.content.plainText.debugDescription)")
         }
+    }
+
+    // MARK: Tables
+
+    @Test func tableCellStartingWithACombiningMarkFitsOnOneRow() {
+        #expect(Self.lines("| \u{301}ab | c |\n|---|---|", width: 60) == [
+            "┌─────┬───┐",
+            "│ \u{25CC}\u{301}ab │ c │",
+            "└─────┴───┘",
+        ])
     }
 }

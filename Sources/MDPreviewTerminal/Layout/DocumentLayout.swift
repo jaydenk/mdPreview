@@ -270,7 +270,8 @@ private struct LayoutBuilder {
     }
 
     /// Draws a table in the width left inside the open containers. A table too wide for that
-    /// width keeps its containers' whole prefix and is not cut: the view scrolls it sideways.
+    /// width is not cut: it is drawn after the containers' prefix, capped like any other line's,
+    /// and the view scrolls it sideways.
     private mutating func layOutTable(_ rows: [Block], alignments: [ColumnAlignment]) {
         let index = tableCount
         tableCount += 1
