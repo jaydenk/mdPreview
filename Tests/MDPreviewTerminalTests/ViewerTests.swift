@@ -385,6 +385,35 @@ struct ViewerTests {
         try await pty.quit()
     }
 
+    @Test("A task inserted above the focused one by another process: Space ticks the task that was focused")
+    func insertedAboveThenSpaceTicksTheFocusedTask() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let pty = try workspace.open([file.path])
+        try await pty.waitForScreen("the document") { $0.statusBar.contains("0/3 done") }
+        var offset = pty.offset
+        try pty.send("\t\t\t\t")  // Shopping, Apples, Bread, Cheese.
+        try await pty.waitForScreen(after: offset, "Cheese focused") {
+            $0.row(containing: "[ ] Cheese")?.hasPrefix("> ") == true
+        }
+
+        offset = pty.offset
+        let inserted = shopping.replacingOccurrences(of: "- [ ] Bread", with: "- [ ] Inserted\n- [ ] Bread")
+        try workspace.replaceByRename(file, with: inserted)
+        let reloaded = try await pty.waitForScreen(after: offset, "the inserted task") {
+            $0.statusBar.contains("0/4 done") && $0.row(containing: "Inserted") != nil
+        }
+        #expect(reloaded.row(containing: "[ ] Cheese")?.hasPrefix("> ") == true, "Cheese should still be focused")
+
+        offset = pty.offset
+        try pty.send(" ")
+        try await pty.waitForScreen(after: offset, "one task ticked") { $0.statusBar.contains("1/4 done") }
+        let ticked = try Data(contentsOf: file)
+        #expect(differingByteCount(ticked, Data(inserted.utf8)) == 1)
+        #expect(ticked == Data(inserted.replacingOccurrences(of: "- [ ] Cheese", with: "- [x] Cheese").utf8))
+        try await pty.quit()
+    }
+
     @Test("A file replaced by rename with different content is shown")
     func replacedByRename() async throws {
         let workspace = try Workspace()

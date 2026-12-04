@@ -98,10 +98,13 @@ struct ViewState: Sendable, Equatable {
     /// still exists.
     ///
     /// `previousFocus.text` is what `focusText(of:in:)` gave for the stop in the previous
-    /// document. The focus is re-found when the new document's stop with the same index has the
-    /// same text (a task's tick mark is ignored, so ticking keeps the focus). Otherwise it moves
-    /// to the stop of the same kind at the old index if there is one, else to the nearest stop at
-    /// or after the old focus's source line.
+    /// document. The focus is re-found when a rendered stop of the same kind has the same text (a
+    /// task's tick mark is ignored, so ticking keeps the focus): the one at the same index if its
+    /// text matches, else the matching one nearest the old index, a tie going to the one nearest
+    /// the old focus's source line. So a stop inserted or removed above the focus never moves it
+    /// to another stop's text. Only when no stop has the text does it fall back to the stop of
+    /// the same kind at the old index if there is one, else to the nearest stop at or after the
+    /// old focus's source line.
     ///
     /// The view is placed, in order:
     /// 1. with a re-found focus that was visible (`anchor.focusRow`), so that stop's first line is
@@ -115,14 +118,12 @@ struct ViewState: Sendable, Equatable {
         let stopLines = StopLines(layout)
         var refound: Stop?
         if let previous = previousFocus {
-            if stopLines.index(of: previous.stop) != nil,
-               let text = Self.focusText(of: previous.stop, in: document),
-               Self.sameStopText(text, previous.text, isTask: previous.stop.isTask) {
-                refound = previous.stop
-                focus = previous.stop
+            let near = anchor.focusSourceLine ?? anchor.sourceLine
+            if let stop = Self.refind(previous, near: near, document: document, stopLines: stopLines) {
+                refound = stop
+                focus = stop
             } else {
-                focus = fallbackFocus(for: previous.stop, near: anchor.focusSourceLine ?? anchor.sourceLine,
-                                      document: document, stopLines: stopLines)
+                focus = fallbackFocus(for: previous.stop, near: near, document: document, stopLines: stopLines)
             }
         } else {
             focus = nil
@@ -296,6 +297,37 @@ struct ViewState: Sendable, Equatable {
         focus = stop
         guard let line, line < top || line >= top + viewportHeight else { return }
         top = clampedTop(line - Self.focusRow, in: layout)
+    }
+
+    /// The rendered stop of the same kind as `previous.stop` whose text matches `previous.text`:
+    /// the one at the same index when it matches, else the match nearest that index, ties going
+    /// to the match whose source line is nearest `line`, then to the lower index. Nil when no
+    /// rendered stop of that kind has the text.
+    private static func refind(_ previous: (stop: Stop, text: String), near line: Int, document: Document,
+                               stopLines: StopLines) -> Stop? {
+        func matches(_ stop: Stop) -> Bool {
+            guard stopLines.index(of: stop) != nil, let text = focusText(of: stop, in: document) else { return false }
+            return sameStopText(text, previous.text, isTask: previous.stop.isTask)
+        }
+        if matches(previous.stop) { return previous.stop }
+        let (oldIndex, count, make): (Int, Int, (Int) -> Stop) = switch previous.stop {
+        case .heading(let index): (index, document.headings.count, Stop.heading)
+        case .task(let index): (index, document.tasks.count, Stop.task)
+        }
+        var best: (stop: Stop, indexDistance: Int, lineDistance: Int)?
+        for index in 0..<count {
+            let stop = make(index)
+            guard matches(stop) else { continue }
+            let candidate = (stop: stop, indexDistance: abs(index - oldIndex),
+                             lineDistance: abs(sourceLine(of: stop, in: document) - line))
+            // Indices are visited in increasing order, so a strict comparison keeps the lower one.
+            if let current = best,
+               (current.indexDistance, current.lineDistance) <= (candidate.indexDistance, candidate.lineDistance) {
+                continue
+            }
+            best = candidate
+        }
+        return best?.stop
     }
 
     /// The stop of the same kind at the old index when it is rendered, else the nearest

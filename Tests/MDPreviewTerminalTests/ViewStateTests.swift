@@ -776,6 +776,71 @@ struct ViewStateTests {
         #expect(viewer.state.focus == .task(2))
     }
 
+    /// Focuses `stop` in `old`, visible on row `row`, then adopts the layout of `new` with that
+    /// anchor and the stop's text. Returns the viewer, showing `new`'s layout.
+    private static func adoptFocused(
+        _ stop: Stop, row: Int, from old: String, to new: String, sourceLocation: SourceLocation = #_sourceLocation
+    ) throws -> Viewer {
+        var viewer = Viewer(old)
+        let line = try viewer.line(of: stop)
+        viewer.state.top = max(line - row, 0)
+        viewer.state.focus = stop
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        #expect(anchor.focusRow == line - viewer.state.top, sourceLocation: sourceLocation)
+        let text = try #require(ViewState.focusText(of: stop, in: viewer.document))
+        let changed = Viewer(new)
+        viewer.state.adopt(layout: changed.layout, document: changed.document, keeping: anchor,
+                           previousFocus: (stop: stop, text: text))
+        viewer.document = changed.document
+        viewer.layout = changed.layout
+        return viewer
+    }
+
+    @Test func adoptFollowsAFocusedTaskWhenATaskIsInsertedAboveIt() throws {
+        let old = filler(1...4) + "\n\n- [ ] Apples\n- [ ] Bread\n- [ ] Cheese\n\n" + filler(5...30)
+        let new = old.replacingOccurrences(of: "- [ ] Bread", with: "- [ ] Inserted\n- [ ] Bread")
+        let viewer = try Self.adoptFocused(.task(2), row: 6, from: old, to: new)
+        #expect(viewer.state.focus == .task(3))
+        #expect(viewer.document.tasks[3].lineText == "- [ ] Cheese")
+        #expect(try viewer.line(of: .task(3)) - viewer.state.top == 6, "the focus keeps its screen row")
+    }
+
+    @Test func adoptFollowsAFocusedTaskWhenATaskAboveItIsRemoved() throws {
+        let old = filler(1...4) + "\n\n- [ ] Apples\n- [ ] Bread\n- [ ] Cheese\n- [ ] Dates\n\n" + filler(5...30)
+        let new = old.replacingOccurrences(of: "- [ ] Apples\n", with: "")
+        let viewer = try Self.adoptFocused(.task(2), row: 9, from: old, to: new)
+        #expect(viewer.state.focus == .task(1))
+        #expect(viewer.document.tasks[1].lineText == "- [ ] Cheese")
+        #expect(try viewer.line(of: .task(1)) - viewer.state.top == 9)
+    }
+
+    @Test func adoptFollowsAFocusedHeadingWhenAHeadingIsInsertedAboveIt() throws {
+        let old = "# One\n\n" + filler(1...4) + "\n\n## Two\n\n" + filler(5...30)
+        let new = old.replacingOccurrences(of: "## Two", with: "## Inserted\n\n## Two")
+        let viewer = try Self.adoptFocused(.heading(1), row: 4, from: old, to: new)
+        #expect(viewer.state.focus == .heading(2))
+        #expect(viewer.document.headings[2].text == "Two")
+        #expect(try viewer.line(of: .heading(2)) - viewer.state.top == 4)
+    }
+
+    @Test func adoptPicksTheNearestOfSeveralTasksWithTheSameText() throws {
+        // Tasks dup, a, b, dup with the last focused; one inserted at the top makes index 3 "b".
+        // Both "dup" tasks match; the one at index 4 is nearer the old index.
+        let old = "- [ ] dup\n- [ ] a\n- [ ] b\n- [ ] dup\n\n" + filler(1...30)
+        let new = "- [ ] new\n" + old
+        let viewer = try Self.adoptFocused(.task(3), row: 3, from: old, to: new)
+        #expect(viewer.state.focus == .task(4))
+    }
+
+    @Test func adoptBreaksATieBetweenEquallyNearMatchesByTheSourceLine() throws {
+        // Old: a, dup (focused, line 2), b. New: dup (line 1), c, then dup (line 6) in a second
+        // list. Both are one index from the old one; the first is nearer the old source line.
+        let old = "- [ ] a\n- [ ] dup\n- [ ] b\n\n" + filler(1...30)
+        let new = "- [ ] dup\n- [ ] c\n\nPara.\n\n- [ ] dup\n\n" + filler(1...30)
+        let viewer = try Self.adoptFocused(.task(1), row: 1, from: old, to: new)
+        #expect(viewer.state.focus == .task(0))
+    }
+
     @Test func adoptOfAnEmptyDocumentClearsTheFocusAndTop() {
         var viewer = Viewer("")
         viewer.state.top = 40
