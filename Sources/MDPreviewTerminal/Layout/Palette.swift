@@ -21,10 +21,30 @@ enum Palette {
     static let strong = Style(isBold: true)
     static let strikethrough = Style(isStruckThrough: true)
 
-    /// The style of a highlighted code token. Every kind is plain until highlighting is drawn.
+    /// The style of a highlighted code token, by its highlight.js scope. A dotted scope with no
+    /// entry of its own takes its first component's (`string.special` is a string). Nil and
+    /// scopes with no entry are plain.
     static func token(kind: String?) -> Style {
-        .plain
+        guard let kind else { return .plain }
+        if let colour = tokenColours[kind] { return Style(foreground: colour) }
+        if let dot = kind.firstIndex(of: "."), let colour = tokenColours[String(kind[..<dot])] {
+            return Style(foreground: colour)
+        }
+        return .plain
     }
+
+    private static let tokenColours: [String: Colour] = [
+        "keyword": .magenta,
+        "string": .green,
+        "comment": .brightBlack,
+        "number": .yellow, "literal": .yellow,
+        "title": .blue, "title.function": .blue,
+        "type": .cyan, "built_in": .cyan, "title.class": .cyan,
+        "attr": .cyan, "attribute": .cyan, "variable": .cyan,
+        "meta": .brightBlack,
+        "deletion": .red,
+        "addition": .green,
+    ]
 }
 
 extension Style {

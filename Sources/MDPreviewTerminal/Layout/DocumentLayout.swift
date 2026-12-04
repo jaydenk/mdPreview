@@ -2,12 +2,12 @@ import MDPreviewCore
 
 /// Lays out a document's blocks as styled lines for a given width. Pure: no input or output.
 enum DocumentLayout {
-    /// `highlights` maps code block indices to their tokens. It is not drawn yet: code is plain.
+    /// `highlights` maps code block indices to their tokens. A block's tokens colour its code\n    /// only when their text joined is exactly the block's text; otherwise the code stays plain.
     static func layOut(
         _ document: Document, options: LayoutOptions, highlights: [Int: [HighlightToken]] = [:]
     ) -> LaidOutDocument {
         let width = max(1, min(options.width, LayoutOptions.maximumContentWidth))
-        var builder = LayoutBuilder(document: document, width: width)
+        var builder = LayoutBuilder(document: document, width: width, highlights: highlights)
         builder.layOut(document.blocks, separatedByBlankLines: true)
         return LaidOutDocument(lines: builder.lines, codeBlocks: builder.codeBlocks,
                                widestTableOverflow: builder.widestTableOverflow)
@@ -44,6 +44,8 @@ private struct LayoutBuilder {
     let document: Document
     /// The content width, already limited to the maximum and at least 1.
     let width: Int
+    /// Tokens by code block index.
+    let highlights: [Int: [HighlightToken]]
     private(set) var lines: [RenderedLine] = []
     private(set) var codeBlocks: [CodeBlock] = []
     /// Cells the widest sideways-scrolling table, with its containers' prefix, exceeds the width by.
@@ -57,9 +59,10 @@ private struct LayoutBuilder {
     /// line shares with both the block above and the block below it.
     private var pendingBlankDepth: Int?
 
-    init(document: Document, width: Int) {
+    init(document: Document, width: Int, highlights: [Int: [HighlightToken]]) {
         self.document = document
         self.width = width
+        self.highlights = highlights
     }
 
     /// Cells left for content inside the open containers; at least 1.
@@ -209,7 +212,13 @@ private struct LayoutBuilder {
         let index = codeBlocks.count
         codeBlocks.append(CodeBlock(language: language, text: text))
         frames.append(Frame(both: [Span(text: "│ ", style: Palette.codeBar)]))
-        for row in InlineLayout.rows(verbatim: text, style: .plain) {
+        let rows: [[StyledCharacter]]
+        if let tokens = highlights[index], tokens.map(\.text).joined() == text {
+            rows = InlineLayout.rows(verbatim: tokens.map { ($0.text, Palette.token(kind: $0.kind)) })
+        } else {
+            rows = InlineLayout.rows(verbatim: text, style: .plain)
+        }
+        for row in rows {
             for wrapped in InlineLayout.hardWrap(row, width: availableWidth) {
                 emit(wrapped, line: line, codeBlock: index)
             }

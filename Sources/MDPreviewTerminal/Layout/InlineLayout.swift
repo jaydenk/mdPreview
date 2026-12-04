@@ -68,6 +68,22 @@ enum InlineLayout {
         return lines.map { characters([(String($0), style)]) }
     }
 
+    /// The rows of verbatim text made of styled runs, such as a highlighted code block. Run text
+    /// is cleaned, and a run holding newlines is split across rows, each piece keeping the run's
+    /// style. Row rules are those of `rows(verbatim:style:)`.
+    static func rows(verbatim runs: [(text: String, style: Style)]) -> [[StyledCharacter]] {
+        var rows: [[(text: String, style: Style)]] = [[]]
+        for run in runs {
+            let pieces = Sanitiser.clean(run.text).split(separator: "\n", omittingEmptySubsequences: false)
+            for (index, piece) in pieces.enumerated() {
+                if index > 0 { rows.append([]) }
+                if !piece.isEmpty { rows[rows.count - 1].append((String(piece), run.style)) }
+            }
+        }
+        if rows.count > 1, rows.last?.isEmpty == true { rows.removeLast() }
+        return rows.map(characters)
+    }
+
     /// One row cut into grapheme clusters across its runs. Each cluster takes the style of the
     /// run its first scalar came from. A row that starts with a mark that would join whatever
     /// precedes it (a combining accent, a joiner) gets a dotted circle to carry it, so it can
