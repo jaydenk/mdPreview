@@ -1,0 +1,466 @@
+import Darwin
+import Foundation
+
+/// How a child process ended.
+enum Termination: Equatable, CustomStringConvertible {
+    case exited(Int32)
+    case signalled(Int32)
+
+    /// The status a shell would report: the exit code, or 128 plus the signal number.
+    var shellStatus: Int32 {
+        switch self {
+        case .exited(let code): code
+        case .signalled(let signal): 128 + signal
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .exited(let code): "exited with status \(code)"
+        case .signalled(let signal): "killed by signal \(signal)"
+        }
+    }
+
+    /// Decodes a `waitpid` status (the `WIFEXITED` family are C macros Swift cannot import).
+    init?(waitStatus status: Int32) {
+        switch status & 0x7F {
+        case 0: self = .exited((status >> 8) & 0xFF)
+        case 0x7F: return nil  // Stopped, not ended.
+        default: self = .signalled(status & 0x7F)
+        }
+    }
+}
+
+enum PseudoTerminalError: Error, CustomStringConvertible {
+    case executableMissing(String)
+    case systemCall(String, Int32)
+    case timedOut(String, output: String)
+
+    var description: String {
+        switch self {
+        case .executableMissing(let path):
+            "the mdpreview executable was not found at \(path)"
+        case .systemCall(let name, let code):
+            "\(name) failed: \(String(cString: strerror(code)))"
+        case .timedOut(let what, let output):
+            "timed out waiting for \(what); output so far: \(PseudoTerminal.visible(output))"
+        }
+    }
+}
+
+/// Runs the built `mdpreview` under a pseudo-terminal, as a person's terminal would.
+///
+/// The child is started through `/bin/sh` with `POSIX_SPAWN_SETSID`, so it leads a new session.
+/// macOS gives a session leader a controlling terminal when it opens a terminal device, but
+/// `posix_spawn` runs its file actions before it applies `POSIX_SPAWN_SETSID`, so a file action
+/// cannot do it. Instead the shell, already the session leader, opens the pty's secondary side
+/// itself and then `exec`s `mdpreview` in the same process: same pid, same session, and the pty as
+/// its controlling terminal, so `/dev/tty` opens.
+///
+/// Output is collected by a dispatch read source on the primary side; waits are woken by those
+/// reads and bounded by a timeout. The child is killed and reaped when this object is released.
+final class PseudoTerminal: @unchecked Sendable {
+    /// The mdpreview executable SwiftPM builds beside the test bundle. The test target depends on
+    /// the `mdpreview` target, so it is built first. With Swift 6.4's build system both land in
+    /// `.build/out/Products/Debug/` (`.build/debug` links there): `mdpreview` next to
+    /// `MDPreviewTerminalTests.xctest`. The older build system also puts them side by side.
+    static var executableURL: URL {
+        Bundle(for: BundleMarker.self).bundleURL.deletingLastPathComponent()
+            .appendingPathComponent("mdpreview")
+    }
+
+    /// The environment every child starts from; the caller's `environment` is merged over it.
+    static func baseEnvironment() -> [String: String] {
+        [
+            "TERM": "xterm-256color",
+            "HOME": ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory(),
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        ]
+    }
+
+    /// The prompt of the job-control shell, so tests can tell when it is waiting for a command.
+    static let shellPrompt = "mdpreview-test$ "
+
+    /// The process that was spawned: `mdpreview`, or the shell when running under one.
+    let processID: pid_t
+
+    private let primary: Int32
+    private let secondary: Int32
+    private let outputQueue = DispatchQueue(label: "PseudoTerminal.output")
+    private let readSource: DispatchSourceRead
+
+    // Confined to `outputQueue`.
+    private var output: [UInt8] = []
+    private var waiters: [Int: Waiter] = [:]
+    private var nextWaiterID = 0
+
+    private let processLock = NSLock()
+    private var termination: Termination?  // Guarded by `processLock`.
+    private var jobGroups: Set<pid_t> = []  // Guarded by `processLock`.
+
+    private struct Waiter {
+        var predicate: @Sendable (String) -> Bool
+        var continuation: CheckedContinuation<String, any Error>
+    }
+
+    /// Runs the built `mdpreview` with these arguments under a pty of this size.
+    ///
+    /// With `underJobControlShell`, the pty runs an interactive `/bin/bash` with job control
+    /// instead, which is sent the command line: `mdpreview` then runs as a foreground job in its own
+    /// process group, as from a person's shell, so Ctrl-Z can stop it (the kernel discards the
+    /// stop signal in an orphaned process group, which is what a direct child of the test is).
+    init(
+        arguments: [String], columns: Int, rows: Int, environment: [String: String] = [:],
+        underJobControlShell: Bool = false
+    ) throws {
+        let executable = Self.executableURL.path
+        guard FileManager.default.isExecutableFile(atPath: executable) else {
+            throw PseudoTerminalError.executableMissing(executable)
+        }
+
+        var primary: Int32 = -1
+        var secondary: Int32 = -1
+        var size = winsize(ws_row: UInt16(rows), ws_col: UInt16(columns), ws_xpixel: 0, ws_ypixel: 0)
+        guard openpty(&primary, &secondary, nil, nil, &size) == 0 else {
+            throw PseudoTerminalError.systemCall("openpty", errno)
+        }
+        _ = fcntl(primary, F_SETFD, FD_CLOEXEC)
+        _ = fcntl(secondary, F_SETFD, FD_CLOEXEC)
+        _ = fcntl(primary, F_SETFL, fcntl(primary, F_GETFL) | O_NONBLOCK)
+
+        var nameBuffer = [CChar](repeating: 0, count: 128)
+        guard ptsname_r(primary, &nameBuffer, nameBuffer.count) == 0 else {
+            let code = errno
+            close(primary)
+            close(secondary)
+            throw PseudoTerminalError.systemCall("ptsname_r", code)
+        }
+        let secondaryPath = String(decoding: nameBuffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+
+        var childEnvironment = Self.baseEnvironment().merging(environment) { _, new in new }
+        let command: [String]
+        if underJobControlShell {
+            childEnvironment["BASH_SILENCE_DEPRECATION_WARNING"] = "1"
+            command = ["/bin/bash", "--norc", "--noprofile", "--noediting", "-i"]
+        } else {
+            command = [executable] + arguments
+        }
+        // `exec` applies the redirections in this (session-leading) shell, then replaces it.
+        let script = #"tty=$1; shift; exec "$@" 0<>"$tty" 1>&0 2>&0"#
+        let processID: pid_t
+        do {
+            processID = try Self.spawn(
+                ["/bin/sh", "-c", script, "sh", secondaryPath] + command,
+                environment: childEnvironment, standardError: nil)
+        } catch {
+            close(primary)
+            close(secondary)
+            throw error
+        }
+
+        self.processID = processID
+        self.primary = primary
+        // The secondary side stays open here so the pty, and its settings, outlive the child.
+        self.secondary = secondary
+        self.readSource = DispatchSource.makeReadSource(fileDescriptor: primary, queue: outputQueue)
+        readSource.setEventHandler { [weak self] in self?.readAvailableOutput() }
+        readSource.setCancelHandler { close(primary) }
+        readSource.resume()
+
+        if underJobControlShell {
+            // bash does not take PS1 from the environment here, so set it first. It is written in two
+            // quoted halves so the echoed command line never looks like the prompt itself.
+            send("PS1='mdpreview-''test$ '\r")
+            send(([executable] + arguments).map(Self.shellQuoted).joined(separator: " ") + "\r")
+        }
+    }
+
+    deinit {
+        processLock.lock()
+        let groups = jobGroups
+        let ended = termination != nil
+        processLock.unlock()
+        for group in groups { kill(-group, SIGKILL) }
+        if !ended {
+            kill(processID, SIGKILL)
+            var status: Int32 = 0
+            while waitpid(processID, &status, 0) == -1 && errno == EINTR {}
+        }
+        readSource.cancel()
+        close(secondary)
+    }
+
+    // MARK: - Input
+
+    func send(_ bytes: String) {
+        var remaining = Array(bytes.utf8)[...]
+        while !remaining.isEmpty {
+            let written = remaining.withUnsafeBytes { write(primary, $0.baseAddress, $0.count) }
+            if written > 0 {
+                remaining = remaining.dropFirst(written)
+            } else if errno == EAGAIN {
+                var descriptor = pollfd(fd: primary, events: Int16(POLLOUT), revents: 0)
+                _ = poll(&descriptor, 1, 1000)
+            } else if errno != EINTR {
+                return
+            }
+        }
+    }
+
+    func resize(columns: Int, rows: Int) {
+        var size = winsize(ws_row: UInt16(rows), ws_col: UInt16(columns), ws_xpixel: 0, ws_ypixel: 0)
+        _ = ioctl(primary, TIOCSWINSZ, &size)
+    }
+
+    /// Sends a signal to the spawned process, unless it has already been reaped.
+    func signal(_ signal: Int32) {
+        processLock.lock()
+        defer { processLock.unlock() }
+        if termination == nil { kill(processID, signal) }
+    }
+
+    // MARK: - State
+
+    /// The pty's terminal settings, to check they were restored.
+    var isInCanonicalEchoMode: Bool {
+        var settings = termios()
+        guard tcgetattr(primary, &settings) == 0 else { return false }
+        let flags = tcflag_t(ICANON | ECHO)
+        return settings.c_lflag & flags == flags
+    }
+
+    /// The pty's foreground process group: under a job-control shell, the running job. It is
+    /// remembered so the job is killed with everything else when this object is released.
+    var foregroundProcessGroup: pid_t {
+        let group = tcgetpgrp(primary)
+        if group > 0 && group != processID {
+            processLock.lock()
+            jobGroups.insert(group)
+            processLock.unlock()
+        }
+        return group
+    }
+
+    /// Everything written to the pty so far.
+    var outputSoFar: String {
+        outputQueue.sync { String(decoding: output, as: UTF8.self) }
+    }
+
+    // MARK: - Waiting
+
+    /// Waits until the output contains `text`; returns everything written to the pty so far.
+    func waitForOutput(containing text: String, timeout: Duration) async throws -> String {
+        try await waitForOutput(describedAs: "output containing \(Self.visible(text))", timeout: timeout) {
+            $0.contains(text)
+        }
+    }
+
+    /// Waits until `text` appears in the output after the first `offset` UTF-8 bytes.
+    func waitForOutput(containing text: String, afterOffset offset: Int, timeout: Duration) async throws -> String {
+        try await waitForOutput(
+            describedAs: "output containing \(Self.visible(text)) after byte \(offset)", timeout: timeout
+        ) { output in
+            let utf8 = output.utf8
+            let start = utf8.index(utf8.startIndex, offsetBy: min(offset, utf8.count))
+            return output[start...].contains(text)
+        }
+    }
+
+    /// Waits until the whole output so far satisfies `predicate`; returns it.
+    func waitForOutput(
+        describedAs description: String, timeout: Duration, where predicate: @escaping @Sendable (String) -> Bool
+    ) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            outputQueue.async { [self] in
+                let current = String(decoding: output, as: UTF8.self)
+                if predicate(current) {
+                    continuation.resume(returning: current)
+                    return
+                }
+                let id = nextWaiterID
+                nextWaiterID += 1
+                waiters[id] = Waiter(predicate: predicate, continuation: continuation)
+                outputQueue.asyncAfter(deadline: .now() + Self.interval(timeout)) { [weak self] in
+                    guard let self, let waiter = waiters.removeValue(forKey: id) else { return }
+                    let current = String(decoding: output, as: UTF8.self)
+                    waiter.continuation.resume(throwing: PseudoTerminalError.timedOut(description, output: current))
+                }
+            }
+        }
+    }
+
+    /// Waits for the spawned process to end and reaps it.
+    func waitForTermination(timeout: Duration) async throws -> Termination {
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            if let termination = reapIfEnded() { return termination }
+            guard ContinuousClock.now < deadline else {
+                throw PseudoTerminalError.timedOut("process \(processID) to end", output: outputSoFar)
+            }
+            // waitpid has no timeout and kqueue cannot report a stop, so poll the state briefly.
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    /// The exit status, or 128 plus the signal number when a signal ended the process.
+    func waitForExit(timeout: Duration) async throws -> Int32 {
+        try await waitForTermination(timeout: timeout).shellStatus
+    }
+
+    /// Waits until the process is stopped (job-control stop), as the kernel reports it.
+    func waitForStop(of process: pid_t, timeout: Duration) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !Self.isStopped(process) {
+            guard ContinuousClock.now < deadline else {
+                throw PseudoTerminalError.timedOut("process \(process) to stop", output: outputSoFar)
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    // MARK: - Running without a terminal
+
+    /// Runs `mdpreview` in a new session with no controlling terminal; standard input and output
+    /// are `/dev/null`. Returns how it ended and what it wrote to standard error.
+    static func runWithoutTerminal(
+        arguments: [String], timeout: Duration
+    ) async throws -> (termination: Termination, standardError: String) {
+        let executable = executableURL.path
+        guard FileManager.default.isExecutableFile(atPath: executable) else {
+            throw PseudoTerminalError.executableMissing(executable)
+        }
+        var pipeEnds: [Int32] = [-1, -1]
+        guard pipe(&pipeEnds) == 0 else { throw PseudoTerminalError.systemCall("pipe", errno) }
+        _ = fcntl(pipeEnds[0], F_SETFD, FD_CLOEXEC)
+        _ = fcntl(pipeEnds[1], F_SETFD, FD_CLOEXEC)
+        defer { close(pipeEnds[0]) }
+        let processID: pid_t
+        do {
+            processID = try spawn([executable] + arguments, environment: baseEnvironment(), standardError: pipeEnds[1])
+        } catch {
+            close(pipeEnds[1])
+            throw error
+        }
+        close(pipeEnds[1])
+
+        let deadline = ContinuousClock.now + timeout
+        var status: Int32 = 0
+        while true {
+            let result = waitpid(processID, &status, WNOHANG)
+            if result == processID, let termination = Termination(waitStatus: status) {
+                var errorOutput: [UInt8] = []
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while case let count = read(pipeEnds[0], &buffer, buffer.count), count > 0 {
+                    errorOutput += buffer[..<count]
+                }
+                return (termination, String(decoding: errorOutput, as: UTF8.self))
+            }
+            if ContinuousClock.now >= deadline {
+                kill(processID, SIGKILL)
+                while waitpid(processID, &status, 0) == -1 && errno == EINTR {}
+                throw PseudoTerminalError.timedOut("mdpreview without a terminal to end", output: "")
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    // MARK: - Helpers
+
+    /// Makes escape sequences readable in failure messages.
+    static func visible(_ text: String) -> String {
+        text.replacingOccurrences(of: "\u{1B}", with: "\\e").replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\n", with: "\\n")
+    }
+
+    private func readAvailableOutput() {
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        while true {
+            let count = read(primary, &buffer, buffer.count)
+            if count > 0 {
+                output += buffer[..<count]
+                continue
+            }
+            if count < 0 && errno == EINTR { continue }
+            break  // EAGAIN: drained for now. The secondary stays open here, so there is no EOF.
+        }
+        let current = String(decoding: output, as: UTF8.self)
+        for (id, waiter) in waiters where waiter.predicate(current) {
+            waiters.removeValue(forKey: id)
+            waiter.continuation.resume(returning: current)
+        }
+    }
+
+    private func reapIfEnded() -> Termination? {
+        processLock.lock()
+        defer { processLock.unlock() }
+        if let termination { return termination }
+        var status: Int32 = 0
+        guard waitpid(processID, &status, WNOHANG) == processID,
+            let ended = Termination(waitStatus: status)
+        else { return nil }
+        termination = ended
+        return ended
+    }
+
+    private static func isStopped(_ process: pid_t) -> Bool {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, process]
+        guard sysctl(&name, UInt32(name.count), &info, &size, nil, 0) == 0, size > 0 else { return false }
+        return Int32(info.kp_proc.p_stat) == SSTOP
+    }
+
+    private static func shellQuoted(_ word: String) -> String {
+        "'" + word.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+    }
+
+    private static func interval(_ duration: Duration) -> DispatchTimeInterval {
+        let (seconds, attoseconds) = duration.components
+        return .nanoseconds(Int(seconds) * 1_000_000_000 + Int(attoseconds / 1_000_000_000))
+    }
+
+    /// Spawns `arguments` in a new session with default signal handling and an empty signal mask.
+    /// Standard input and output are `/dev/null`; standard error is `standardError` or `/dev/null`.
+    /// Only those three descriptors are inherited (`POSIX_SPAWN_CLOEXEC_DEFAULT`), so concurrent
+    /// tests never leak one pty into another's child.
+    private static func spawn(
+        _ arguments: [String], environment: [String: String], standardError: Int32?
+    ) throws -> pid_t {
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDWR, 0)
+        posix_spawn_file_actions_adddup2(&actions, 0, 1)
+        if let standardError {
+            posix_spawn_file_actions_adddup2(&actions, standardError, 2)
+        } else {
+            posix_spawn_file_actions_adddup2(&actions, 0, 2)
+        }
+
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        posix_spawnattr_setflags(
+            &attributes,
+            Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
+        var allSignals = sigset_t()
+        sigfillset(&allSignals)
+        posix_spawnattr_setsigdefault(&attributes, &allSignals)
+        var noSignals = sigset_t()
+        sigemptyset(&noSignals)
+        posix_spawnattr_setsigmask(&attributes, &noSignals)
+
+        let argv = arguments.map { strdup($0) } + [nil]
+        let envp = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer {
+            argv.forEach { free($0) }
+            envp.forEach { free($0) }
+        }
+        var processID: pid_t = 0
+        let result = posix_spawn(&processID, arguments[0], &actions, &attributes, argv, envp)
+        guard result == 0 else { throw PseudoTerminalError.systemCall("posix_spawn", result) }
+        return processID
+    }
+}
+
+private final class BundleMarker {}

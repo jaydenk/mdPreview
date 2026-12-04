@@ -3,6 +3,7 @@ import Foundation
 /// Runs the tool for the given arguments (without the program name) and returns the exit status.
 @MainActor
 public func run(arguments: [String]) async -> Int32 {
+    if arguments == [TerminalCheck.argument] { return await TerminalCheck.run() }  // Hidden; for tests.
     let command: Command
     do {
         command = try Arguments.parse(arguments)
