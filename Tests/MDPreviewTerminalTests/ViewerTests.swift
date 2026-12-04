@@ -541,18 +541,39 @@ struct ViewerTests {
         try await third.quit()
     }
 
-    @Test("A termination signal restores the terminal and leaves the document and position store alone")
-    func terminationSignal() async throws {
+    /// Closing the pane or window sends SIGHUP; that is the ordinary end of a split-pane session.
+    @Test(
+        "A termination signal restores the terminal, leaves the document alone and saves the position",
+        arguments: [(SIGTERM, 143), (SIGHUP, 129)] as [(Int32, Int32)])
+    func terminationSignal(signal: Int32, status: Int32) async throws {
         let workspace = try Workspace()
-        let file = try workspace.write("plan.md", shopping)
-        let pty = try workspace.open([file.path])
-        try await pty.waitForScreen("the document") { $0.statusBar.contains("0/3 done") }
-        pty.signal(SIGTERM)
-        #expect(try await pty.waitForTermination(timeout: timeout) == .exited(143))
-        #expect(pty.isInCanonicalEchoMode)
-        #expect(pty.settingsDifferencesFromInitial.isEmpty)
-        #expect(try Data(contentsOf: file) == Data(shopping.utf8))
-        #expect(!FileManager.default.fileExists(atPath: workspace.positionsFile.path))
+        let file = try workspace.write("plan.md", sections)
+
+        // Focus Task 6 (stop 11), then put Section 6 at the top with the task still in view.
+        let headingLine = try lineIndex(of: .heading(5), in: sections)
+        let taskLine = try lineIndex(of: .task(5), in: sections)
+        let scroll = headingLine - (taskLine - ViewState.focusRow)
+        let keys = String(repeating: "\t", count: 12) + String(repeating: scroll >= 0 ? "j" : "k", count: abs(scroll))
+
+        let first = try workspace.open([file.path])
+        try await first.waitForScreen("the document") { $0.statusBar.contains("0/12 done") }
+        let offset = first.offset
+        try first.send(keys)
+        try await first.waitForScreen(after: offset, "Section 6 at the top and Task 6 focused") {
+            $0.first?.contains("Section 6") == true && $0.row(containing: "[ ] Task 6")?.hasPrefix("> ") == true
+        }
+        first.signal(signal)
+        #expect(try await first.waitForTermination(timeout: timeout) == .exited(status))
+        #expect(first.isInCanonicalEchoMode)
+        #expect(first.settingsDifferencesFromInitial.isEmpty)
+        #expect(try Data(contentsOf: file) == Data(sections.utf8))
+        #expect(FileManager.default.fileExists(atPath: workspace.positionsFile.path))
+
+        let second = try workspace.open([file.path])
+        try await second.waitForScreen("the same place") {
+            $0.first?.contains("Section 6") == true && $0.row(containing: "[ ] Task 6")?.hasPrefix("> ") == true
+        }
+        try await second.quit()
     }
 
     // MARK: Standard input

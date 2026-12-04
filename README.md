@@ -73,7 +73,7 @@ swift run mdpreview --color=always README.md | less -R
 
 - A file that cannot be read is reported on standard error with status 66, before the terminal is touched; nothing is printed to standard output. Closing the reader early, as in `| head -1`, ends quietly with status 0.
 - With output to a terminal but no controlling terminal to read keys from, `mdpreview: no terminal available` and status 70.
-- `SIGTERM`, `SIGHUP` (a closed window), `SIGINT` or `SIGQUIT` sent to the viewer restores the terminal and exits with 128 plus the signal number; the position is not saved then. (Ctrl-C typed in the viewer is a key, and quits normally.)
+- `SIGTERM`, `SIGHUP` (a closed pane or window), `SIGINT` or `SIGQUIT` sent to the viewer saves the position, restores the terminal and exits with 128 plus the signal number; so does the terminal going away. (Ctrl-C typed in the viewer is a key, and quits normally.)
 
 ### Limits
 

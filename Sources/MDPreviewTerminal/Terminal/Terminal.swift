@@ -40,6 +40,13 @@ final class Terminal {
     private var onKey: (@MainActor (Key) -> Void)?
     private var onResize: (@MainActor () -> Void)?
 
+    /// Called on the main actor when the process is about to end from inside the terminal: a
+    /// termination signal (`SIGTERM`, `SIGHUP`, `SIGINT`, `SIGQUIT`) or the terminal going away.
+    /// It runs before the terminal is restored and the process exits, so it must be quick and
+    /// must not use the terminal. It is not called on a crash: the crash handler only restores
+    /// the terminal.
+    var onTerminate: (@MainActor () -> Void)?
+
     /// False when `NO_COLOR` is set to a non-empty value or `TERM` is `dumb`.
     let supportsColour: Bool
 
@@ -72,8 +79,8 @@ final class Terminal {
         _ = pthread_sigmask(SIG_UNBLOCK, &ttou, nil)
         for signal in [SIGTERM, SIGHUP, SIGINT, SIGQUIT] {
             signals.observe(signal, catching: .recordingTermination) { [weak self] in
-                self?.leave()
-                exit(128 + signal)
+                guard let self else { exit(128 + signal) }
+                terminate(status: 128 + signal)
             }
         }
         // After any stop (our own suspend, or SIGSTOP from outside) the shell may have changed
@@ -252,11 +259,19 @@ final class Terminal {
         onResize?()
     }
 
-    /// The terminal went away (the pane or window was closed, or it was revoked): leave and exit
-    /// as for SIGHUP.
+    /// The terminal went away (the pane or window was closed, or it was revoked): end as for
+    /// SIGHUP.
     private func terminalGone() -> Never {
+        terminate(status: Self.hangUpStatus)
+    }
+
+    /// Tells the owner (`onTerminate`, at most once), restores the terminal and exits.
+    private func terminate(status: Int32) -> Never {
+        let callback = onTerminate
+        onTerminate = nil
+        callback?()
         leave()
-        exit(Self.hangUpStatus)
+        exit(status)
     }
 
     private func pauseReads() {

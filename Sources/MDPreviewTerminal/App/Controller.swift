@@ -63,12 +63,15 @@ final class Controller {
     }
 
     /// Runs until the reader quits; returns the exit status. A termination signal or a lost
-    /// terminal ends the process from inside `Terminal` instead, after restoring the terminal.
+    /// terminal (such as a closed pane) ends the process from inside `Terminal` instead, after
+    /// `terminated` has saved the position and the terminal has been restored.
     func run() async -> Int32 {
         terminal.enter()
         state.size = terminal.size
         layout = layOutNewDocument()
         restorePosition()
+        // Only once the saved position has been applied, so an early end cannot overwrite it.
+        terminal.onTerminate = { [weak self] in self?.terminated() }
         requestHighlights()
         draw()
         startWatching()
@@ -189,6 +192,15 @@ final class Controller {
         terminal.leave()
         finish?.resume(returning: 0)
         finish = nil
+    }
+
+    /// The process is about to end from inside `Terminal` (a termination signal or a lost
+    /// terminal): save the position, as quitting does. Quick, and never touches the terminal.
+    private func terminated() {
+        guard !hasQuit else { return }
+        cancelNoticeTimer()
+        savePosition()
+        hasQuit = true
     }
 
     // MARK: - The document
