@@ -57,7 +57,7 @@ public enum TaskToggler {
             throw .fileChanged
         }
         let offset = current.markOffset
-        guard hasMark(in: bytes, at: offset) else { throw .fileChanged }
+        guard hasMark(isChecked: task.isChecked, in: bytes, at: offset) else { throw .fileChanged }
 
         beforeWrite()
 
@@ -100,15 +100,17 @@ public enum TaskToggler {
         }
     }
 
-    /// True if `offset` holds a mark (space, `x` or `X`) with `[` before it and
-    /// `]` after it.
-    private static func hasMark(in bytes: Data, at offset: Int) -> Bool {
+    /// True if `offset`, counted from the start of `bytes`, holds the mark for
+    /// `isChecked` (a space when false, `x` or `X` when true) with `[` before it
+    /// and `]` after it. Guards against a wrong offset from the parser.
+    static func hasMark(isChecked: Bool, in bytes: Data, at offset: Int) -> Bool {
         guard offset >= 1, offset + 1 < bytes.count else { return false }
         let start = bytes.startIndex
+        guard bytes[start + offset - 1] == UInt8(ascii: "["), bytes[start + offset + 1] == UInt8(ascii: "]") else {
+            return false
+        }
         let mark = bytes[start + offset]
-        return bytes[start + offset - 1] == UInt8(ascii: "[")
-            && bytes[start + offset + 1] == UInt8(ascii: "]")
-            && (mark == UInt8(ascii: " ") || mark == UInt8(ascii: "x") || mark == UInt8(ascii: "X"))
+        return isChecked ? (mark == UInt8(ascii: "x") || mark == UInt8(ascii: "X")) : mark == UInt8(ascii: " ")
     }
 
     private static func writeByte(_ byte: UInt8, to descriptor: Int32, at offset: Int) throws(ToggleError) {

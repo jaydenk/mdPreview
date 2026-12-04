@@ -403,3 +403,37 @@ private func inode(of url: URL) throws -> UInt64 {
         }
     }
 }
+
+// MARK: - Mark validation
+
+/// The check that guards against a wrong offset from the parser. No input
+/// reaches its failing cases through the real parser, so it is tested directly.
+@Suite struct MarkValidationTests {
+    @Test(arguments: [
+        ("[ ]", false, true),
+        ("[x]", true, true),
+        ("[X]", true, true),
+        // The mark disagrees with the state the caller expects.
+        ("[ ]", true, false),
+        ("[x]", false, false),
+        ("[X]", false, false),
+        // Not a mark at all.
+        ("[y]", false, false),
+        ("[y]", true, false),
+        ("( )", false, false),
+        ("[ )", false, false),
+    ])
+    func markMustMatchTheExpectedState(text: String, isChecked: Bool, matches: Bool) {
+        #expect(TaskToggler.hasMark(isChecked: isChecked, in: Data(text.utf8), at: 1) == matches)
+    }
+
+    @Test(arguments: [-1, 0, 2, 3, 100])
+    func offsetWithoutRoomForBracketsDoesNotMatch(offset: Int) {
+        #expect(!TaskToggler.hasMark(isChecked: false, in: Data("[ ]".utf8), at: offset))
+    }
+
+    @Test func offsetIsRelativeToTheStartOfTheBuffer() {
+        let bytes = Data("ab[x]".utf8).dropFirst(2)
+        #expect(TaskToggler.hasMark(isChecked: true, in: bytes, at: 1))
+    }
+}
