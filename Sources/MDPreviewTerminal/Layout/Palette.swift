@@ -10,6 +10,8 @@ enum Palette {
     static let quoteBar = Style(foreground: .brightBlack)
     static let codeBar = Style(foreground: .brightBlack)
     static let rule = Style(foreground: .brightBlack)
+    /// The text of a table's header cells. Table borders use `rule`.
+    static let tableHeader = Style(isBold: true)
     static let taskDone = Style(foreground: .green)
     static let taskOpen = Style.plain
     static let listMarker = Style(foreground: .brightBlack)

@@ -213,13 +213,6 @@ struct LayoutTests {
         #expect(styledSnapshot("a <b>c</b>", width: 20) == "a [d]<b>[/]c[d]</b>[/]")
     }
 
-    @Test func tableIsAPlaceholderForNow() {
-        let document = layOut("| a |\n|---|\n| b |\n\n| c |\n|---|", width: 20)
-        #expect(document.lines.map(\.content.plainText) == ["[table]", "", "[table]"])
-        #expect(document.lines.map(\.table) == [0, nil, 1])
-        #expect(document.widestTableOverflow == 0)
-    }
-
     // MARK: Links and images
 
     @Test func linkIsUnderlinedAndCarriesItsCleanedDestination() {

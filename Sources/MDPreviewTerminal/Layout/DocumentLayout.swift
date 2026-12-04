@@ -9,7 +9,8 @@ enum DocumentLayout {
         let width = max(1, min(options.width, LayoutOptions.maximumContentWidth))
         var builder = LayoutBuilder(document: document, width: width)
         builder.layOut(document.blocks, separatedByBlankLines: true)
-        return LaidOutDocument(lines: builder.lines, codeBlocks: builder.codeBlocks, widestTableOverflow: 0)
+        return LaidOutDocument(lines: builder.lines, codeBlocks: builder.codeBlocks,
+                               widestTableOverflow: builder.widestTableOverflow)
     }
 }
 
@@ -45,6 +46,8 @@ private struct LayoutBuilder {
     let width: Int
     private(set) var lines: [RenderedLine] = []
     private(set) var codeBlocks: [CodeBlock] = []
+    /// Cells the widest sideways-scrolling table, with its containers' prefix, exceeds the width by.
+    private(set) var widestTableOverflow = 0
     private var tableCount = 0
     private var frames: [Frame] = []
     private var listDepth = 0
@@ -128,13 +131,8 @@ private struct LayoutBuilder {
             schedule(block.children, separatedByBlankLines: true, then: [.closeQuote(line: line)])
         case .codeBlock(let language, let text):
             layOutCode(language: language, text: text, line: line)
-        case .table:
-            let index = tableCount
-            tableCount += 1
-            let row = InlineLayout.characters([("[table]", .plain)])
-            for wrapped in InlineLayout.wrap(row, width: availableWidth) {
-                emit(wrapped, line: line, table: index)
-            }
+        case .table(let alignments):
+            layOutTable(block.children, alignments: alignments)
         case .thematicBreak:
             let rule = String(repeating: "─", count: availableWidth)
             emit(StyledLine(spans: [Span(text: rule, style: Palette.rule)]), line: line)
@@ -219,6 +217,21 @@ private struct LayoutBuilder {
         frames.removeLast()
     }
 
+    /// Draws a table in the width left inside the open containers. A table too wide for that
+    /// width keeps its containers' whole prefix and is not cut: the view scrolls it sideways.
+    private mutating func layOutTable(_ rows: [Block], alignments: [ColumnAlignment]) {
+        let index = tableCount
+        tableCount += 1
+        let table = TableLayout.layOut(rows, alignments: alignments, available: availableWidth)
+        for tableLine in table.lines {
+            let line = max(tableLine.sourceLine, lines.last?.sourceLine ?? tableLine.sourceLine)
+            emit(tableLine.content, line: line, table: index, scrollsSideways: table.scrollsSideways)
+            if table.scrollsSideways, let drawn = lines.last {
+                widestTableOverflow = max(widestTableOverflow, drawn.content.displayWidth - width)
+            }
+        }
+    }
+
     /// Ends the innermost container. One that drew nothing still shows its prefix once, so an
     /// empty list item keeps its marker and an empty quote its bar.
     private mutating func closeFrame(line: Int) {
@@ -242,7 +255,8 @@ private struct LayoutBuilder {
 
     /// Adds a line inside the open containers, after any blank line that is due.
     private mutating func emit(
-        _ content: StyledLine, line: Int, stop: Stop? = nil, codeBlock: Int? = nil, table: Int? = nil
+        _ content: StyledLine, line: Int, stop: Stop? = nil, codeBlock: Int? = nil, table: Int? = nil,
+        scrollsSideways: Bool = false
     ) {
         emitPendingBlankLine()
         // A line carries one stop. When a task item's first line would carry another (a nested
@@ -254,8 +268,12 @@ private struct LayoutBuilder {
         }
         let frameStop = frames.first { !$0.hasStarted && $0.stop != nil }?.stop
         let prefix = prefixAndStartFrames(through: frames.count - 1)
-        append(fit(prefix: prefix, content: content), line: line, stop: stop ?? frameStop,
-               codeBlock: codeBlock, table: table)
+        // A sideways-scrolling line is wider than the pane by design; the view shifts and cuts it.
+        let shown = scrollsSideways
+            ? StyledLine(spans: prefix.spans + content.spans)
+            : fit(prefix: prefix, content: content)
+        append(shown, line: line, stop: stop ?? frameStop, codeBlock: codeBlock, table: table,
+               scrollsSideways: scrollsSideways)
     }
 
     /// The prefix of the containers up to `last`, marking them started.
@@ -291,9 +309,10 @@ private struct LayoutBuilder {
     }
 
     private mutating func append(
-        _ content: StyledLine, line: Int, stop: Stop? = nil, codeBlock: Int? = nil, table: Int? = nil
+        _ content: StyledLine, line: Int, stop: Stop? = nil, codeBlock: Int? = nil, table: Int? = nil,
+        scrollsSideways: Bool = false
     ) {
         lines.append(RenderedLine(content: content, sourceLine: line, stop: stop, codeBlock: codeBlock,
-                                  table: table, scrollsSideways: false))
+                                  table: table, scrollsSideways: scrollsSideways))
     }
 }

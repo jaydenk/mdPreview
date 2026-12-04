@@ -58,7 +58,7 @@ private func markerAttributes(_ style: Style) -> [String] {
 }
 
 /// The names of the Markdown fixtures, without extension.
-let fixtureNames = ["everything", "international", "nesting"]
+let fixtureNames = ["everything", "international", "nesting", "tables"]
 
 func fixture(_ name: String) throws -> String {
     let url = try #require(Bundle.module.url(forResource: name, withExtension: "md", subdirectory: "Fixtures"))
