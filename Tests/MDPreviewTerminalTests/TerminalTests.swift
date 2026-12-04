@@ -493,6 +493,26 @@ struct TerminalTests {
         #expect(termination == .exited(70))
         #expect(standardError == "mdpreview: no terminal available\n")
     }
+
+    @Test(
+        "Without MDPREVIEW_TERMINAL_CHECK=1 the hidden diagnostic is an unknown option",
+        arguments: ["", "0", "yes", " 1"])
+    func terminalCheckNeedsTheVariable(value: String) async throws {
+        let (termination, standardError) = try await PseudoTerminal.runWithoutTerminal(
+            arguments: ["--terminal-check"], environment: ["MDPREVIEW_TERMINAL_CHECK": value], timeout: timeout)
+        #expect(termination == .exited(64))
+        #expect(standardError.hasPrefix("mdpreview: unknown option --terminal-check\n"))
+    }
+
+    @Test("The diagnostic runs only for exactly its argument and MDPREVIEW_TERMINAL_CHECK=1")
+    func terminalCheckGate() {
+        let on = ["MDPREVIEW_TERMINAL_CHECK": "1"]
+        #expect(TerminalCheck.isRequested(by: ["--terminal-check"], environment: on))
+        #expect(!TerminalCheck.isRequested(by: ["--terminal-check"], environment: [:]))
+        #expect(!TerminalCheck.isRequested(by: ["--terminal-check"], environment: ["MDPREVIEW_TERMINAL_CHECK": "0"]))
+        #expect(!TerminalCheck.isRequested(by: ["--terminal-check", "a.md"], environment: on))
+        #expect(!TerminalCheck.isRequested(by: ["a.md"], environment: on))
+    }
 }
 
 /// The release build of `mdpreview`, next to the debug one under `.build`.

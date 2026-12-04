@@ -75,13 +75,17 @@ final class PseudoTerminal: @unchecked Sendable {
 
     /// The environment every child starts from; the caller's `environment` is merged over it.
     /// `HOME` is a fresh temporary directory, never the developer's own, so nothing a child writes
-    /// there (shell history, remembered positions) reaches their files.
-    static func baseEnvironment(home: URL) -> [String: String] {
-        [
+    /// there (shell history, remembered positions) reaches their files. A child run with
+    /// `--terminal-check` gets `MDPREVIEW_TERMINAL_CHECK=1`, without which the binary refuses that
+    /// hidden option.
+    static func baseEnvironment(home: URL, arguments: [String]) -> [String: String] {
+        var environment = [
             "TERM": "xterm-256color",
             "HOME": home.path,
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         ]
+        if arguments.contains("--terminal-check") { environment["MDPREVIEW_TERMINAL_CHECK"] = "1" }
+        return environment
     }
 
     /// Creates an empty, private temporary directory to use as a child's `HOME`.
@@ -176,7 +180,7 @@ final class PseudoTerminal: @unchecked Sendable {
         }
         let secondaryPath = String(decoding: nameBuffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
 
-        var childEnvironment = Self.baseEnvironment(home: home).merging(environment) { _, new in new }
+        var childEnvironment = Self.baseEnvironment(home: home, arguments: arguments).merging(environment) { _, new in new }
         let command: [String]
         if underJobControlShell {
             childEnvironment["BASH_SILENCE_DEPRECATION_WARNING"] = "1"
@@ -573,9 +577,10 @@ final class PseudoTerminal: @unchecked Sendable {
     // MARK: - Running without a terminal
 
     /// Runs `mdpreview` in a new session with no controlling terminal; standard input and output
-    /// are `/dev/null`. Returns how it ended and what it wrote to standard error.
+    /// are `/dev/null`. Returns how it ended and what it wrote to standard error. `environment`
+    /// is merged over the base environment.
     static func runWithoutTerminal(
-        arguments: [String], timeout: Duration
+        arguments: [String], environment: [String: String] = [:], timeout: Duration
     ) async throws -> (termination: Termination, standardError: String) {
         let executable = executableURL.path
         guard FileManager.default.isExecutableFile(atPath: executable) else {
@@ -590,7 +595,8 @@ final class PseudoTerminal: @unchecked Sendable {
         defer { close(pipeEnds[0]) }
         let processID: pid_t
         do {
-            processID = try spawn([executable] + arguments, environment: baseEnvironment(home: home), standardError: pipeEnds[1])
+            let childEnvironment = baseEnvironment(home: home, arguments: arguments).merging(environment) { _, new in new }
+            processID = try spawn([executable] + arguments, environment: childEnvironment, standardError: pipeEnds[1])
         } catch {
             close(pipeEnds[1])
             throw error

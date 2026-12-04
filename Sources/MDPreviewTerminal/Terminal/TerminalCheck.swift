@@ -6,10 +6,18 @@ import Foundation
 /// `KEY <description>` line for each key received. `q` or Ctrl-C quits with status 0, Ctrl-Z
 /// suspends, `!` traps deliberately so the tests can check the terminal is restored on a crash,
 /// and `#` runs the same crash-handler path for `SIGUSR1`, which leaves no crash report.
-/// It is not listed in the help text.
+/// It is not listed in the help text, and because it can crash on purpose it runs only when the
+/// environment variable `MDPREVIEW_TERMINAL_CHECK` is `1` (the tests set it); otherwise the
+/// argument is an unknown option like any other.
 @MainActor
 enum TerminalCheck {
-    static let argument = "--terminal-check"
+    nonisolated static let argument = "--terminal-check"
+    nonisolated static let environmentVariable = "MDPREVIEW_TERMINAL_CHECK"
+
+    /// Whether the command line asks for the diagnostic and the environment allows it.
+    nonisolated static func isRequested(by arguments: [String], environment: [String: String]) -> Bool {
+        arguments == [argument] && environment[environmentVariable] == "1"
+    }
 
     static func run() async -> Int32 {
         guard let terminal = Terminal() else {
