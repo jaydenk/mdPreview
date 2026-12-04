@@ -4,8 +4,29 @@ public struct Document: Sendable, Equatable {
     public var blocks: [Block]
     /// Every heading, in document order.
     public var headings: [Heading]
+    /// Every task, in document order.
+    public var tasks: [TaskItem]
+    /// The tasks before the first heading, as a range of task indices. All
+    /// tasks when the document has no headings.
+    public var preambleTasks: Range<Int>
+    /// Every heading and task in document order, for moving between them.
+    public var stops: [Stop]
     /// The size of the parsed input in bytes.
     public var byteCount: Int
+}
+
+extension Document {
+    /// How many of the tasks with indices in `range` are checked, and how
+    /// many there are.
+    public func progress(in range: Range<Int>) -> (done: Int, total: Int) {
+        (tasks[range].count(where: \.isChecked), range.count)
+    }
+
+    /// How many of all the document's tasks are checked, and how many there
+    /// are.
+    public var progress: (done: Int, total: Int) {
+        progress(in: tasks.indices)
+    }
 }
 
 /// A block-level element and the blocks it contains.

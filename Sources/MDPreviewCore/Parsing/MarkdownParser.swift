@@ -15,7 +15,7 @@ public enum MarkdownParser {
     /// Parses UTF-8 Markdown into a document. Never fails: if md4c stops
     /// early, the document holds the blocks built up to that point.
     public static func parse(_ bytes: Data) -> Document {
-        let (blocks, headings) = bytes.withUnsafeBytes { raw in
+        bytes.withUnsafeBytes { raw in
             let source = raw.bindMemory(to: UInt8.self)
             let builder = ModelBuilder(source: source)
             if let start = raw.baseAddress, !source.isEmpty {
@@ -31,6 +31,5 @@ public enum MarkdownParser {
             }
             return builder.finish()
         }
-        return Document(blocks: blocks, headings: headings, byteCount: bytes.count)
     }
 }

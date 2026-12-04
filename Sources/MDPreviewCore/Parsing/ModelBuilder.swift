@@ -19,6 +19,10 @@ import CMD4C
 /// given one line past the later of the last text seen and its previous
 /// sibling. That is an approximation: blank lines before such a block are
 /// not counted.
+///
+/// A task item comes from the detail md4c gives on entering a list item:
+/// md4c recognises the `[ ]`, `[x]` or `[X]` and reports the offset of its
+/// mark. Each task belongs to the most recent heading entered before it.
 final class ModelBuilder {
     /// md4c's callbacks, forwarding to the `ModelBuilder` passed as `userdata`.
     static func makeParser(flags: UInt32) -> MD_PARSER {
@@ -55,6 +59,7 @@ final class ModelBuilder {
     }
 
     init(source: UnsafeBufferPointer<UInt8>) {
+        self.source = source
         sourceStart = source.baseAddress.map { UInt(bitPattern: $0) } ?? 0
         sourceCount = source.count
         lineIndex = LineIndex(source)
@@ -62,8 +67,10 @@ final class ModelBuilder {
 
     // MARK: State
 
-    /// The address and size of the buffer being parsed. Only compared with
-    /// md4c's pointers, never read through, so the builder may outlive it.
+    /// The buffer being parsed. Read only from md4c's callbacks, which run
+    /// while the buffer is alive; the builder may outlive it.
+    private let source: UnsafeBufferPointer<UInt8>
+    /// The address and size of `source`, compared with md4c's pointers.
     private let sourceStart: UInt
     private let sourceCount: Int
     private let lineIndex: LineIndex
@@ -77,6 +84,7 @@ final class ModelBuilder {
     /// Open inline spans, innermost last.
     private var spans: [SpanFrame] = []
     private var headingCount = 0
+    private var tasks: [TaskItem] = []
     /// Column alignments of the table being built, read from its header
     /// cells. Tables cannot nest, so one list is enough.
     private var tableAlignments: [ColumnAlignment] = []
@@ -101,7 +109,7 @@ final class ModelBuilder {
             let ol = detail?.load(as: MD_BLOCK_OL_DETAIL.self)
             kind = .list(ordered: true, start: Int(ol?.start ?? 1), isTight: (ol?.is_tight ?? 1) != 0)
         case MD_BLOCK_LI:
-            kind = .listItem
+            kind = .listItem(taskIndex: detail.flatMap { enterTask($0.load(as: MD_BLOCK_LI_DETAIL.self)) })
         case MD_BLOCK_QUOTE:
             kind = .blockQuote
         case MD_BLOCK_CODE:
@@ -201,10 +209,9 @@ final class ModelBuilder {
         lastLine = line
     }
 
-    /// Closes anything still open and returns the document's blocks and
-    /// headings. md4c leaves frames open when it stops early; they are kept,
-    /// not lost.
-    func finish() -> (blocks: [Block], headings: [Heading]) {
+    /// Closes anything still open and returns the document. md4c leaves
+    /// frames open when it stops early; they are kept, not lost.
+    func finish() -> Document {
         closeAllSpans()
         while blocks.count > 1 {
             closeImplicitParagraph()
@@ -212,7 +219,80 @@ final class ModelBuilder {
                 closeBlock()
             }
         }
-        return (blocks[0].children, headings)
+        let preambleTasks = assignTasksToHeadings()
+        return Document(
+            blocks: blocks[0].children,
+            headings: headings,
+            tasks: tasks,
+            preambleTasks: preambleTasks,
+            stops: stops(preambleTasks: preambleTasks),
+            byteCount: sourceCount
+        )
+    }
+
+    // MARK: Tasks
+
+    /// Records the task md4c reports for a list item being entered, if it is
+    /// one, and returns its index.
+    private func enterTask(_ item: MD_BLOCK_LI_DETAIL) -> Int? {
+        let markOffset = Int(item.task_mark_offset)
+        guard item.is_task != 0, markOffset < sourceCount else { return nil }
+        let mark = UInt8(bitPattern: item.task_mark)
+        let lineRange = lineIndex.lineRange(containing: markOffset)
+        let index = tasks.count
+        tasks.append(TaskItem(
+            index: index,
+            isChecked: mark == UInt8(ascii: "x") || mark == UInt8(ascii: "X"),
+            markOffset: markOffset,
+            line: lineIndex.line(atOffset: markOffset),
+            lineText: String(decoding: UnsafeBufferPointer(rebasing: source[lineRange]), as: UTF8.self),
+            headingIndex: headingCount > 0 ? headingCount - 1 : nil
+        ))
+        return index
+    }
+
+    /// Fills in each heading's task ranges and returns the range of tasks
+    /// before the first heading. Tasks are in document order, so each
+    /// heading's tasks follow those of the headings before it.
+    private func assignTasksToHeadings() -> Range<Int> {
+        // firstTask[i] is the index of the first task under heading i or a
+        // later one; the extra last element is the number of tasks.
+        var firstTask: [Int] = []
+        var taskIndex = 0
+        for heading in headings.indices {
+            while taskIndex < tasks.count, (tasks[taskIndex].headingIndex ?? -1) < heading {
+                taskIndex += 1
+            }
+            firstTask.append(taskIndex)
+        }
+        firstTask.append(tasks.count)
+
+        // A heading's section ends at the next heading of the same or a
+        // higher level (a lower number), or at the end of the document.
+        var open: [Int] = []
+        for heading in headings.indices {
+            headings[heading].ownTasks = firstTask[heading]..<firstTask[heading + 1]
+            while let last = open.last, headings[last].level >= headings[heading].level {
+                headings[last].rolledUpTasks = firstTask[last]..<firstTask[heading]
+                open.removeLast()
+            }
+            open.append(heading)
+        }
+        for heading in open {
+            headings[heading].rolledUpTasks = firstTask[heading]..<tasks.count
+        }
+        return 0..<firstTask[0]
+    }
+
+    /// Every heading and task in document order. Call after
+    /// `assignTasksToHeadings()`.
+    private func stops(preambleTasks: Range<Int>) -> [Stop] {
+        var stops = preambleTasks.map(Stop.task)
+        for heading in headings {
+            stops.append(.heading(heading.index))
+            stops += heading.ownTasks.map(Stop.task)
+        }
+        return stops
     }
 
     // MARK: Lines
@@ -325,8 +405,8 @@ final class ModelBuilder {
             kind = .heading(level: level, content: content, headingIndex: headingIndex)
         case let .list(ordered, start, isTight):
             kind = .list(ordered: ordered, start: start, isTight: isTight)
-        case .listItem:
-            kind = .listItem(taskIndex: nil)
+        case .listItem(let taskIndex):
+            kind = .listItem(taskIndex: taskIndex)
         case .blockQuote:
             kind = .blockQuote
         case .codeBlock(let language, _):
@@ -394,7 +474,7 @@ private struct BlockFrame {
         case paragraph
         case heading(level: Int, headingIndex: Int)
         case list(ordered: Bool, start: Int, isTight: Bool)
-        case listItem
+        case listItem(taskIndex: Int?)
         case blockQuote
         case codeBlock(language: String?, isFenced: Bool)
         case html
