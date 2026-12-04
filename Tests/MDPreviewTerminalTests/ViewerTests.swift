@@ -1,0 +1,653 @@
+import Darwin
+import Foundation
+import MDPreviewCore
+import Testing
+@testable import MDPreviewTerminal
+
+private let timeout = Duration.seconds(10)
+private let alternateScreenOn = "\u{1B}[?1049h"
+
+/// A private temporary folder for one test: the document, the position store and the file the
+/// clipboard writes to. Removed when the test ends. Tests only ever open files in here, never a
+/// tracked file of the repository.
+private final class Workspace: Sendable {
+    let directory: URL
+
+    init() throws {
+        var template = Array((NSTemporaryDirectory() as NSString).appendingPathComponent("mdpreview-viewer.XXXXXX").utf8CString)
+        guard let created = mkdtemp(&template) else { throw PseudoTerminalError.systemCall("mkdtemp", errno) }
+        directory = URL(fileURLWithPath: String(cString: created), isDirectory: true)
+    }
+
+    deinit { try? FileManager.default.removeItem(at: directory) }
+
+    var stateDirectory: URL { directory.appendingPathComponent("state", isDirectory: true) }
+    var clipboardFile: URL { directory.appendingPathComponent("clipboard.txt") }
+    var positionsFile: URL { stateDirectory.appendingPathComponent("terminal-positions.json") }
+
+    /// Keeps the position store and the clipboard inside the workspace.
+    var environment: [String: String] {
+        ["MDPREVIEW_STATE_DIR": stateDirectory.path, "MDPREVIEW_CLIPBOARD_FILE": clipboardFile.path]
+    }
+
+    @discardableResult
+    func write(_ name: String, _ text: String) throws -> URL {
+        try write(name, Data(text.utf8))
+    }
+
+    @discardableResult
+    func write(_ name: String, _ data: Data) throws -> URL {
+        let url = directory.appendingPathComponent(name)
+        try data.write(to: url)
+        return url
+    }
+
+    /// Replaces `url` the way many editors save: write a new file beside it, rename it over.
+    func replaceByRename(_ url: URL, with text: String) throws {
+        let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).new")
+        try Data(text.utf8).write(to: temporary)
+        guard rename(temporary.path, url.path) == 0 else { throw PseudoTerminalError.systemCall("rename", errno) }
+    }
+
+    /// Runs the viewer under an 80 × 24 pty (or the given size) with this workspace's environment.
+    func open(
+        _ arguments: [String], columns: Int = 80, rows: Int = 24, environment: [String: String] = [:],
+        standardInput: URL? = nil
+    ) throws -> PseudoTerminal {
+        try PseudoTerminal(
+            arguments: arguments, columns: columns, rows: rows,
+            environment: self.environment.merging(environment) { _, new in new }, standardInput: standardInput)
+    }
+}
+
+// MARK: - Reading the screen
+
+/// The frames written after `offset` bytes of `output`, each as its rows with the escape sequences
+/// kept. A frame is everything between the synchronised-output brackets `Terminal.frame` writes;
+/// rows are separated by CR LF and each ends with erase-to-end-of-line.
+private func rawFrames(in output: String, after offset: Int) -> [[String]] {
+    let utf8 = output.utf8
+    let start = utf8.index(utf8.startIndex, offsetBy: min(offset, utf8.count))
+    var frames: [[String]] = []
+    var rest = output[start...]
+    while let open = rest.range(of: "\u{1B}[?2026h\u{1B}[H"), let close = rest.range(of: "\u{1B}[?2026l", range: open.upperBound..<rest.endIndex) {
+        let body = rest[open.upperBound..<close.lowerBound]
+        frames.append(body.components(separatedBy: "\r\n").map { $0.replacingOccurrences(of: "\u{1B}[K", with: "") })
+        rest = rest[close.upperBound...]
+    }
+    return frames
+}
+
+private let styleSequence = try! NSRegularExpression(pattern: "\u{1B}\\[[0-9;]*m")
+private let hyperlinkSequence = try! NSRegularExpression(pattern: "\u{1B}\\]8;;[^\u{1B}]*\u{1B}\\\\")
+
+/// A row as the reader sees it: styles and hyperlinks removed.
+private func plain(_ row: String) -> String {
+    var text = row
+    for expression in [styleSequence, hyperlinkSequence] {
+        text = expression.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+    }
+    return text
+}
+
+/// The rows of the last complete frame written after `offset`, as plain text; nil before one.
+private func screen(in output: String, after offset: Int = 0) -> [String]? {
+    rawFrames(in: output, after: offset).last.map { $0.map(plain) }
+}
+
+/// Every SGR parameter written in `output`.
+private func styleParameters(in output: String) -> [Int] {
+    styleSequence.matches(in: output, range: NSRange(output.startIndex..., in: output)).flatMap { match -> [Int] in
+        let sequence = (output as NSString).substring(with: match.range)
+        return sequence.dropFirst(2).dropLast().split(separator: ";").compactMap { Int($0) }
+    }
+}
+
+extension PseudoTerminal {
+    /// Waits until the last complete frame written after `offset` satisfies `predicate`; returns its rows.
+    @discardableResult
+    fileprivate func waitForScreen(
+        after offset: Int = 0, _ description: String, where predicate: @escaping @Sendable ([String]) -> Bool
+    ) async throws -> [String] {
+        let output = try await waitForOutput(describedAs: "a screen with \(description)", timeout: timeout) { output in
+            screen(in: output, after: offset).map(predicate) ?? false
+        }
+        return try #require(screen(in: output, after: offset))
+    }
+
+    fileprivate var offset: Int { outputSoFar.utf8.count }
+
+    /// Sends `q` and expects a clean exit with the terminal restored.
+    fileprivate func quit(sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        try send("q")
+        let ended = try await waitForTermination(timeout: timeout)
+        #expect(ended == .exited(0), sourceLocation: sourceLocation)
+        #expect(isInCanonicalEchoMode, "the terminal should be restored", sourceLocation: sourceLocation)
+        #expect(settingsDifferencesFromInitial.isEmpty, sourceLocation: sourceLocation)
+    }
+}
+
+private extension Array where Element == String {
+    var statusBar: String { last ?? "" }
+    func row(containing text: String) -> String? { first { $0.contains(text) } }
+    func rowIndex(containing text: String) -> Int? { firstIndex { $0.contains(text) } }
+}
+
+/// How many bytes differ between two files of the same length; nil when the lengths differ.
+private func differingByteCount(_ a: Data, _ b: Data) -> Int? {
+    guard a.count == b.count else { return nil }
+    return zip(a, b).count { $0 != $1 }
+}
+
+// MARK: - Fixtures
+
+private let shopping = """
+    # Shopping
+
+    Things to buy this week.
+
+    - [ ] Apples
+    - [ ] Bread
+    - [ ] Cheese
+
+    ## Notes
+
+    Pay with card.
+
+    """
+
+/// Twelve sections, each with two lines of text and one task: long enough to scroll at 80 × 24.
+private let sections = (1...12).map { number in
+    "## Section \(number)\n\nFirst line of section \(number).\n\nSecond line of section \(number).\n\n- [ ] Task \(number)\n"
+}.joined(separator: "\n")
+
+/// The index of the rendered line carrying `stop` when `markdown` is laid out for `columns`.
+private func lineIndex(of stop: Stop, in markdown: String, columns: Int = 80) throws -> Int {
+    try #require(layOut(markdown, width: columns - LayoutOptions.gutterWidth).lineIndex(of: stop))
+}
+
+// MARK: - Tests
+
+@Suite("Viewer")
+struct ViewerTests {
+    // MARK: Pure pieces
+
+    @Test(
+        "The layout width is the pane, or --width when narrower, less the gutter",
+        arguments: [(80, nil, 78), (80, 40, 38), (40, 80, 38), (1, nil, 1), (0, nil, 1), (80, 1, 1)] as [(Int, Int?, Int)])
+    func contentWidth(columns: Int, width: Int?, expected: Int) {
+        #expect(Controller.contentWidth(columns: columns, width: width) == expected)
+    }
+
+    @Test(
+        "The copy notice counts the lines copied",
+        arguments: [("alpha\nbeta\ngamma\n", "Copied 3 lines"), ("solo\n", "Copied 1 line"), ("solo", "Copied 1 line"),
+                    ("a\n\nb", "Copied 3 lines"), ("", "Copied 0 lines")])
+    func copyNotice(text: String, expected: String) {
+        #expect(Controller.copiedNotice(for: text) == expected)
+    }
+
+    // MARK: Opening
+
+    @Test("Opening a file shows its first heading and a status bar with the file name and progress")
+    func opens() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let pty = try workspace.open([file.path])
+        let rows = try await pty.waitForScreen("the first heading and the status bar") {
+            $0.row(containing: "Shopping") != nil && $0.statusBar.contains("plan.md") && $0.statusBar.contains("0/3 done")
+        }
+        #expect(rows.count == 24)
+        #expect(rows[0].contains("Shopping"))
+        #expect(pty.outputSoFar.hasPrefix(alternateScreenOn))
+        try await pty.quit()
+    }
+
+    @Test("A missing file is reported on standard error before the terminal is touched, with status 66")
+    func missingFile() async throws {
+        let workspace = try Workspace()
+        let path = workspace.directory.appendingPathComponent("missing.md").path
+        let pty = try workspace.open([path])
+        #expect(try await pty.waitForTermination(timeout: timeout) == .exited(66))
+        let output = pty.outputSoFar
+        #expect(output.contains("mdpreview: no such file: \(path)"))
+        #expect(!output.contains(alternateScreenOn))
+        #expect(pty.isInCanonicalEchoMode)
+    }
+
+    // MARK: Ticking
+
+    @Test("Tab, Tab, Space ticks the first task by one byte; Space again unticks it")
+    func tickAndUntick() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let original = try Data(contentsOf: file)
+        let pty = try workspace.open([file.path])
+        try await pty.waitForScreen("the document") { $0.statusBar.contains("0/3 done") }
+
+        var offset = pty.offset
+        try pty.send("\t\t ")
+        try await pty.waitForScreen(after: offset, "the first task ticked and focused") {
+            $0.statusBar.contains("1/3 done") && $0.row(containing: "[x] Apples")?.hasPrefix("> ") == true
+        }
+        let ticked = try Data(contentsOf: file)
+        #expect(differingByteCount(ticked, original) == 1)
+        #expect(ticked == Data(shopping.replacingOccurrences(of: "- [ ] Apples", with: "- [x] Apples").utf8))
+
+        offset = pty.offset
+        try pty.send(" ")
+        try await pty.waitForScreen(after: offset, "the first task unticked and still focused") {
+            $0.statusBar.contains("0/3 done") && $0.row(containing: "[ ] Apples")?.hasPrefix("> ") == true
+        }
+        #expect(try Data(contentsOf: file) == original)
+        try await pty.quit()
+    }
+
+    @Test("A file replaced between display and Space is not written, and the reader is told")
+    func replacedBeforeSpace() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let pty = try workspace.open([file.path])
+        var offset = pty.offset
+        try pty.send("\t\t")
+        try await pty.waitForScreen(after: offset, "the first task focused") {
+            $0.row(containing: "[ ] Apples")?.hasPrefix("> ") == true
+        }
+
+        // Stopped, the viewer cannot see the replacement before it reads the Space: the watcher's
+        // settle timer only starts once the process runs again, while the key is already waiting.
+        pty.signal(SIGSTOP)
+        try await pty.waitForStop(of: pty.processID, timeout: timeout)
+        let replacement = "A line added at the top.\n\n" + shopping
+        try workspace.replaceByRename(file, with: replacement)
+        offset = pty.offset
+        try pty.send(" ")
+        pty.signal(SIGCONT)
+
+        let rows = try await pty.waitForScreen(after: offset, "the file-changed notice") {
+            $0.statusBar.contains("File changed — try again")
+        }
+        #expect(try Data(contentsOf: file) == Data(replacement.utf8))
+        #expect(rows.row(containing: "A line added at the top.") != nil, "the new file should be shown")
+        try await pty.quit()
+    }
+
+    @Test("Space on a read-only file leaves it unchanged and says so")
+    func readOnlyFile() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let pty = try workspace.open([file.path])
+        var offset = pty.offset
+        try pty.send("\t\t")
+        try await pty.waitForScreen(after: offset, "the first task focused") {
+            $0.row(containing: "[ ] Apples")?.hasPrefix("> ") == true
+        }
+        #expect(chmod(file.path, 0o444) == 0)
+        offset = pty.offset
+        try pty.send(" ")
+        try await pty.waitForScreen(after: offset, "the read-only notice") {
+            $0.statusBar.contains("Cannot tick: file is read-only")
+        }
+        #expect(try Data(contentsOf: file) == Data(shopping.utf8))
+        try await pty.quit()
+    }
+
+    @Test("Space on a file that is not valid UTF-8 refuses without writing")
+    func invalidUTF8() async throws {
+        let workspace = try Workspace()
+        var bytes = Data("# Bytes\n\nBroken ".utf8)
+        bytes.append(0xFF)
+        bytes.append(contentsOf: Data(" here.\n\n- [ ] Apples\n".utf8))
+        let file = try workspace.write("plan.md", bytes)
+        let pty = try workspace.open([file.path])
+        try await pty.waitForScreen("the document, read-only") {
+            $0.row(containing: "Apples") != nil && $0.statusBar.contains("read-only")
+        }
+        let offset = pty.offset
+        try pty.send("\t\t ")
+        try await pty.waitForScreen(after: offset, "the UTF-8 notice") {
+            $0.statusBar.contains("Cannot tick: file is not valid UTF-8")
+        }
+        #expect(try Data(contentsOf: file) == bytes)
+        try await pty.quit()
+    }
+
+    @Test("With mouse support on, a click on a task ticks it; with it off, the same report does nothing")
+    func mouseClick() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let pty = try workspace.open([file.path])
+        let rows = try await pty.waitForScreen("the document") { $0.row(containing: "[ ] Apples") != nil }
+        let row = try #require(rows.rowIndex(containing: "[ ] Apples"))
+        // SGR mouse report of a left-button press: 1-based column and row.
+        let click = "\u{1B}[<0;5;\(row + 1)M"
+
+        var offset = pty.offset
+        try pty.send("m" + click)
+        try await pty.waitForScreen(after: offset, "the clicked task ticked") { $0.statusBar.contains("1/3 done") }
+        let ticked = try Data(contentsOf: file)
+        #expect(ticked == Data(shopping.replacingOccurrences(of: "- [ ] Apples", with: "- [x] Apples").utf8))
+
+        // `]` after the click: once its effect shows, the click before it has been handled.
+        offset = pty.offset
+        try pty.send("m" + click + "]")
+        let after = try await pty.waitForScreen(after: offset, "the next heading focused") {
+            $0.row(containing: "Notes")?.hasPrefix("> ") == true
+        }
+        #expect(after.statusBar.contains("1/3 done"))
+        #expect(try Data(contentsOf: file) == ticked)
+        try await pty.quit()
+    }
+
+    // MARK: Live reload
+
+    @Test("A task appended by another process shows within 2 s, with the top line unchanged")
+    func appendedTask() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let pty = try workspace.open([file.path])
+        let before = try await pty.waitForScreen("the document") { $0.statusBar.contains("0/3 done") }
+
+        let offset = pty.offset
+        let appendedAt = ContinuousClock.now
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("\n- [ ] Dates\n".utf8))
+        try handle.close()
+        let after = try await pty.waitForScreen(after: offset, "the appended task") {
+            $0.row(containing: "[ ] Dates") != nil && $0.statusBar.contains("0/4 done")
+        }
+        #expect(ContinuousClock.now - appendedAt < .seconds(2))
+        #expect(after[0] == before[0])
+        try await pty.quit()
+    }
+
+    /// Live reload keeps position by source line; a focused stop that was in view keeps its row
+    /// even when lines are inserted above it (`ViewState.adopt`, rule 1).
+    @Test("Lines inserted above a focused task keep it, and the view around it, on the same rows")
+    func insertedAboveKeepsFocusRow() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", sections)
+        let pty = try workspace.open([file.path])
+        try await pty.waitForScreen("the document") { $0.statusBar.contains("0/12 done") }
+        var offset = pty.offset
+        try pty.send(String(repeating: "\t", count: 10))  // Stop 9: Task 5.
+        let before = try await pty.waitForScreen(after: offset, "Task 5 focused") {
+            $0.row(containing: "[ ] Task 5")?.hasPrefix("> ") == true
+        }
+
+        // Stops before the focus keep their indices and text; the appended task shows the reload.
+        offset = pty.offset
+        try workspace.replaceByRename(file, with: "Added above.\n\nAnd more.\n\n" + sections + "\n- [ ] Task 13\n")
+        let after = try await pty.waitForScreen(after: offset, "the reloaded document") { $0.statusBar.contains("0/13 done") }
+        #expect(after.rowIndex(containing: "> [ ] Task 5") == before.rowIndex(containing: "> [ ] Task 5"))
+        #expect(Array(after.dropLast()) == Array(before.dropLast()))
+        try await pty.quit()
+    }
+
+    @Test("A file replaced by rename with different content is shown")
+    func replacedByRename() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let pty = try workspace.open([file.path])
+        try await pty.waitForScreen("the document") { $0.statusBar.contains("0/3 done") }
+        let offset = pty.offset
+        try workspace.replaceByRename(file, with: "# Replaced\n\n- [x] Only\n")
+        try await pty.waitForScreen(after: offset, "the new content") {
+            $0.row(containing: "Replaced") != nil && $0.statusBar.contains("1/1 done")
+        }
+        try await pty.quit()
+    }
+
+    @Test("A deleted file keeps the document on screen; re-creating it shows the new content")
+    func deletedThenRecreated() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let pty = try workspace.open([file.path])
+        try await pty.waitForScreen("the document") { $0.statusBar.contains("0/3 done") }
+
+        var offset = pty.offset
+        try FileManager.default.removeItem(at: file)
+        try await pty.waitForScreen(after: offset, "the removed notice with the document kept") {
+            $0.statusBar.contains("File removed") && $0.row(containing: "Apples") != nil
+        }
+        offset = pty.offset
+        try workspace.write("plan.md", "# Back again\n")
+        try await pty.waitForScreen(after: offset, "the new content") {
+            $0.row(containing: "Back again") != nil && $0.row(containing: "Apples") == nil
+        }
+        try await pty.quit()
+    }
+
+    // MARK: Size and position
+
+    @Test("A resize while scrolled keeps the heading at the top")
+    func resizeKeepsTop() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", sections)
+        let pty = try workspace.open([file.path])
+        try await pty.waitForScreen("the document") { $0.statusBar.contains("0/12 done") }
+        let target = try lineIndex(of: .heading(4), in: sections)
+        var offset = pty.offset
+        try pty.send(String(repeating: "j", count: target))
+        try await pty.waitForScreen(after: offset, "Section 5 at the top") { $0.first?.contains("Section 5") == true }
+
+        offset = pty.offset
+        pty.resize(columns: 40, rows: 10)
+        let rows = try await pty.waitForScreen(after: offset, "a 10-row frame") { $0.count == 10 }
+        #expect(rows[0].contains("Section 5"))
+        #expect(rows.statusBar.displayWidth <= 40)
+        try await pty.quit()
+    }
+
+    @Test("Reopening returns to the same top line and focus, and to the saved line when the task has gone")
+    func positionRemembered() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", sections)
+
+        // Focus Task 6 (stop 11), then put Section 6 at the top with the task still in view.
+        let headingLine = try lineIndex(of: .heading(5), in: sections)
+        let taskLine = try lineIndex(of: .task(5), in: sections)
+        let topAfterFocus = taskLine - ViewState.focusRow
+        let scroll = headingLine - topAfterFocus
+        let keys = String(repeating: "\t", count: 12) + String(repeating: scroll >= 0 ? "j" : "k", count: abs(scroll))
+
+        let first = try workspace.open([file.path])
+        try await first.waitForScreen("the document") { $0.statusBar.contains("0/12 done") }
+        let offset = first.offset
+        try first.send(keys)
+        try await first.waitForScreen(after: offset, "Section 6 at the top and Task 6 focused") {
+            $0.first?.contains("Section 6") == true && $0.row(containing: "[ ] Task 6")?.hasPrefix("> ") == true
+        }
+        try await first.quit()
+        #expect(FileManager.default.fileExists(atPath: workspace.positionsFile.path))
+
+        let second = try workspace.open([file.path])
+        try await second.waitForScreen("the same place") {
+            $0.first?.contains("Section 6") == true && $0.row(containing: "[ ] Task 6")?.hasPrefix("> ") == true
+        }
+        try await second.quit()
+
+        try workspace.write("plan.md", sections.replacingOccurrences(of: "- [ ] Task 6\n", with: ""))
+        let third = try workspace.open([file.path])
+        let rows = try await third.waitForScreen("the saved line") { $0.statusBar.contains("0/11 done") }
+        #expect(rows[0].contains("Section 6"))
+        #expect(rows.row(containing: "Task 6") == nil)
+        try await third.quit()
+    }
+
+    @Test("A termination signal restores the terminal and leaves the document and position store alone")
+    func terminationSignal() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let pty = try workspace.open([file.path])
+        try await pty.waitForScreen("the document") { $0.statusBar.contains("0/3 done") }
+        pty.signal(SIGTERM)
+        #expect(try await pty.waitForTermination(timeout: timeout) == .exited(143))
+        #expect(pty.isInCanonicalEchoMode)
+        #expect(pty.settingsDifferencesFromInitial.isEmpty)
+        #expect(try Data(contentsOf: file) == Data(shopping.utf8))
+        #expect(!FileManager.default.fileExists(atPath: workspace.positionsFile.path))
+    }
+
+    // MARK: Standard input
+
+    @Test("A document on standard input is shown read-only and takes keys from the terminal")
+    func standardInput() async throws {
+        let workspace = try Workspace()
+        let input = try workspace.write("input.md", shopping)
+        let pty = try workspace.open(["-"], standardInput: input)
+        try await pty.waitForScreen("the document, read-only") {
+            $0.row(containing: "Shopping") != nil && $0.statusBar.contains("standard input")
+                && $0.statusBar.contains("read-only")
+        }
+        var offset = pty.offset
+        try pty.send("\t\t")
+        try await pty.waitForScreen(after: offset, "the first task focused") {
+            $0.row(containing: "[ ] Apples")?.hasPrefix("> ") == true
+        }
+        offset = pty.offset
+        try pty.send(" ")
+        try await pty.waitForScreen(after: offset, "the standard-input notice") {
+            $0.statusBar.contains("Cannot tick: reading from standard input")
+        }
+        try await pty.quit()
+        #expect(try Data(contentsOf: input) == Data(shopping.utf8))
+        #expect(!FileManager.default.fileExists(atPath: workspace.positionsFile.path), "no position is saved for standard input")
+    }
+
+    // MARK: Notices, copying, colour
+
+    @Test("A notice clears by itself after 4 seconds")
+    func noticeTimesOut() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", "No headings here.\n")
+        let pty = try workspace.open([file.path])
+        try await pty.waitForScreen("the document") { $0.row(containing: "No headings here.") != nil }
+        let offset = pty.offset
+        let sentAt = ContinuousClock.now
+        try pty.send("o")
+        try await pty.waitForScreen(after: offset, "the notice") { $0.statusBar.contains("No headings") }
+        let shownAt = pty.offset
+        try await pty.waitForScreen(after: shownAt, "the notice gone") {
+            !$0.statusBar.contains("No headings") && $0.statusBar.contains("plan.md")
+        }
+        // Load can only lengthen this.
+        #expect(ContinuousClock.now - sentAt >= .seconds(4))
+        try await pty.quit()
+    }
+
+    @Test(
+        "c copies the one code block in view exactly and counts its lines",
+        arguments: [("alpha\nbeta\ngamma\n", "Copied 3 lines"), ("solo\n", "Copied 1 line")])
+    func copy(code: String, notice: String) async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", "# Code\n\n```\n\(code)```\n\nAfter.\n")
+        let pty = try workspace.open([file.path])
+        try await pty.waitForScreen("the document") { $0.row(containing: "After.") != nil }
+        let offset = pty.offset
+        try pty.send("c")
+        try await pty.waitForScreen(after: offset, "the copy notice") { $0.statusBar.contains(notice) }
+        #expect(try String(contentsOf: workspace.clipboardFile, encoding: .utf8) == code)
+        try await pty.quit()
+    }
+
+    @Test("A Swift code block is drawn plain first, then in colour, without moving the view")
+    func highlighting() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", "# Swift\n\n```swift\nlet answer = 42\nprint(answer)\n```\n")
+        let pty = try workspace.open([file.path])
+        let output = try await pty.waitForOutput(describedAs: "a coloured keyword", timeout: timeout) { output in
+            rawFrames(in: output, after: 0).last?.contains { $0.contains("35mlet") } == true
+        }
+        let frames = rawFrames(in: output, after: 0)
+        let firstFrame = try #require(frames.first)
+        let codeRow = try #require(firstFrame.first { plain($0).contains("let answer") })
+        #expect(!codeRow.contains("35mlet"), "the first frame should be drawn before highlighting")
+        #expect(plain(try #require(frames.last)[0]) == plain(firstFrame[0]))
+        try await pty.quit()
+    }
+
+    @Test("With NO_COLOR the screen has bold but no colour")
+    func noColour() async throws {
+        let workspace = try Workspace()
+        let markdown = "# Title\n\n- [x] Done\n\nA [link](https://example.com/) and `code`.\n\n```swift\nlet x = 1\n```\n"
+        let file = try workspace.write("plan.md", markdown)
+        let pty = try workspace.open([file.path], environment: ["NO_COLOR": "1"])
+        try await pty.waitForScreen("the document") { $0.row(containing: "Title") != nil && $0.statusBar.contains("1/1 done") }
+        try await pty.quit()
+        let parameters = styleParameters(in: pty.outputSoFar)
+        #expect(parameters.contains(1), "bold should still be used")
+        let colours = parameters.filter { (30...37).contains($0) || (90...97).contains($0) }
+        #expect(colours.isEmpty, "colour codes found: \(colours)")
+    }
+
+    // MARK: A whole session
+
+    /// Stands in for trying the tool by hand: the same session, scripted, on a temporary copy of
+    /// this repository's terminal plan. A person still needs to try it in a real terminal.
+    @Test("A whole session on the plan: tick, untick, search, outline, resize, quit")
+    func wholeSession() async throws {
+        let plan = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("docs/superpowers/plans/2026-12-04-mdpreview-terminal.md")
+        let workspace = try Workspace()
+        let original = try Data(contentsOf: plan)
+        let file = try workspace.write("plan.md", original)
+        let document = MarkdownParser.parse(original)
+        let firstTaskStop = try #require(document.stops.firstIndex { if case .task = $0 { true } else { false } })
+        let taskText = try #require(document.tasks.first).lineText
+        let progress = document.progress
+
+        let pty = try workspace.open([file.path])
+        try await pty.waitForScreen("the plan") { $0.statusBar.contains("\(progress.done)/\(progress.total) done") }
+
+        // Tab to the first task and tick it.
+        var offset = pty.offset
+        try pty.send(String(repeating: "\t", count: firstTaskStop + 1))
+        let focused = try await pty.waitForScreen(after: offset, "a focused task") {
+            $0.contains { $0.hasPrefix("> ") && $0.contains("[ ]") }
+        }
+        offset = pty.offset
+        try pty.send(" ")
+        try await pty.waitForScreen(after: offset, "one more task done") {
+            $0.statusBar.contains("\(progress.done + 1)/\(progress.total) done")
+        }
+        let ticked = try Data(contentsOf: file)
+        #expect(differingByteCount(ticked, original) == 1)
+        #expect(MarkdownParser.parse(ticked).tasks.first?.isChecked == true, "the first task, \(taskText), is ticked")
+
+        offset = pty.offset
+        try pty.send(" ")
+        let unticked = try await pty.waitForScreen(after: offset, "the task unticked") {
+            $0.statusBar.contains("\(progress.done)/\(progress.total) done")
+        }
+        #expect(try Data(contentsOf: file) == original)
+        #expect(unticked.first { $0.hasPrefix("> ") } == focused.first { $0.hasPrefix("> ") })
+
+        // Search.
+        offset = pty.offset
+        try pty.send("/Task 11\r")
+        try await pty.waitForScreen(after: offset, "a match in view") {
+            $0.dropLast().contains { $0.contains("Task 11") } && !$0.statusBar.hasPrefix(" /")
+        }
+
+        // The outline opens and closes.
+        offset = pty.offset
+        try pty.send("o")
+        try await pty.waitForScreen(after: offset, "the outline") { $0.contains { $0.contains("┌") } }
+        offset = pty.offset
+        try pty.send("o")
+        try await pty.waitForScreen(after: offset, "the outline closed") { !$0.contains { $0.contains("┌") } }
+
+        // Resize.
+        offset = pty.offset
+        pty.resize(columns: 100, rows: 30)
+        try await pty.waitForScreen(after: offset, "a 30-row frame") {
+            $0.count == 30 && $0.statusBar.contains("\(progress.done)/\(progress.total) done")
+        }
+
+        try await pty.quit()
+        #expect(try Data(contentsOf: file) == original)
+    }
+}

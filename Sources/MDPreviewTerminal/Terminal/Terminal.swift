@@ -88,6 +88,15 @@ final class Terminal {
         }
     }
 
+    /// dispatch_source_create(3), "Cancellation": a suspended source must be resumed before it can be
+    /// released (libdispatch traps otherwise). The read source is suspended after `leave`, and before
+    /// the terminal is first taken, so it is cancelled, then resumed, before it goes.
+    isolated deinit {
+        guard let readSource else { return }
+        readSource.cancel()
+        if readsPaused { readSource.resume() }
+    }
+
     /// The window size in cells; a zero dimension (some terminals report none) falls back to 80 × 24.
     var size: TerminalSize {
         var window = winsize()

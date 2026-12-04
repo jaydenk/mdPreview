@@ -1,6 +1,6 @@
 # mdPreview
 
-mdPreview shows Markdown files as a rendered preview and lets you tick task list items in place, changing exactly one byte of the file. This repository currently holds only the Swift core library (`MDPreviewCore`); the terminal tool and the app are not built yet.
+mdPreview shows Markdown files as a rendered preview and lets you tick task list items in place, changing exactly one byte of the file. This repository holds the Swift core library (`MDPreviewCore`) and the terminal tool (`mdpreview`); the Mac app is not built yet.
 
 ## What the core provides
 
@@ -27,20 +27,61 @@ mdPreview shows Markdown files as a rendered preview and lets you tick task list
 
 ## Terminal tool
 
-`mdpreview` is a Markdown viewer for the terminal. The full-screen viewer is still under construction; what works today is printing a rendered document when its output is not a terminal.
+`mdpreview` is a Markdown viewer for the terminal. In a terminal it opens the document full-screen; when its output is not a terminal it prints the rendered document instead.
 
 ```sh
 swift build
-swift run mdpreview README.md | less      # a file
-cat notes.md | swift run mdpreview -      # standard input, up to 16 MB
-swift run mdpreview --width 60 README.md > out.txt
+swift run mdpreview plan.md                 # full-screen viewer
+cat notes.md | swift run mdpreview -        # standard input (up to 16 MB), read-only
+swift run mdpreview --width 60 plan.md      # wrap text to at most 60 columns
+swift run mdpreview README.md | less        # printed, not full-screen
 swift run mdpreview --color=always README.md | less -R
 ```
 
+### Keys
+
+| Key | Action |
+|---|---|
+| Tab / Shift-Tab | Next / previous stop: every heading and every checkbox, in document order |
+| `]` / `[` | Next / previous heading, skipping checkboxes |
+| Space or Enter | Tick or untick the focused checkbox |
+| ↑ ↓ or `j` `k` | Scroll a line |
+| Page Up / Page Down (or Ctrl-F / Ctrl-B) | Scroll a page |
+| `g` `G` (or Home / End) | Top / bottom |
+| ← → | Scroll a wide table sideways |
+| `/`, then Enter | Search (Escape cancels); `n` / `N` go to the next / previous match |
+| `o` | Headings outline: ↑ ↓ to choose, Enter to jump, `o` or Escape to close |
+| `c` | Copy the code block in view to the clipboard; when several are in view, each is labelled with a letter to press |
+| `m` | Turn mouse support on or off; when on, clicking a checkbox ticks it |
+| Ctrl-Z | Suspend (`fg` to come back) |
+| `q` or Ctrl-C | Quit |
+
+### Behaviour
+
+- Ticking changes exactly one byte of the file, and only when the file still holds the task as shown. If the file changed in the meantime nothing is written and the status bar says `File changed — try again` after showing the new version. A read-only file, a file that is not valid UTF-8 and standard input cannot be ticked; the status bar says why, and shows `read-only` when ticking is not possible.
+- The file is watched: when another program changes or replaces it, the new version is shown, keeping the place by source line and the focus on the same heading or checkbox where it still exists. If the file is deleted the document stays on screen with `File removed`, and the new file is shown if it comes back. Notices clear on the next key or after 4 seconds.
+- The place in each file (top line and focus) is remembered between runs, in `~/Library/Application Support/mdPreview/terminal-positions.json`, or in `terminal-positions.json` inside `MDPREVIEW_STATE_DIR` when that is set. Nothing is remembered for standard input.
+- Colour: `--color=auto` (the default) uses colour unless `NO_COLOR` is set to a non-empty value or `TERM` is `dumb`; `--color=always` and `--color=never` override that. Without colour, bold, dim, italic, underline and reverse are still used. Links are terminal hyperlinks unless `TERM` is `dumb`.
+- Text wraps to the window, or to `--width` columns if that is narrower, and never wider than 100 columns of text. A table too wide to fit keeps its shape and scrolls sideways.
+
+### Printed output
+
 - Text wraps to `--width` columns (80 by default); a table too wide for that is printed whole.
 - Piped output has no colour or hyperlinks unless you pass `--color=always`, which also colours code blocks.
-- Errors go to standard error with status 66 (nothing is printed to standard output). Closing the reader early, as in `| head -1`, ends quietly with status 0.
-- Run `swift run mdpreview --help` to see all the options and the keys the viewer will support.
+
+### Errors and exit status
+
+- A file that cannot be read is reported on standard error with status 66, before the terminal is touched; nothing is printed to standard output. Closing the reader early, as in `| head -1`, ends quietly with status 0.
+- With output to a terminal but no controlling terminal to read keys from, `mdpreview: no terminal available` and status 70.
+- `SIGTERM`, `SIGHUP` (a closed window), `SIGINT` or `SIGQUIT` sent to the viewer restores the terminal and exits with 128 plus the signal number; the position is not saved then. (Ctrl-C typed in the viewer is a key, and quits normally.)
+
+### Limits
+
+- No images: an image shows as `[image: alt text]`, linked to its source.
+- Colours are the terminal's own 16, so they follow its colour scheme; there are no themes.
+- Mouse support is off by default, because capturing the mouse stops the terminal's own text selection.
+- Highlighting covers the languages of the bundled highlight.js; code in other languages, or longer than 100,000 bytes, is shown plain.
+- A task nested deeper than the core's 256-level cap cannot be focused or ticked.
 
 ## Build
 
@@ -53,6 +94,8 @@ swift build
 ```sh
 swift test
 ```
+
+The viewer's end-to-end tests run the built `mdpreview` under a pseudo-terminal on temporary copies of their documents. They point `MDPREVIEW_STATE_DIR` at a temporary folder, and set `MDPREVIEW_CLIPBOARD_FILE`, which makes copying write to that file instead of the clipboard; neither is needed in normal use.
 
 To also parse every `.md` file under a folder of your own and check the parser's invariants on each, set `MDPREVIEW_CORPUS`: `MDPREVIEW_CORPUS=~/Documents swift test --filter corpus`. The test is skipped when the variable is unset, it only reads, it skips files over 5 MiB, and it does not descend into `node_modules`, `.git` or `.build`.
 

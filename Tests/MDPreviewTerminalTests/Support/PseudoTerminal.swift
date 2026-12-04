@@ -135,11 +135,15 @@ final class PseudoTerminal: @unchecked Sendable {
     /// instead, which is sent the command line: `mdpreview` then runs as a foreground job in its own
     /// process group, as from a person's shell, so Ctrl-Z can stop it (the kernel discards the
     /// stop signal in an orphaned process group, which is what a direct child of the test is).
+    ///
+    /// With `standardInput`, `mdpreview` reads that file as its standard input instead of the pty,
+    /// as in `mdpreview - < file`; its output and the controlling terminal are still the pty.
     init(
         arguments: [String], columns: Int, rows: Int, environment: [String: String] = [:],
-        underJobControlShell: Bool = false, inBackground: Bool = false
+        underJobControlShell: Bool = false, inBackground: Bool = false, standardInput: URL? = nil
     ) throws {
         precondition(!inBackground || underJobControlShell, "a background job needs the job-control shell")
+        precondition(standardInput == nil || !underJobControlShell, "standard input is redirected only without the shell")
         let executable = Self.executableURL.path
         guard FileManager.default.isExecutableFile(atPath: executable) else {
             throw PseudoTerminalError.executableMissing(executable)
@@ -181,11 +185,17 @@ final class PseudoTerminal: @unchecked Sendable {
         } else {
             command = [executable] + arguments
         }
-        // `exec` applies the redirections in this (session-leading) shell, then replaces it.
-        let script = #"tty=$1; shift; exec "$@" 0<>"$tty" 1>&0 2>&0"#
-        let processID = try Self.spawn(
-            ["/bin/sh", "-c", script, "sh", secondaryPath] + command,
-            environment: childEnvironment, standardError: nil)
+        // `exec` applies the redirections in this (session-leading) shell, then replaces it. Opening
+        // the pty for standard output is then what makes it the controlling terminal.
+        let shellArguments: [String]
+        if let standardInput {
+            let script = #"tty=$1; input=$2; shift 2; exec "$@" 0<"$input" 1<>"$tty" 2>&1"#
+            shellArguments = ["/bin/sh", "-c", script, "sh", secondaryPath, standardInput.path]
+        } else {
+            let script = #"tty=$1; shift; exec "$@" 0<>"$tty" 1>&0 2>&0"#
+            shellArguments = ["/bin/sh", "-c", script, "sh", secondaryPath]
+        }
+        let processID = try Self.spawn(shellArguments + command, environment: childEnvironment, standardError: nil)
         started = true
         LeftoverCleanup.register(processID: processID, home: home)
 

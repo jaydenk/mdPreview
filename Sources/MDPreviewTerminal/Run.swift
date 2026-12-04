@@ -22,11 +22,10 @@ public func run(arguments: [String]) async -> Int32 {
         write("mdpreview \(Arguments.version)\n", to: .standardOutput)
         return 0
     case .view(let input, let colour, let width):
-        guard isatty(STDOUT_FILENO) == 0 else {
-            write("not built yet\n", to: .standardError)
-            return 70
-        }
         let path: String? = if case .file(let url) = input { typedPath(for: url, in: arguments) } else { nil }
+        if isatty(STDOUT_FILENO) != 0 {
+            return await runViewer(input: input, colour: colour, width: width, typedPath: path)
+        }
         let result = await renderPlain(input: input, colour: colour, width: width,
                                        standardInput: .standardInput, typedPath: path)
         if let message = result.error { write(message + "\n", to: .standardError) }
@@ -39,6 +38,24 @@ public func run(arguments: [String]) async -> Int32 {
             return result.status == 0 ? 74 : result.status
         }
     }
+}
+
+/// The full-screen viewer, for standard output that is a terminal. The document is read first, so
+/// a file that cannot be opened is reported (status 66) before the terminal is touched.
+@MainActor
+private func runViewer(input: Input, colour: ColourChoice, width: Int?, typedPath: String?) async -> Int32 {
+    let opened: OpenedInput
+    switch openInput(input, standardInput: .standardInput, typedPath: typedPath) {
+    case .success(let result): opened = result
+    case .failure(let failure):
+        write(failure.message + "\n", to: .standardError)
+        return 66
+    }
+    guard let terminal = Terminal() else {
+        write("mdpreview: no terminal available\n", to: .standardError)
+        return 70
+    }
+    return await Controller(input: opened, terminal: terminal, colour: colour, width: width).run()
 }
 
 /// Writes to a standard stream without ever raising: a closed stream just loses the text.

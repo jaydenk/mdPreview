@@ -63,27 +63,9 @@ func renderPlain(
     input: Input, colour: ColourChoice, width: Int?, standardInput: FileHandle, typedPath: String? = nil
 ) async -> (output: String, status: Int32, error: String?) {
     let document: Document
-    switch input {
-    case .file(let url):
-        // `relativePath` keeps the path as it was typed; `path` would make it absolute.
-        let shown = typedPath ?? url.relativePath
-        do {
-            document = try DocumentLoader.load(url).document
-        } catch {
-            let reason = switch error {
-            case .missing: "no such file"
-            case .notAFile: "not a file"
-            case .unreadable: "cannot read"
-            case .tooLarge: "file is larger than 16 MB"
-            }
-            return ("", failureStatus, "mdpreview: \(reason): \(shown)")
-        }
-    case .standardInput:
-        switch readCapped(standardInput) {
-        case .data(let bytes): document = MarkdownParser.parse(bytes)
-        case .tooLarge: return ("", failureStatus, "mdpreview: input is larger than 16 MB")
-        case .failed: return ("", failureStatus, "mdpreview: cannot read input")
-        }
+    switch openInput(input, standardInput: standardInput, typedPath: typedPath) {
+    case .success(let opened): document = opened.document
+    case .failure(let failure): return ("", failureStatus, failure.message)
     }
 
     let contentWidth = max(1, (width ?? defaultWidth) - LayoutOptions.gutterWidth)
@@ -122,6 +104,48 @@ private func highlights(for blocks: [CodeBlock]) async -> [Int: [HighlightToken]
         }
     }
     return result
+}
+
+/// A document read from a file or from standard input, ready to show.
+struct OpenedInput: Sendable {
+    var document: Document
+    /// The file it came from; nil for standard input.
+    var file: URL?
+    /// The identity of the file as read; nil for standard input.
+    var identity: FileIdentity?
+}
+
+/// Why the input could not be read, worded for standard error.
+struct InputFailure: Error {
+    var message: String
+}
+
+/// Reads and parses the input. A file error names the path as typed (`typedPath`, else the URL's
+/// relative path); standard input is read to its end, up to the document limit.
+func openInput(_ input: Input, standardInput: FileHandle, typedPath: String? = nil) -> Result<OpenedInput, InputFailure> {
+    switch input {
+    case .file(let url):
+        // `relativePath` keeps the path as it was typed; `path` would make it absolute.
+        let shown = typedPath ?? url.relativePath
+        do {
+            let loaded = try DocumentLoader.load(url)
+            return .success(OpenedInput(document: loaded.document, file: url, identity: loaded.identity))
+        } catch {
+            let reason = switch error {
+            case .missing: "no such file"
+            case .notAFile: "not a file"
+            case .unreadable: "cannot read"
+            case .tooLarge: "file is larger than 16 MB"
+            }
+            return .failure(InputFailure(message: "mdpreview: \(reason): \(shown)"))
+        }
+    case .standardInput:
+        switch readCapped(standardInput) {
+        case .data(let bytes): return .success(OpenedInput(document: MarkdownParser.parse(bytes)))
+        case .tooLarge: return .failure(InputFailure(message: "mdpreview: input is larger than 16 MB"))
+        case .failed: return .failure(InputFailure(message: "mdpreview: cannot read input"))
+        }
+    }
 }
 
 private enum ReadOutcome {
