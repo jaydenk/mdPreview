@@ -25,6 +25,10 @@ mdPreview shows Markdown files as a rendered preview and lets you tick task list
 - A task nested deeper than 256 levels appears in `tasks` and `stops`, but no block refers to it.
 - Past the inline nesting cap, a link's destination is dropped along with its wrapper; its text is kept.
 
+## Terminal tool
+
+`mdpreview` is under construction. For now it only parses its arguments; run `swift run mdpreview --help` to see the options and keys it will support.
+
 ## Build
 
 ```sh

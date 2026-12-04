@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS("27.0")],
     products: [
         .library(name: "MDPreviewCore", targets: ["MDPreviewCore"]),
+        .executable(name: "mdpreview", targets: ["mdpreview"]),
     ],
     targets: [
         .target(
@@ -24,6 +25,19 @@ let package = Package(
         .testTarget(
             name: "MDPreviewCoreTests",
             dependencies: ["MDPreviewCore", "CMD4C"],
+            resources: [.copy("Fixtures")]
+        ),
+        .target(
+            name: "MDPreviewTerminal",
+            dependencies: ["MDPreviewCore"]
+        ),
+        .executableTarget(
+            name: "mdpreview",
+            dependencies: ["MDPreviewTerminal"]
+        ),
+        .testTarget(
+            name: "MDPreviewTerminalTests",
+            dependencies: ["MDPreviewTerminal", "MDPreviewCore", "mdpreview"],
             resources: [.copy("Fixtures")]
         ),
     ],

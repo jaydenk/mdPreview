@@ -1,0 +1,130 @@
+import Foundation
+import Testing
+@testable import MDPreviewTerminal
+
+@Suite("Arguments")
+struct ArgumentsTests {
+    private func absolute(_ path: String) -> URL {
+        URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appending(path: path)
+            .standardizedFileURL
+    }
+
+    private func expectError(_ arguments: [String], _ message: String) {
+        #expect(throws: UsageError(message: message)) {
+            try Arguments.parse(arguments)
+        }
+    }
+
+    @Test func fileGivesViewWithDefaults() throws {
+        let command = try Arguments.parse(["a.md"])
+        guard case let .view(input, colour, width) = command, case let .file(url) = input else {
+            Issue.record("expected a file view, got \(command)")
+            return
+        }
+        #expect(url.standardizedFileURL == absolute("a.md"))
+        #expect(url.isFileURL)
+        #expect(url.path.hasPrefix("/"))
+        #expect(colour == .auto)
+        #expect(width == nil)
+    }
+
+    @Test func absolutePathIsKept() throws {
+        let command = try Arguments.parse(["/tmp/x.md"])
+        #expect(command == .view(input: .file(URL(fileURLWithPath: "/tmp/x.md")), colour: .auto, width: nil))
+    }
+
+    @Test func dashIsStandardInput() throws {
+        #expect(try Arguments.parse(["-"]) == .view(input: .standardInput, colour: .auto, width: nil))
+    }
+
+    @Test func colourChoices() throws {
+        for (argument, expected) in [
+            ("--color=always", ColourChoice.always),
+            ("--colour=never", .never),
+            ("--color=auto", .auto),
+            ("--colour=always", .always),
+        ] {
+            guard case let .view(_, colour, _) = try Arguments.parse([argument, "a.md"]) else {
+                Issue.record("expected a view for \(argument)")
+                continue
+            }
+            #expect(colour == expected)
+        }
+    }
+
+    @Test func widthSeparateAndJoined() throws {
+        for arguments in [["--width", "72", "a.md"], ["--width=72", "a.md"], ["a.md", "--width", "72"]] {
+            guard case let .view(_, _, width) = try Arguments.parse(arguments) else {
+                Issue.record("expected a view for \(arguments)")
+                continue
+            }
+            #expect(width == 72)
+        }
+    }
+
+    @Test func helpAndVersion() throws {
+        #expect(try Arguments.parse(["--help"]) == .help)
+        #expect(try Arguments.parse(["-h"]) == .help)
+        #expect(try Arguments.parse(["--version"]) == .version)
+    }
+
+    @Test func doubleDashEndsOptions() throws {
+        let command = try Arguments.parse(["--", "-odd.md"])
+        guard case let .view(.file(url), _, _) = command else {
+            Issue.record("expected a file view, got \(command)")
+            return
+        }
+        #expect(url.lastPathComponent == "-odd.md")
+        #expect(url.standardizedFileURL == absolute("-odd.md"))
+    }
+
+    @Test func noFile() {
+        expectError([], "no file given")
+        expectError(["--color=always"], "no file given")
+        expectError(["--"], "no file given")
+    }
+
+    @Test func tooManyFiles() {
+        expectError(["a.md", "b.md"], "only one file can be opened")
+        expectError(["a.md", "-"], "only one file can be opened")
+    }
+
+    @Test func badWidth() {
+        let message = "--width needs a whole number of 1 or more"
+        expectError(["--width", "0", "a.md"], message)
+        expectError(["--width=0", "a.md"], message)
+        expectError(["--width", "-3", "a.md"], message)
+        expectError(["--width", "wide", "a.md"], message)
+        expectError(["--width=", "a.md"], message)
+        expectError(["a.md", "--width"], message)
+    }
+
+    @Test func unknownOption() {
+        expectError(["--bogus"], "unknown option --bogus")
+        expectError(["-x", "a.md"], "unknown option -x")
+    }
+
+    @Test func badColour() {
+        let message = "--color must be auto, always or never"
+        expectError(["--color=sometimes", "a.md"], message)
+        expectError(["--colour=sometimes", "a.md"], message)
+        expectError(["--color", "a.md"], message)
+    }
+
+    @Test func versionString() {
+        #expect(Arguments.version == "0.1.0")
+    }
+
+    @Test func helpTextCoversUsageOptionsAndKeys() {
+        let text = Arguments.helpText
+        for expected in [
+            "mdpreview [options] FILE", "mdpreview -", "--color=auto|always|never", "--colour",
+            "--width N", "--help", "--version", "Tab", "Shift-Tab", "Space", "Enter", "PageUp",
+            "/", "n", "N", "outline", "Quit",
+        ] {
+            #expect(text.contains(expected), "missing \(expected)")
+        }
+        #expect(text.hasSuffix("\n"))
+    }
+}
