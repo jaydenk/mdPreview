@@ -70,12 +70,21 @@ final class PseudoTerminal: @unchecked Sendable {
     }
 
     /// The environment every child starts from; the caller's `environment` is merged over it.
-    static func baseEnvironment() -> [String: String] {
+    /// `HOME` is a fresh temporary directory, never the developer's own, so nothing a child writes
+    /// there (shell history, remembered positions) reaches their files.
+    static func baseEnvironment(home: URL) -> [String: String] {
         [
             "TERM": "xterm-256color",
-            "HOME": ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory(),
+            "HOME": home.path,
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         ]
+    }
+
+    /// Creates an empty, private temporary directory to use as a child's `HOME`.
+    static func makeTemporaryHome() throws -> URL {
+        var template = Array((NSTemporaryDirectory() as NSString).appendingPathComponent("mdpreview-test-home.XXXXXX").utf8CString)
+        guard let created = mkdtemp(&template) else { throw PseudoTerminalError.systemCall("mkdtemp", errno) }
+        return URL(fileURLWithPath: String(cString: created), isDirectory: true)
     }
 
     /// The prompt of the job-control shell, so tests can tell when it is waiting for a command.
@@ -83,6 +92,12 @@ final class PseudoTerminal: @unchecked Sendable {
 
     /// The process that was spawned: `mdpreview`, or the shell when running under one.
     let processID: pid_t
+
+    /// The child's `HOME`: a temporary directory created for it and removed with this object.
+    let homeDirectory: URL
+
+    /// The pty's settings before the child was started, to compare with after it ends.
+    private let initialSettings: termios
 
     private let primary: Int32
     private let secondary: Int32
@@ -118,8 +133,17 @@ final class PseudoTerminal: @unchecked Sendable {
             throw PseudoTerminalError.executableMissing(executable)
         }
 
+        let home = try Self.makeTemporaryHome()
         var primary: Int32 = -1
         var secondary: Int32 = -1
+        var started = false
+        defer {
+            if !started {
+                if primary >= 0 { close(primary) }
+                if secondary >= 0 { close(secondary) }
+                try? FileManager.default.removeItem(at: home)
+            }
+        }
         var size = winsize(ws_row: UInt16(rows), ws_col: UInt16(columns), ws_xpixel: 0, ws_ypixel: 0)
         guard openpty(&primary, &secondary, nil, nil, &size) == 0 else {
             throw PseudoTerminalError.systemCall("openpty", errno)
@@ -127,38 +151,34 @@ final class PseudoTerminal: @unchecked Sendable {
         _ = fcntl(primary, F_SETFD, FD_CLOEXEC)
         _ = fcntl(secondary, F_SETFD, FD_CLOEXEC)
         _ = fcntl(primary, F_SETFL, fcntl(primary, F_GETFL) | O_NONBLOCK)
+        var settings = termios()
+        guard tcgetattr(primary, &settings) == 0 else { throw PseudoTerminalError.systemCall("tcgetattr", errno) }
 
         var nameBuffer = [CChar](repeating: 0, count: 128)
         guard ptsname_r(primary, &nameBuffer, nameBuffer.count) == 0 else {
-            let code = errno
-            close(primary)
-            close(secondary)
-            throw PseudoTerminalError.systemCall("ptsname_r", code)
+            throw PseudoTerminalError.systemCall("ptsname_r", errno)
         }
         let secondaryPath = String(decoding: nameBuffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
 
-        var childEnvironment = Self.baseEnvironment().merging(environment) { _, new in new }
+        var childEnvironment = Self.baseEnvironment(home: home).merging(environment) { _, new in new }
         let command: [String]
         if underJobControlShell {
             childEnvironment["BASH_SILENCE_DEPRECATION_WARNING"] = "1"
+            childEnvironment["HISTFILE"] = "/dev/null"  // Belt and braces: HOME is temporary too.
             command = ["/bin/bash", "--norc", "--noprofile", "--noediting", "-i"]
         } else {
             command = [executable] + arguments
         }
         // `exec` applies the redirections in this (session-leading) shell, then replaces it.
         let script = #"tty=$1; shift; exec "$@" 0<>"$tty" 1>&0 2>&0"#
-        let processID: pid_t
-        do {
-            processID = try Self.spawn(
-                ["/bin/sh", "-c", script, "sh", secondaryPath] + command,
-                environment: childEnvironment, standardError: nil)
-        } catch {
-            close(primary)
-            close(secondary)
-            throw error
-        }
+        let processID = try Self.spawn(
+            ["/bin/sh", "-c", script, "sh", secondaryPath] + command,
+            environment: childEnvironment, standardError: nil)
+        started = true
 
         self.processID = processID
+        self.homeDirectory = home
+        self.initialSettings = settings
         self.primary = primary
         // The secondary side stays open here so the pty, and its settings, outlive the child.
         self.secondary = secondary
@@ -170,8 +190,8 @@ final class PseudoTerminal: @unchecked Sendable {
         if underJobControlShell {
             // bash does not take PS1 from the environment here, so set it first. It is written in two
             // quoted halves so the echoed command line never looks like the prompt itself.
-            send("PS1='mdpreview-''test$ '\r")
-            send(([executable] + arguments).map(Self.shellQuoted).joined(separator: " ") + "\r")
+            try send("PS1='mdpreview-''test$ '\r")
+            try send(([executable] + arguments).map(Self.shellQuoted).joined(separator: " ") + "\r")
         }
     }
 
@@ -188,21 +208,32 @@ final class PseudoTerminal: @unchecked Sendable {
         }
         readSource.cancel()
         close(secondary)
+        try? FileManager.default.removeItem(at: homeDirectory)
     }
 
     // MARK: - Input
 
-    func send(_ bytes: String) {
+    /// Types `bytes` into the pty. Throws if the pty has not accepted them all within `timeout`
+    /// (nothing is reading the input), or if writing fails.
+    func send(_ bytes: String, timeout: Duration = .seconds(5)) throws {
+        let deadline = ContinuousClock.now + timeout
         var remaining = Array(bytes.utf8)[...]
         while !remaining.isEmpty {
             let written = remaining.withUnsafeBytes { write(primary, $0.baseAddress, $0.count) }
             if written > 0 {
                 remaining = remaining.dropFirst(written)
-            } else if errno == EAGAIN {
+            } else if written < 0 && errno == EAGAIN {
+                let left = deadline - ContinuousClock.now
+                guard left > .zero else {
+                    throw PseudoTerminalError.timedOut(
+                        "the pty to accept input (\(remaining.count) bytes left)", output: outputSoFar)
+                }
+                let (seconds, attoseconds) = left.components
+                let milliseconds = Int32(clamping: seconds * 1000 + attoseconds / 1_000_000_000_000_000 + 1)
                 var descriptor = pollfd(fd: primary, events: Int16(POLLOUT), revents: 0)
-                _ = poll(&descriptor, 1, 1000)
-            } else if errno != EINTR {
-                return
+                _ = poll(&descriptor, 1, milliseconds)
+            } else if written < 0 && errno != EINTR {
+                throw PseudoTerminalError.systemCall("write", errno)
             }
         }
     }
@@ -227,6 +258,27 @@ final class PseudoTerminal: @unchecked Sendable {
         guard tcgetattr(primary, &settings) == 0 else { return false }
         let flags = tcflag_t(ICANON | ECHO)
         return settings.c_lflag & flags == flags
+    }
+
+    /// The names of the `termios` fields (flags, control characters, speeds) that differ from the
+    /// pty's settings before the child started; empty when they were restored exactly.
+    var settingsDifferencesFromInitial: [String] {
+        var current = termios()
+        guard tcgetattr(primary, &current) == 0 else { return ["tcgetattr failed"] }
+        let initial = initialSettings
+        var differences: [String] = []
+        if current.c_iflag != initial.c_iflag { differences.append("c_iflag") }
+        if current.c_oflag != initial.c_oflag { differences.append("c_oflag") }
+        if current.c_cflag != initial.c_cflag { differences.append("c_cflag") }
+        if current.c_lflag != initial.c_lflag { differences.append("c_lflag") }
+        if current.c_ispeed != initial.c_ispeed { differences.append("c_ispeed") }
+        if current.c_ospeed != initial.c_ospeed { differences.append("c_ospeed") }
+        let currentCharacters = withUnsafeBytes(of: current.c_cc) { Array($0) }
+        let initialCharacters = withUnsafeBytes(of: initial.c_cc) { Array($0) }
+        for index in currentCharacters.indices where currentCharacters[index] != initialCharacters[index] {
+            differences.append("c_cc[\(index)]")
+        }
+        return differences
     }
 
     /// The pty's foreground process group: under a job-control shell, the running job. It is
@@ -329,6 +381,8 @@ final class PseudoTerminal: @unchecked Sendable {
         guard FileManager.default.isExecutableFile(atPath: executable) else {
             throw PseudoTerminalError.executableMissing(executable)
         }
+        let home = try makeTemporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
         var pipeEnds: [Int32] = [-1, -1]
         guard pipe(&pipeEnds) == 0 else { throw PseudoTerminalError.systemCall("pipe", errno) }
         _ = fcntl(pipeEnds[0], F_SETFD, FD_CLOEXEC)
@@ -336,7 +390,7 @@ final class PseudoTerminal: @unchecked Sendable {
         defer { close(pipeEnds[0]) }
         let processID: pid_t
         do {
-            processID = try spawn([executable] + arguments, environment: baseEnvironment(), standardError: pipeEnds[1])
+            processID = try spawn([executable] + arguments, environment: baseEnvironment(home: home), standardError: pipeEnds[1])
         } catch {
             close(pipeEnds[1])
             throw error

@@ -44,6 +44,9 @@ private func expectRestored(
     }
     #expect(try await pty.waitForTermination(timeout: timeout) == expected, sourceLocation: sourceLocation)
     #expect(pty.isInCanonicalEchoMode, "the pty should be back in canonical echo mode", sourceLocation: sourceLocation)
+    #expect(
+        pty.settingsDifferencesFromInitial.isEmpty,
+        "every termios field should be as it was before the child started", sourceLocation: sourceLocation)
 }
 
 @Suite("Terminal")
@@ -98,26 +101,26 @@ struct TerminalTests {
         #expect(occursInOrder([alternateScreenOn, cursorHidden, "READY 80x24"], in: first))
         #expect(!pty.isInCanonicalEchoMode, "the pty should be in raw mode while running")
 
-        pty.send("q")
+        try pty.send("q")
         try await expectRestored(pty, ending: .exited(0))
     }
 
     @Test("Keys are decoded and echoed")
     func keys() async throws {
         let pty = try await startCheck()
-        pty.send("\t\(escape)[Z\(escape)[Aé")
+        try pty.send("\t\(escape)[Z\(escape)[Aé")
         let output = try await pty.waitForOutput(containing: "KEY char é", timeout: timeout)
         #expect(occursInOrder(["KEY tab", "KEY backTab", "KEY up", "KEY char é"], in: output))
-        pty.send("q")
+        try pty.send("q")
         #expect(try await pty.waitForExit(timeout: timeout) == 0)
     }
 
     @Test("A lone ESC becomes the Escape key after the escape delay")
     func loneEscape() async throws {
         let pty = try await startCheck()
-        pty.send(escape)
+        try pty.send(escape)
         _ = try await pty.waitForOutput(containing: "KEY escape", timeout: timeout)
-        pty.send("q")
+        try pty.send("q")
         #expect(try await pty.waitForExit(timeout: timeout) == 0)
     }
 
@@ -126,14 +129,14 @@ struct TerminalTests {
         let pty = try await startCheck()
         pty.resize(columns: 100, rows: 30)
         _ = try await pty.waitForOutput(containing: "READY 100x30", timeout: timeout)
-        pty.send("q")
+        try pty.send("q")
         #expect(try await pty.waitForExit(timeout: timeout) == 0)
     }
 
     @Test("Ctrl-C quits with status 0 and restores the terminal")
     func controlC() async throws {
         let pty = try await startCheck()
-        pty.send("\u{03}")
+        try pty.send("\u{03}")
         try await expectRestored(pty, ending: .exited(0))
     }
 
@@ -150,7 +153,7 @@ struct TerminalTests {
     @Test("A crash restores the terminal, then the process dies from its signal")
     func crash() async throws {
         let pty = try await startCheck()
-        pty.send("!")
+        try pty.send("!")
         // A Swift trap is a `brk` instruction on Apple silicon, which raises SIGTRAP.
         try await expectRestored(pty, ending: .signalled(SIGTRAP))
     }
@@ -163,7 +166,7 @@ struct TerminalTests {
         let job = pty.foregroundProcessGroup
         #expect(job != pty.processID, "mdpreview should run as its own foreground job")
 
-        pty.send("\u{1A}")
+        try pty.send("\u{1A}")
         let stopped = try await pty.waitForOutput(
             describedAs: "the leave sequences after the frame", timeout: timeout
         ) { output in
@@ -171,10 +174,12 @@ struct TerminalTests {
             return occursInOrder([cursorShown, alternateScreenOff], in: output, from: frame.upperBound)
         }
         try await pty.waitForStop(of: job, timeout: timeout)
-        #expect(pty.isInCanonicalEchoMode)
+        // No settings check here: bash puts back its own terminal modes when a job stops, so the
+        // pty's state now says nothing about what mdpreview restored. The orphaned-group test and
+        // the termination tests check the restore itself.
 
         // `fg` gives the job the terminal and sends it SIGCONT.
-        pty.send("fg\r")
+        try pty.send("fg\r")
         _ = try await pty.waitForOutput(
             describedAs: "a redraw after continuing", timeout: timeout
         ) { output in
@@ -184,11 +189,11 @@ struct TerminalTests {
         }
         #expect(!pty.isInCanonicalEchoMode)
 
-        pty.send("q")
+        try pty.send("q")
         let quitAt = pty.outputSoFar.utf8.count
         _ = try await pty.waitForOutput(containing: PseudoTerminal.shellPrompt, afterOffset: quitAt, timeout: timeout)
         #expect(pty.isInCanonicalEchoMode)
-        pty.send("exit\r")  // The shell exits with the job's status.
+        try pty.send("exit\r")  // The shell exits with the job's status.
         #expect(try await pty.waitForExit(timeout: timeout) == 0)
     }
 
@@ -198,11 +203,11 @@ struct TerminalTests {
         // the kernel discards the stop signal, exactly as it would for Ctrl-Z typed in such a group.
         let pty = try await startCheck()
         let before = pty.outputSoFar.utf8.count
-        pty.send("\u{1A}")
+        try pty.send("\u{1A}")
         let output = try await pty.waitForOutput(containing: "READY 80x24", afterOffset: before, timeout: timeout)
         let start = output.utf8.index(output.startIndex, offsetBy: before)
         #expect(occursInOrder([cursorShown, alternateScreenOff, alternateScreenOn, "READY 80x24"], in: output, from: start))
-        pty.send("q")
+        try pty.send("q")
         #expect(try await pty.waitForExit(timeout: timeout) == 0)
     }
 
@@ -214,7 +219,7 @@ struct TerminalTests {
         let before = pty.outputSoFar.utf8.count
         pty.signal(SIGCONT)
         _ = try await pty.waitForOutput(containing: "READY 80x24", afterOffset: before, timeout: timeout)
-        pty.send("q")
+        try pty.send("q")
         try await expectRestored(pty, ending: .exited(0))
     }
 
@@ -228,7 +233,7 @@ struct TerminalTests {
     func colourReport(environment: [String: String], expected: String) async throws {
         let pty = try await startCheck(environment: environment)
         _ = try await pty.waitForOutput(containing: expected, timeout: timeout)
-        pty.send("q")
+        try pty.send("q")
         #expect(try await pty.waitForExit(timeout: timeout) == 0)
     }
 
