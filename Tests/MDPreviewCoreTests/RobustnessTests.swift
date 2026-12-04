@@ -343,11 +343,12 @@ private func generatedDocument(lineCount: Int) -> Data {
     return Data(lines.joined(separator: "\n").utf8)
 }
 
-/// The fastest of three parses of `data`, in seconds.
+/// The fastest of five parses of `data`, in seconds. The best run is the one
+/// least disturbed by whatever else the machine is doing.
 private func fastestParse(_ data: Data) -> Double {
     let clock = ContinuousClock()
     var best = Duration.seconds(1_000)
-    for _ in 0..<3 {
+    for _ in 0..<5 {
         let elapsed = clock.measure { _ = MarkdownParser.parse(data) }
         best = min(best, elapsed)
     }
@@ -357,13 +358,15 @@ private func fastestParse(_ data: Data) -> Double {
 @Suite(.serialized) struct ParseSpeed {
     @Test func sixThousandLinesParseQuickly() {
         let seconds = fastestParse(generatedDocument(lineCount: 6_000))
-        #expect(seconds < 0.25, "took \(seconds) s")
+        // About 0.06 s idle in a debug build; the limit leaves eight times that.
+        #expect(seconds < 0.5, "took \(seconds) s")
     }
 
-    @Test func doublingTheSizeRoughlyDoublesTheTime() {
+    @Test func quadruplingTheSizeKeepsTheTimeLinear() {
+        // A 4x step against a threshold of 10, as below.
         let small = fastestParse(generatedDocument(lineCount: 6_000))
-        let large = fastestParse(generatedDocument(lineCount: 12_000))
-        #expect(large / small < 3, "6,000 lines: \(small) s, 12,000 lines: \(large) s")
+        let large = fastestParse(generatedDocument(lineCount: 24_000))
+        #expect(large / small < 10, "6,000 lines: \(small) s, 24,000 lines: \(large) s")
     }
 
     @Test func longCodeBlockAndParagraphParseInLinearTime() {
@@ -372,8 +375,10 @@ private func fastestParse(_ data: Data) -> Double {
             Data(("```\n" + String(repeating: "code line\n", count: lines) + "```\n\n"
                 + String(repeating: "paragraph line\n", count: lines)).utf8)
         }
+        // A 4x step against a threshold of 10: linear growth gives about 4 and
+        // quadratic about 16, leaving a wide margin for noise either way.
         let small = fastestParse(document(20_000))
-        let large = fastestParse(document(40_000))
-        #expect(large / small < 3, "20,000 lines: \(small) s, 40,000 lines: \(large) s")
+        let large = fastestParse(document(80_000))
+        #expect(large / small < 10, "20,000 lines: \(small) s, 80,000 lines: \(large) s")
     }
 }
