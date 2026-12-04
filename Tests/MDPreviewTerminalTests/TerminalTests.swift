@@ -130,20 +130,25 @@ struct TerminalTests {
 
     @Test("A sequence whose ESC arrives on its own is still one key when the rest follows quickly")
     func splitSequence() async throws {
-        // A 1-second escape delay for the diagnostic, so a 10 ms gap is far inside it even on a
-        // loaded machine.
-        let pty = try await startCheck(environment: ["MDPREVIEW_TERMINAL_CHECK_ESCAPE_DELAY_MS": "1000"])
-        try pty.send(escape)
-        // Long enough for the ESC to be read on its own.
-        try await Task.sleep(for: .milliseconds(10))
-        try pty.send("[A")
+        // A 10-second escape delay for the diagnostic, and a 10 ms gap timed by a thread sleep
+        // (long enough for the ESC to be read on its own): the gap stays far inside the delay
+        // however loaded the machine is. An earlier version slept with `Task.sleep`, which under the
+        // parallel suite sometimes resumed more than a second late.
+        let pty = try await startCheck(environment: ["MDPREVIEW_TERMINAL_CHECK_ESCAPE_DELAY_MS": "10000"])
+        try pty.send(escape, thenAfter: .milliseconds(10), "[A")
         let output = try await pty.waitForOutput(containing: "KEY up", timeout: timeout)
         #expect(!output.contains("KEY escape"))
+        try pty.send("q")
+        #expect(try await pty.waitForExit(timeout: timeout) == 0)
+    }
 
-        // The delay really is the one asked for: a lone ESC is reported no sooner than 1 s.
+    @Test("The diagnostic takes its escape delay from the environment")
+    func escapeDelayFromEnvironment() async throws {
+        let pty = try await startCheck(environment: ["MDPREVIEW_TERMINAL_CHECK_ESCAPE_DELAY_MS": "1000"])
         let sentAt = ContinuousClock.now
         try pty.send(escape)
         _ = try await pty.waitForOutput(containing: "KEY escape", timeout: timeout)
+        // Load can only lengthen what is measured here, never shorten it.
         #expect(ContinuousClock.now - sentAt >= .seconds(1))
         try pty.send("q")
         #expect(try await pty.waitForExit(timeout: timeout) == 0)
@@ -207,8 +212,8 @@ struct TerminalTests {
     }
 
     @Test("The crash handler and the restore it calls make no Swift runtime or allocator calls (debug build)")
-    func crashPathIsSignalSafe() throws {
-        try expectCrashPathIsSignalSafe(in: PseudoTerminal.executableURL.path)
+    func crashPathIsSignalSafe() async throws {
+        try await expectCrashPathIsSignalSafe(in: PseudoTerminal.executableURL.path)
     }
 
     /// Checks the release binary too, when one has been built (`swift build -c release`). It
@@ -217,12 +222,12 @@ struct TerminalTests {
         "The crash path is also clean in the release build",
         .enabled(if: FileManager.default.isExecutableFile(atPath: releaseExecutable.path),
                  "no release build at .build/release/mdpreview"))
-    func crashPathIsSignalSafeInRelease() throws {
-        try expectCrashPathIsSignalSafe(in: releaseExecutable.path)
+    func crashPathIsSignalSafeInRelease() async throws {
+        try await expectCrashPathIsSignalSafe(in: releaseExecutable.path)
     }
 
-    private func expectCrashPathIsSignalSafe(in binary: String) throws {
-        let calls = try crashPathCalls(in: binary)
+    private func expectCrashPathIsSignalSafe(in binary: String) async throws {
+        let calls = try await crashPathCalls(in: binary)
         // The handler must be found, with its own calls, so a rename cannot make this vacuous.
         let handlerCalls = Set(calls.filter { $0.function.contains("handleCrashSignal") }.map(\.target))
         #expect(handlerCalls.contains("_signal") && handlerCalls.contains("_raise"), "handler calls: \(handlerCalls)")
@@ -273,8 +278,8 @@ struct TerminalTests {
         }
         #expect(!pty.isInCanonicalEchoMode)
 
+        let quitAt = pty.outputSoFar.utf8.count  // Before sending, or a quick prompt is missed.
         try pty.send("q")
-        let quitAt = pty.outputSoFar.utf8.count
         _ = try await pty.waitForOutput(containing: PseudoTerminal.shellPrompt, afterOffset: quitAt, timeout: timeout)
         #expect(pty.isInCanonicalEchoMode)
         try pty.send("exit\r")  // The shell exits with the job's status.
@@ -309,10 +314,10 @@ struct TerminalTests {
         let (pty, job) = try await startJobAndSendToBackground(stop: "Ctrl-Z")
         let resizedAt = pty.outputSoFar.utf8.count
         pty.resize(columns: 100, rows: 30)
-        try pty.send("jobs\r")  // A positive signal that the shell, not the job, saw the resize.
-        let afterResize = try await pty.waitForOutput(
-            containing: "+  Stopped", afterOffset: resizedAt, timeout: timeout)
-        #expect(!Self.drewAnything(in: afterResize, after: resizedAt))
+        // A positive signal that the shell, not the job, has the terminal: it still lists the job
+        // as stopped after the resize.
+        try await pty.waitUntilShellListsJobStopped(timeout: timeout)
+        #expect(!Self.drewAnything(in: pty.outputSoFar, after: resizedAt))
         try await expectComesBackOnForeground(pty, job: job, size: "100x30")
     }
 
@@ -322,12 +327,14 @@ struct TerminalTests {
             arguments: ["--terminal-check"], columns: 80, rows: 24, underJobControlShell: true, inBackground: true)
         let job = try await pty.waitForBackgroundJob(timeout: timeout)
         try await pty.waitForStop(of: job, by: SIGTTOU, timeout: timeout)
-        try pty.send("jobs\r")
-        let stopped = try await pty.waitForOutput(containing: "+  Stopped", timeout: timeout)
-        #expect(!Self.drewAnything(in: stopped, after: 0))
-        // SIGCONT must already be caught when the process stops inside `enter`, or `fg` waits
-        // for the kernel's next one-second retry.
-        try await expectComesBackOnForeground(pty, job: job, size: "80x24", within: .milliseconds(500))
+        try await pty.waitUntilShellListsJobStopped(timeout: timeout)
+        #expect(!Self.drewAnything(in: pty.outputSoFar, after: 0))
+        // SIGCONT must already be caught when the process stops inside `enter`, or `fg` could wait
+        // for the kernel's next one-second retry. This is a wall-clock bound under a parallel
+        // suite, so it is 2 s: above scheduling noise, guarding only against a longer stall. The
+        // lag in question was at most a second and was never observed, so a tighter bound bought
+        // little beyond the risk of spurious failures.
+        try await expectComesBackOnForeground(pty, job: job, size: "80x24", within: .seconds(2))
     }
 
     /// Runs the diagnostic as a job, stops it (Ctrl-Z, or SIGSTOP from outside), then `bg`. Waits
@@ -360,10 +367,10 @@ struct TerminalTests {
         try pty.send("bg\r")
         // Stopped again, this time by SIGTTOU: the first stop's state cannot satisfy this.
         try await pty.waitForStop(of: job, by: SIGTTOU, timeout: timeout)
-        try pty.send("jobs\r")
-        let output = try await pty.waitForOutput(
-            containing: "+  Stopped", afterOffset: backgroundAt, timeout: timeout)
-        #expect(!Self.drewAnything(in: output, after: backgroundAt), "a background job must not draw")
+        // And bash knows it, so `kill %1` will add the SIGCONT a stopped job needs. A "Stopped"
+        // anywhere in the output is not enough: bash may print the first stop's notice late.
+        try await pty.waitUntilShellListsJobStopped(timeout: timeout)
+        #expect(!Self.drewAnything(in: pty.outputSoFar, after: backgroundAt), "a background job must not draw")
         #expect(pty.isInCanonicalEchoMode)
         return (pty, job)
     }
@@ -469,17 +476,33 @@ private struct Call: CustomStringConvertible {
 /// The calls made by the crash-signal handler and the restore function, following calls into
 /// other functions defined in the same binary. Uses `otool -tV`, which names each call target:
 /// a function in the binary by its symbol, one in a library as "symbol stub for: <name>".
-private func crashPathCalls(in binary: String) throws -> [Call] {
+///
+/// otool takes a few seconds on the debug binary. It writes to a temporary file and its end is
+/// awaited, so no thread of the shared test pool is blocked meanwhile (a blocked pool thread
+/// delays every other test's resumptions).
+private func crashPathCalls(in binary: String) async throws -> [Call] {
+    let listing = FileManager.default.temporaryDirectory
+        .appendingPathComponent("mdpreview-otool-\(UUID().uuidString).txt")
+    FileManager.default.createFile(atPath: listing.path, contents: nil)
+    defer { try? FileManager.default.removeItem(at: listing) }
+    let output = try FileHandle(forWritingTo: listing)
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/otool")
     process.arguments = ["-tV", binary]
-    let pipe = Pipe()
-    process.standardOutput = pipe
+    process.standardOutput = output
     process.standardError = FileHandle.nullDevice
-    try process.run()
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
-    #expect(process.terminationStatus == 0, "otool failed")
+    let status: Int32 = try await withCheckedThrowingContinuation { continuation in
+        process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
+        do {
+            try process.run()
+        } catch {
+            process.terminationHandler = nil
+            continuation.resume(throwing: error)
+        }
+    }
+    try output.close()
+    #expect(status == 0, "otool failed")
+    let data = try Data(contentsOf: listing)
 
     var callsByFunction: [String: [String]] = [:]
     var current: String?

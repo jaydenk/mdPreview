@@ -27,8 +27,10 @@ struct PseudoTerminalTests {
         let pty = try PseudoTerminal(
             arguments: ["--terminal-check"], columns: 80, rows: 24, underJobControlShell: true)
         _ = try await pty.waitForOutput(containing: "READY 80x24", timeout: timeout)
-        try pty.send("q")
+        // Note the offset before sending: under load the job can quit and bash print its prompt
+        // before the next statement runs, and an offset taken after that would skip the prompt.
         let quitAt = pty.outputSoFar.utf8.count
+        try pty.send("q")
         _ = try await pty.waitForOutput(containing: PseudoTerminal.shellPrompt, afterOffset: quitAt, timeout: timeout)
         try pty.send(#"echo "home=[$HOME] history=[$HISTFILE]"\#r"#)
         let output = try await pty.waitForOutput(containing: "home=[/", timeout: timeout)
@@ -66,33 +68,118 @@ struct PseudoTerminalTests {
         #expect(pty.settingsDifferencesFromInitial.isEmpty)
     }
 
-    // MARK: - Signal-target guard
-
-    /// IDs that must never be signalled: `kill(-1, …)` signals every process the user owns, 0 the
-    /// caller's own group, and the test process must never signal itself or its group.
     @Test(
-        "The guard refuses unsafe process and group IDs",
-        arguments: [0, 1, -1, getpid(), getpgrp()] as [pid_t])
-    func guardRefusesUnsafeIDs(id: pid_t) {
-        #expect(PseudoTerminal.signalRefusal(for: id) != nil)
+        "Only a complete job line, at a line start or after the prompt, gives a job pid",
+        arguments: [
+            ("[1] 4321\r\n", "4321"),
+            ("x\r\n[1] 4321\r\n", "4321"),
+            ("\(PseudoTerminal.shellPrompt)[1] 4321\r\n", "4321"),
+            ("bash-3.2$ \(PseudoTerminal.shellPrompt)[1] 4321\r\n", "4321"),
+            ("bash-3.2$ [1] 4321\r\n", nil),
+            ("[1] 43", nil),
+            ("[1] 4321", nil),
+            ("foo [1] 23\r\n", nil),
+        ] as [(String, String?)])
+    func jobAnnouncementParsing(text: String, expected: String?) {
+        #expect(PseudoTerminal.announcedJob(in: text) == expected)
     }
 
-    @Test("Nothing is signalled for an unsafe or foreign ID, and an issue is recorded")
-    func guardSendsNothing() async throws {
+    // MARK: - Signal-target guard
+
+    /// IDs no helper may ever signal: `kill(-1, …)` signals every process the user owns, 0 the
+    /// caller's own group, and the test process must never signal itself or its group.
+    @Test(
+        "The static rule refuses unsafe process and group IDs",
+        arguments: [0, 1, -1, Int32.min, getpid(), getpgrp()] as [pid_t])
+    func unsafeIDsAreRefused(id: pid_t) {
+        #expect(PseudoTerminal.unsafeIDRefusal(for: id) != nil)
+    }
+
+    @Test("The guard allows only the helper's own live child, and refuses everything else")
+    func refusalRules() async throws {
         let pty = try PseudoTerminal(arguments: ["--terminal-check"], columns: 80, rows: 24)
+        let other = try PseudoTerminal(arguments: ["--terminal-check"], columns: 80, rows: 24)
         _ = try await pty.waitForOutput(containing: "READY 80x24", timeout: timeout)
-        // Signal 0 only checks that the target exists, so a broken guard would still harm nothing.
-        for id in [0, 1, -1, getpid(), getpgrp(), getppid()] as [pid_t] {
-            withKnownIssue("refused: \(id)") {
-                #expect(!pty.sendSignal(0, toGroup: id))
-            }
-            withKnownIssue("refused: \(id)") {
-                #expect(!pty.sendSignal(0, toProcess: id))
-            }
+        for id in [0, 1, -1, Int32.min, getpid(), getpgrp(), getppid()] as [pid_t] {
+            #expect(pty.refusal(for: id) != nil, "\(id) should be refused")
         }
-        // The helper's own child is allowed.
-        #expect(pty.sendSignal(0, toProcess: pty.processID))
+        // An ordinary, live process this helper did not obtain: another helper's child.
+        #expect(pty.refusal(for: other.processID)?.contains("not obtained") == true)
+        #expect(pty.refusal(for: pty.processID) == nil)
+
         try pty.send("q")
         _ = try await pty.waitForExit(timeout: timeout)
+        #expect(pty.refusal(for: pty.processID)?.contains("reaped") == true)
+    }
+
+    @Test("A job that has ended is refused: it is no longer in the helper's session")
+    func endedJobIsRefused() async throws {
+        let pty = try PseudoTerminal(
+            arguments: ["--terminal-check"], columns: 80, rows: 24, underJobControlShell: true)
+        _ = try await pty.waitForOutput(containing: "READY 80x24", timeout: timeout)
+        let job = pty.foregroundProcessGroup
+        #expect(job != pty.processID)
+        #expect(pty.refusal(for: job) == nil, "a running job of this helper may be signalled")
+        try pty.send("q")
+        try await pty.waitForProcessToEnd(job, timeout: timeout)
+        #expect(pty.refusal(for: job)?.contains("session") == true)
+        try pty.send("exit\r")
+        _ = try await pty.waitForExit(timeout: timeout)
+    }
+
+    @Test("A refused ID never reaches the signal sender; a permitted one does")
+    func refusedIDsAreNotSent() async throws {
+        let pty = try PseudoTerminal(arguments: ["--terminal-check"], columns: 80, rows: 24)
+        _ = try await pty.waitForOutput(containing: "READY 80x24", timeout: timeout)
+        let sent = SentSignals()
+        pty.signalSender = { id, signal in
+            sent.append(id, signal)
+            return 0
+        }
+        var refusals = 0
+        for id in [0, 1, -1, Int32.min, getpid(), getpgrp(), getppid()] as [pid_t] {
+            for asGroup in [false, true] {
+                #expect(!pty.attemptSignal(SIGKILL, to: id, asGroup: asGroup) { _ in refusals += 1 })
+            }
+        }
+        #expect(sent.all.isEmpty, "nothing should be sent for a refused ID: \(sent.all)")
+        #expect(refusals == 14)
+
+        #expect(pty.attemptSignal(SIGUSR2, to: pty.processID, asGroup: false) { _ in refusals += 1 })
+        #expect(sent.all.map(\.id) == [pty.processID] && sent.all.map(\.signal) == [SIGUSR2])
+        pty.signalSender = { kill($0, $1) }
+        try pty.send("q")
+        _ = try await pty.waitForExit(timeout: timeout)
+    }
+
+    @Test("A refusal records a test issue")
+    func refusalRecordsAnIssue() async throws {
+        let pty = try PseudoTerminal(arguments: ["--terminal-check"], columns: 80, rows: 24)
+        _ = try await pty.waitForOutput(containing: "READY 80x24", timeout: timeout)
+        withKnownIssue {
+            _ = pty.sendSignal(0, toProcess: 1)  // Signal 0 harms nothing even if the guard broke.
+        } matching: { issue in
+            issue.comments.contains { $0.rawValue.hasPrefix(PseudoTerminal.refusalCommentPrefix) }
+        }
+        try pty.send("q")
+        _ = try await pty.waitForExit(timeout: timeout)
+    }
+}
+
+/// Signals handed to a test's replacement signal sender.
+private final class SentSignals: @unchecked Sendable {
+    private let lock = NSLock()
+    private var signals: [(id: pid_t, signal: Int32)] = []
+
+    func append(_ id: pid_t, _ signal: Int32) {
+        lock.lock()
+        signals.append((id, signal))
+        lock.unlock()
+    }
+
+    var all: [(id: pid_t, signal: Int32)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return signals
     }
 }

@@ -214,9 +214,10 @@ final class PseudoTerminal: @unchecked Sendable {
         let groups = jobGroups
         let ended = termination != nil
         processLock.unlock()
-        for group in groups { sendSignal(SIGKILL, toGroup: group) }
+        // Silently skip refusals here: a job that has already ended is refused by design.
+        for group in groups { _ = attemptSignal(SIGKILL, to: group, asGroup: true) { _ in } }
         if !ended {
-            sendSignal(SIGKILL, toProcess: processID)
+            _ = attemptSignal(SIGKILL, to: processID, asGroup: false) { _ in }
             var status: Int32 = 0
             while waitpid(processID, &status, 0) == -1 && errno == EINTR {}
         }
@@ -253,6 +254,18 @@ final class PseudoTerminal: @unchecked Sendable {
         }
     }
 
+    /// Types `first`, waits `gap`, then types `second`. The gap is a sleep of the calling thread,
+    /// timed by the kernel, not a task suspension: under a parallel suite a suspended task can
+    /// resume much later than asked, which would turn a short gap into a long one.
+    func send(_ first: String, thenAfter gap: Duration, _ second: String) throws {
+        try send(first)
+        let (seconds, attoseconds) = gap.components
+        var interval = timespec(tv_sec: Int(seconds), tv_nsec: Int(attoseconds / 1_000_000_000))
+        var remaining = timespec()
+        while nanosleep(&interval, &remaining) == -1 && errno == EINTR { interval = remaining }
+        try send(second)
+    }
+
     func resize(columns: Int, rows: Int) {
         var size = winsize(ws_row: UInt16(rows), ws_col: UInt16(columns), ws_xpixel: 0, ws_ypixel: 0)
         _ = ioctl(primary, TIOCSWINSZ, &size)
@@ -265,50 +278,72 @@ final class PseudoTerminal: @unchecked Sendable {
 
     // MARK: - Signalling safely
 
-    /// Why signalling `id` (as a process or a process group) would be unsafe, or nil if it may be.
-    /// `kill(-1, …)` signals every process the user owns and `kill(0, …)` the caller's own group,
-    /// so anything 1 or below is refused, as are the test process and its group.
-    static func signalRefusal(for id: pid_t) -> String? {
+    /// The function that delivers a signal, with `kill` semantics (a negative ID names a process
+    /// group). Tests replace it to check the guard without signalling anything; set it before use.
+    var signalSender: @Sendable (pid_t, Int32) -> Int32 = { kill($0, $1) }
+
+    /// Why signalling `id` would be unsafe whatever its origin, or nil. `kill(-1, …)` signals
+    /// every process the user owns and `kill(0, …)` the caller's own group, so anything 1 or below
+    /// is refused, as are the test process and its group. The exit hook uses this rule alone.
+    static func unsafeIDRefusal(for id: pid_t) -> String? {
         if id <= 1 { return "\(id) does not name one process or group" }
         if id == getpid() { return "\(id) is the test process" }
         if id == getpgrp() { return "\(id) is the test process's group" }
         return nil
     }
 
-    /// Sends `signal` to process `id` if the guard allows it: a safe ID that this helper obtained
-    /// itself, and not its own child once reaped (the pid may then belong to anything). Otherwise
-    /// records a test issue, sends nothing and returns false.
+    /// Why this helper must not signal `id` (as a process, or as the group it leads), or nil if it
+    /// may. All of these must hold:
+    /// - the ID is safe (`unsafeIDRefusal`);
+    /// - this helper obtained it itself: its own child, the pty's foreground job, or the pid from a
+    ///   complete "[1] <pid>" line;
+    /// - it is not the child after it has been reaped (the pid may then belong to anything);
+    /// - it is still in the child's session (`getsid(id) == processID`), so a job that has ended
+    ///   and whose ID was reused by an unrelated process is never signalled.
+    func refusal(for id: pid_t) -> String? {
+        if let unsafe = Self.unsafeIDRefusal(for: id) { return unsafe }
+        processLock.lock()
+        let known = signallable.contains(id)
+        let reaped = id == processID && termination != nil
+        processLock.unlock()
+        if !known { return "\(id) was not obtained by this helper" }
+        if reaped { return "\(id) is this helper's child and has been reaped" }
+        if getsid(id) != processID { return "\(id) is no longer in this helper's session" }
+        return nil
+    }
+
+    /// Sends `signal` to process `id`, or to the group it leads, through `signalSender`, if
+    /// `refusal(for:)` allows it. Otherwise calls `onRefusal` with the reason and sends nothing.
+    func attemptSignal(
+        _ signal: Int32, to id: pid_t, asGroup: Bool, onRefusal: (String) -> Void
+    ) -> Bool {
+        if let refusal = refusal(for: id) {
+            onRefusal(refusal)
+            return false
+        }
+        return signalSender(asGroup ? -id : id, signal) == 0
+    }
+
+    /// The comment a refusal records as a test issue starts with this.
+    static let refusalCommentPrefix = "refused to signal: "
+
+    /// Sends `signal` to process `id` if the guard allows it; otherwise records a test issue,
+    /// sends nothing and returns false.
     @discardableResult
     func sendSignal(_ signal: Int32, toProcess id: pid_t) -> Bool {
-        guard let target = permittedTarget(id) else { return false }
-        return kill(target, signal) == 0
+        attemptSignal(signal, to: id, asGroup: false) { Issue.record("\(Self.refusalCommentPrefix)\($0)") }
     }
 
     /// As `sendSignal(_:toProcess:)`, for the whole process group `id`.
     @discardableResult
     func sendSignal(_ signal: Int32, toGroup id: pid_t) -> Bool {
-        guard let target = permittedTarget(id) else { return false }
-        return kill(-target, signal) == 0
-    }
-
-    private func permittedTarget(_ id: pid_t) -> pid_t? {
-        processLock.lock()
-        let known = signallable.contains(id)
-        let reaped = id == processID && termination != nil
-        processLock.unlock()
-        let refusal = Self.signalRefusal(for: id)
-            ?? (known ? nil : "\(id) was not obtained by this helper")
-        if let refusal {
-            Issue.record("refused to signal: \(refusal)")
-            return nil
-        }
-        return reaped ? nil : id
+        attemptSignal(signal, to: id, asGroup: true) { Issue.record("\(Self.refusalCommentPrefix)\($0)") }
     }
 
     /// Records a job's process group, after checking it, so it may be signalled and is killed
     /// with everything else when this object is released.
     private func recordJob(_ group: pid_t) {
-        guard Self.signalRefusal(for: group) == nil, group != processID else { return }
+        guard Self.unsafeIDRefusal(for: group) == nil, group != processID else { return }
         processLock.lock()
         jobGroups.insert(group)
         signallable.insert(group)
@@ -354,18 +389,51 @@ final class PseudoTerminal: @unchecked Sendable {
         return group
     }
 
-    /// Waits for bash's announcement of a background job, "[1] <pid>", and returns the pid
-    /// (which leads the job's process group). Only a complete line counts, so a number cut off
-    /// mid-way by a split read can never be taken for a pid.
-    func waitForBackgroundJob(timeout: Duration) async throws -> pid_t {
-        let pattern = #"\[1\] ([0-9]+)\r\n"#
-        let output = try await waitForOutput(describedAs: "a complete job announcement line", timeout: timeout) {
-            $0.range(of: pattern, options: .regularExpression) != nil
+    /// Asks the job-control shell `jobs` until its answer lists the current job as stopped, so the
+    /// shell itself knows (bash's `kill %1` adds the SIGCONT a stopped job needs only if it does).
+    /// Only the answer to each `jobs` is read: the text from just before the command is typed to the
+    /// next prompt, which must say "Stopped" and not "Running". A stop notification bash printed
+    /// earlier, or a stale one, cannot satisfy it.
+    func waitUntilShellListsJobStopped(timeout: Duration) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            let askedAt = outputSoFar.utf8.count
+            try send("jobs\r")
+            let output = try await waitForOutput(
+                containing: Self.shellPrompt, afterOffset: askedAt, timeout: deadline - ContinuousClock.now)
+            let utf8 = output.utf8
+            let answer = output[utf8.index(utf8.startIndex, offsetBy: askedAt)...]
+            let reply = answer.range(of: Self.shellPrompt).map { answer[..<$0.lowerBound] } ?? answer
+            if reply.contains("+  Stopped") && !reply.contains("Running") { return }
+            guard ContinuousClock.now < deadline else {
+                throw PseudoTerminalError.timedOut("the shell to list the job as stopped", output: output)
+            }
+            try await Task.sleep(for: .milliseconds(20))
         }
-        let line = try #require(output.range(of: pattern, options: .regularExpression))
-        let digits = output[line].dropFirst(4).prefix { $0.isNumber }
-        let job = try #require(pid_t(digits))
-        if let refusal = Self.signalRefusal(for: job) {
+    }
+
+    /// The digits of the first complete "[1] <pid>" line in `text`: at the start of a line, or
+    /// right after this helper's own prompt (where bash prints it when the command was typed
+    /// ahead, after whatever prompts came first on that line), and ended by the line ending.
+    static func announcedJob(in text: String) -> String? {
+        let pattern = #"(?m)(?:^|"# + NSRegularExpression.escapedPattern(for: shellPrompt) + #")\[1\] ([0-9]+)\r\n"#
+        guard let expression = try? NSRegularExpression(pattern: pattern),
+            let match = expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+            let digits = Range(match.range(at: 1), in: text)
+        else { return nil }
+        return String(text[digits])
+    }
+
+    /// Waits for bash's announcement of a background job, "[1] <pid>", and returns the pid
+    /// (which leads the job's process group). Only a complete line counts, from its start (or the
+    /// helper's prompt) to its end, so neither a number cut off mid-way by a split read nor
+    /// "[1] <n>" inside other text can be taken for a pid.
+    func waitForBackgroundJob(timeout: Duration) async throws -> pid_t {
+        let output = try await waitForOutput(describedAs: "a complete job announcement line", timeout: timeout) {
+            Self.announcedJob(in: $0) != nil
+        }
+        let job = try #require(Self.announcedJob(in: output).flatMap { pid_t($0) })
+        if let refusal = Self.unsafeIDRefusal(for: job) {
             throw PseudoTerminalError.unsafeJob(refusal)
         }
         recordJob(job)
@@ -502,7 +570,11 @@ final class PseudoTerminal: @unchecked Sendable {
                 return (termination, String(decoding: errorOutput, as: UTF8.self))
             }
             if ContinuousClock.now >= deadline {
-                if signalRefusal(for: processID) == nil { kill(processID, SIGKILL) }
+                if let refusal = unsafeIDRefusal(for: processID) {
+                    Issue.record("\(refusalCommentPrefix)\(refusal)")
+                } else {
+                    kill(processID, SIGKILL)
+                }
                 while waitpid(processID, &status, 0) == -1 && errno == EINTR {}
                 throw PseudoTerminalError.timedOut("mdpreview without a terminal to end", output: "")
             }
@@ -657,7 +729,7 @@ private enum LeftoverCleanup {
         lock.lock()
         defer { lock.unlock() }
         // Only children this helper spawned are registered; the guard is checked again anyway.
-        for process in processes where PseudoTerminal.signalRefusal(for: process) == nil { kill(process, SIGKILL) }
+        for process in processes where PseudoTerminal.unsafeIDRefusal(for: process) == nil { kill(process, SIGKILL) }
         for home in homes { try? FileManager.default.removeItem(at: home) }
     }
 }
