@@ -22,6 +22,9 @@ public struct Heading: Sendable, Equatable {
 /// Gives each heading of one document its anchor, following GitHub's rule.
 struct AnchorGenerator {
     private var used: Set<String> = []
+    /// For each slug already used, the suffix to try next. Suffixes below it
+    /// are taken, so many headings with the same text cost linear time.
+    private var nextSuffix: [String: Int] = [:]
 
     /// The anchor for the next heading with plain text `text`: the text
     /// lowercased, every character that is not a letter, a number, a space,
@@ -31,10 +34,15 @@ struct AnchorGenerator {
     mutating func anchor(for text: String) -> String {
         let base = Self.slug(text)
         var anchor = base
-        var suffix = 0
-        while used.contains(anchor) {
-            suffix += 1
-            anchor = "\(base)-\(suffix)"
+        if used.contains(base) {
+            // A heading whose own text ends in `-n` may hold a suffixed slot
+            // already, so each candidate is still checked.
+            var suffix = nextSuffix[base, default: 1]
+            repeat {
+                anchor = "\(base)-\(suffix)"
+                suffix += 1
+            } while used.contains(anchor)
+            nextSuffix[base] = suffix
         }
         used.insert(anchor)
         return anchor

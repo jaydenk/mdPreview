@@ -57,6 +57,23 @@ struct LineIndex {
         return low
     }
 
+    /// Like `line(atOffset:)`, but first tries the line `hint` and the one
+    /// after it, which is constant time when offsets are looked up roughly in
+    /// order, as md4c reports them. Any hint gives the same answer.
+    func line(atOffset offset: Int, near hint: Int) -> Int {
+        let offset = min(max(offset, 0), byteCount)
+        if hint >= 1, hint <= starts.count, starts[hint - 1] <= offset {
+            if hint == starts.count || offset < starts[hint] {
+                return hint
+            }
+            // Here offset >= starts[hint], so the next line starts at or before it.
+            if hint + 1 == starts.count || offset < starts[hint + 1] {
+                return hint + 1
+            }
+        }
+        return line(atOffset: offset)
+    }
+
     /// The byte range of the line that `offset` falls on, without its line
     /// ending.
     func lineRange(containing offset: Int) -> Range<Int> {

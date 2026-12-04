@@ -19,6 +19,8 @@ swift build
 swift test
 ```
 
+To also parse every `.md` file under a folder of your own and check the parser's invariants on each, set `MDPREVIEW_CORPUS`: `MDPREVIEW_CORPUS=~/Documents swift test --filter corpus` (the test is skipped when the variable is unset, and it only reads).
+
 Requires macOS 27 and Swift 6.2 or later.
 
 ## Licence

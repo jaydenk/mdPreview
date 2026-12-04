@@ -182,6 +182,7 @@ private let sectionsFixture = """
     #expect(b.rolledUpTasks == 4..<5)
     #expect(document.tasks.map(\.headingIndex) == [nil, 0, 1, 1, 3])
     #expect(document.tasks[2].headingIndex == 1)
+    #expect(listItemTaskIndices(document.blocks) == Array(0..<document.tasks.count))
 
     let sectionProgress = document.progress(in: a.rolledUpTasks)
     #expect(sectionProgress.done == 2)
@@ -189,6 +190,14 @@ private let sectionsFixture = """
     let progress = document.progress
     #expect(progress.done == 2)
     #expect(progress.total == 5)
+}
+
+@Test func progressIgnoresIndicesOutsideTheTasks() {
+    let document = parse(sectionsFixture)
+    // Tasks 3 and 4 exist (one checked); 5 to 9 do not.
+    #expect(document.progress(in: 3..<10) == (done: 1, total: 2))
+    #expect(document.progress(in: 7..<10) == (done: 0, total: 0))
+    #expect(parse("text\n").progress(in: 0..<3) == (done: 0, total: 0))
 }
 
 @Test func stopsInterleaveHeadingsAndTasks() {

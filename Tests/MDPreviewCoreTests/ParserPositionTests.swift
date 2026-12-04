@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import CMD4C
 @testable import MDPreviewCore
 
 // MARK: - Helpers
@@ -183,4 +184,67 @@ func anchorRule(text: String, anchor: String) {
 
 @Test func punctuationOnlyHeadingsGetUniqueAnchors() {
     #expect(parse("# !!!\n\n# ???\n\n# ...\n").headings.map(\.anchor) == ["", "-1", "-2"])
+}
+
+@Test func lineIndexHintNeverChangesTheAnswer() {
+    let text = "a\n\nbc\r\nd\re\n"
+    let index = lineIndex(text)
+    for offset in -1...(text.utf8.count + 1) {
+        for hint in -1...(index.lineCount + 2) {
+            #expect(index.line(atOffset: offset, near: hint) == index.line(atOffset: offset), "offset \(offset), hint \(hint)")
+        }
+    }
+}
+
+@Test func fenceInfoWithEscapesOrEntitiesGivesTheFenceLine() {
+    // md4c copies such an info string into its own buffer, outside the source.
+    #expect(outline(parse("text\n\n```c\\+\ncode\n```\n").blocks) == ["paragraph@1", "codeBlock@3"])
+    #expect(outline(parse("text\n\n```c&amp;\ncode\n```\n").blocks) == ["paragraph@1", "codeBlock@3"])
+}
+
+@Test func containerTakesTheLineOfAFirstChildWithoutText() {
+    #expect(outline(parse("> ***\n> text\n").blocks) == ["blockQuote@1", "thematicBreak@1", "paragraph@2"])
+}
+
+@Test func emptyTableCellsShareTheirRowsLine() {
+    let markdown = "| a | b | c |\n|---|---|---|\n| 1 |\n| 1 | 2 | 3 |\n"
+    #expect(outline(parse(markdown).blocks) == [
+        "table@1",
+        "tableRow@1", "tableCell@1", "tableCell@1", "tableCell@1",
+        "tableRow@3", "tableCell@3", "tableCell@3", "tableCell@3",
+        "tableRow@4", "tableCell@4", "tableCell@4", "tableCell@4",
+    ])
+}
+
+@Test func detachedBuilderNoLongerReadsTheSource() {
+    let bytes = Array("one\ntwo\nthree\n".utf8)
+    bytes.withUnsafeBufferPointer { source in
+        let lineThree = UnsafeBufferPointer(rebasing: source[8..<13])
+        func build(detaching: Bool) -> [String] {
+            let builder = ModelBuilder(source: source)
+            if detaching {
+                builder.detachSource()
+            }
+            builder.enterBlock(MD_BLOCK_DOC, nil)
+            builder.enterBlock(MD_BLOCK_P, nil)
+            builder.text(MD_TEXT_NORMAL, lineThree)
+            return outline(builder.finish().blocks)
+        }
+        #expect(build(detaching: false) == ["paragraph@3"])
+        // Detached, the pointer counts as outside the source: no line from it.
+        #expect(build(detaching: true) == ["paragraph@1"])
+    }
+}
+
+@Test func suffixSearchSkipsSlotsTakenByLiteralHeadings() {
+    #expect(parse("# a\n# a-1\n# a\n").headings.map(\.anchor) == ["a", "a-1", "a-2"])
+    #expect(parse("# a-1\n# a\n# a\n# a\n").headings.map(\.anchor) == ["a-1", "a", "a-2", "a-3"])
+}
+
+@Test func manyIdenticalHeadingsGetAnchorsInLinearTime() {
+    let data = Data(String(repeating: "# Same\n", count: 50_000).utf8)
+    var document: Document?
+    let elapsed = ContinuousClock().measure { document = MarkdownParser.parse(data) }
+    #expect(elapsed < .seconds(2), "took \(elapsed)")
+    #expect(document?.headings.last?.anchor == "same-49999")
 }

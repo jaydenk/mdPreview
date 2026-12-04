@@ -15,15 +15,33 @@ import CMD4C
 /// first such pointer seen while it is open: usually its first text, the
 /// mark of a task item, or the info string of a code fence. A fenced code
 /// block resolved by its text takes the line of its opening fence instead.
+///
 /// A block left without any, such as a thematic break or an empty item, is
 /// given one line past the later of the last text seen and its previous
-/// sibling. That is an approximation: blank lines before such a block are
-/// not counted.
+/// sibling; an empty table cell takes the line of the cell before it, or of
+/// its row. Open blocks around it that are still without a line take the
+/// same line, so a container never starts after its first child. That is an
+/// approximation: blank lines before such a block are not counted.
 ///
 /// A task item comes from the detail md4c gives on entering a list item:
 /// md4c recognises the `[ ]`, `[x]` or `[X]` and reports the offset of its
 /// mark. Each task belongs to the most recent heading entered before it.
+///
+/// md4c may be handed the source without a leading prefix (a byte-order
+/// mark). Its offsets are then relative to the parsed part and are moved back
+/// by the prefix length, so every offset and line refers to the whole source.
+///
+/// Nesting is capped at `maximumDepth`, because a value nested thousands deep
+/// overflows the stack when it is compared or destroyed. A list, list item or
+/// block quote nested deeper is transparent, and so is an emphasis, strong,
+/// strikethrough or link span: the contents are kept, the wrapper is dropped.
+/// A task in a list item dropped this way is still in `tasks`, but no block
+/// refers to it.
 final class ModelBuilder {
+    /// The deepest nesting of container blocks, and separately of spans,
+    /// that the model keeps.
+    static let maximumDepth = 256
+
     /// md4c's callbacks, forwarding to the `ModelBuilder` passed as `userdata`.
     static func makeParser(flags: UInt32) -> MD_PARSER {
         MD_PARSER(
@@ -58,22 +76,43 @@ final class ModelBuilder {
         )
     }
 
-    init(source: UnsafeBufferPointer<UInt8>) {
+    /// `source` is the whole input; md4c parses it from `skippedPrefix` on.
+    init(source: UnsafeBufferPointer<UInt8>, skippedPrefix: Int = 0) {
         self.source = source
+        self.skippedPrefix = skippedPrefix
         sourceStart = source.baseAddress.map { UInt(bitPattern: $0) } ?? 0
         sourceCount = source.count
+        byteCount = source.count
         lineIndex = LineIndex(source)
+        isValidUTF8 = source.isEmpty || (try? UTF8Span(validating: source.span)) != nil
+    }
+
+    /// Forgets the source buffer. Call when md4c returns and before the
+    /// buffer is freed: from then on nothing can read it, and pointers md4c
+    /// might still hand back count as outside the source.
+    func detachSource() {
+        source = UnsafeBufferPointer(start: nil, count: 0)
+        sourceStart = 0
+        sourceCount = 0
     }
 
     // MARK: State
 
-    /// The buffer being parsed. Read only from md4c's callbacks, which run
-    /// while the buffer is alive; the builder may outlive it.
-    private let source: UnsafeBufferPointer<UInt8>
+    /// The buffer being parsed, until `detachSource()`. Read only from md4c's
+    /// callbacks, which run while the buffer is alive.
+    private var source: UnsafeBufferPointer<UInt8>
     /// The address and size of `source`, compared with md4c's pointers.
-    private let sourceStart: UInt
-    private let sourceCount: Int
+    private var sourceStart: UInt
+    private var sourceCount: Int
+    /// The bytes before the part md4c parses, added to md4c's offsets.
+    private let skippedPrefix: Int
+    private let byteCount: Int
+    private let isValidUTF8: Bool
     private let lineIndex: LineIndex
+    /// How many lists, list items and block quotes are open, and how many
+    /// emphasis, strong, strikethrough and link spans; see `maximumDepth`.
+    private var containerDepth = 0
+    private var nestingSpanDepth = 0
     /// The line of the last pointer into the source md4c handed back.
     private var lastLine = 0
     private var headings: [Heading] = []
@@ -94,7 +133,7 @@ final class ModelBuilder {
 
     func enterBlock(_ type: MD_BLOCKTYPE, _ detail: UnsafeMutableRawPointer?) {
         closeImplicitParagraph()
-        let kind: BlockFrame.Kind
+        var kind: BlockFrame.Kind
         switch type {
         case MD_BLOCK_P:
             kind = .paragraph
@@ -140,12 +179,19 @@ final class ModelBuilder {
         default:
             kind = .container
         }
+        if kind.isNestingContainer {
+            if containerDepth < Self.maximumDepth {
+                containerDepth += 1
+            } else {
+                kind = .container
+            }
+        }
         blocks.append(BlockFrame(kind: kind))
 
         // The mark of a task item and the info string of a code fence lie on
         // the block's first line, whether or not any text follows.
         if type == MD_BLOCK_LI, let item = detail?.load(as: MD_BLOCK_LI_DETAIL.self), item.is_task != 0 {
-            resolveOpenBlocks(atOffset: Int(item.task_mark_offset))
+            resolveOpenBlocks(atOffset: Int(item.task_mark_offset) + skippedPrefix)
         } else if type == MD_BLOCK_CODE, let info = detail?.load(as: MD_BLOCK_CODE_DETAIL.self).info,
                   let offset = sourceOffset(of: info.text) {
             resolveOpenBlocks(atOffset: offset)
@@ -165,7 +211,7 @@ final class ModelBuilder {
         if spans.isEmpty {
             openImplicitParagraphIfNeeded()
         }
-        let kind: SpanFrame.Kind
+        var kind: SpanFrame.Kind
         switch type {
         case MD_SPAN_EM:
             kind = .emphasis
@@ -184,6 +230,13 @@ final class ModelBuilder {
         default:
             kind = .transparent
         }
+        if kind.isNesting {
+            if nestingSpanDepth < Self.maximumDepth {
+                nestingSpanDepth += 1
+            } else {
+                kind = .transparent
+            }
+        }
         spans.append(SpanFrame(kind: kind))
     }
 
@@ -196,13 +249,14 @@ final class ModelBuilder {
             appendText(type, bytes)
             return
         }
-        let line = lineIndex.line(atOffset: offset)
+        let line = lineIndex.line(atOffset: offset, near: lastLine)
         var startLine = line
-        let innermost = blocks[blocks.count - 1]
-        if innermost.line == 0, case .codeBlock(_, isFenced: true) = innermost.kind {
+        // Read the innermost frame in place: a copy of it would share its
+        // buffers, and the append below would then copy them every time.
+        if blocks[blocks.count - 1].line == 0, case .codeBlock(_, isFenced: true) = blocks[blocks.count - 1].kind {
             // The fence is the line above the first code line. Blank code
             // lines before this text came as `\n`s from outside the source.
-            startLine = line - 1 - innermost.verbatim.count(where: { $0 == UInt8(ascii: "\n") })
+            startLine = line - 1 - blocks[blocks.count - 1].verbatim.count(where: { $0 == UInt8(ascii: "\n") })
         }
         appendText(type, bytes)
         resolveOpenBlocks(toLine: max(startLine, 1))
@@ -226,7 +280,8 @@ final class ModelBuilder {
             tasks: tasks,
             preambleTasks: preambleTasks,
             stops: stops(preambleTasks: preambleTasks),
-            byteCount: sourceCount
+            byteCount: byteCount,
+            isValidUTF8: isValidUTF8
         )
     }
 
@@ -235,16 +290,18 @@ final class ModelBuilder {
     /// Records the task md4c reports for a list item being entered, if it is
     /// one, and returns its index.
     private func enterTask(_ item: MD_BLOCK_LI_DETAIL) -> Int? {
-        let markOffset = Int(item.task_mark_offset)
+        let markOffset = Int(item.task_mark_offset) + skippedPrefix
         guard item.is_task != 0, markOffset < sourceCount else { return nil }
         let mark = UInt8(bitPattern: item.task_mark)
-        let lineRange = lineIndex.lineRange(containing: markOffset)
+        var lineRange = lineIndex.lineRange(containing: markOffset)
+        // A skipped prefix such as a byte-order mark is not part of the text.
+        lineRange = min(max(lineRange.lowerBound, skippedPrefix), lineRange.upperBound)..<lineRange.upperBound
         let index = tasks.count
         tasks.append(TaskItem(
             index: index,
             isChecked: mark == UInt8(ascii: "x") || mark == UInt8(ascii: "X"),
             markOffset: markOffset,
-            line: lineIndex.line(atOffset: markOffset),
+            line: lineIndex.line(atOffset: markOffset, near: lastLine),
             lineText: String(decoding: UnsafeBufferPointer(rebasing: source[lineRange]), as: UTF8.self),
             headingIndex: headingCount > 0 ? headingCount - 1 : nil
         ))
@@ -307,7 +364,7 @@ final class ModelBuilder {
 
     private func resolveOpenBlocks(atOffset offset: Int) {
         guard offset < sourceCount else { return }
-        let line = lineIndex.line(atOffset: offset)
+        let line = lineIndex.line(atOffset: offset, near: lastLine)
         resolveOpenBlocks(toLine: line)
         lastLine = line
     }
@@ -320,6 +377,22 @@ final class ModelBuilder {
             blocks[index].line = line
             index -= 1
         }
+    }
+
+    /// The line for a block closed without any pointer into the source.
+    private func fallbackLine(for frame: BlockFrame) -> Int {
+        let previousLine = blocks[blocks.count - 1].children.last?.line
+        if case .tableCell = frame.kind {
+            // Cells share their row's line.
+            if let previousLine {
+                return previousLine
+            }
+            if blocks[blocks.count - 1].line != 0 {
+                return blocks[blocks.count - 1].line
+            }
+            return min(lastLine + 1, lineIndex.lineCount)
+        }
+        return min(max(lastLine, previousLine ?? 0) + 1, lineIndex.lineCount)
     }
 
     // MARK: Content
@@ -343,7 +416,7 @@ final class ModelBuilder {
         case MD_TEXT_ENTITY:
             appendToContent { $0.appendText(decodeEntity(bytes)) }
         case MD_TEXT_HTML:
-            appendToContent { $0.append(.html(String(decoding: bytes, as: UTF8.self))) }
+            appendToContent { $0.appendHTML(bytes) }
         default:
             appendToContent { $0.appendText(bytes) }
         }
@@ -379,9 +452,12 @@ final class ModelBuilder {
     private func closeBlock() {
         guard blocks.count > 1 else { return }
         var frame = blocks.removeLast()
-        if frame.line == 0 {
-            let previousLine = blocks[blocks.count - 1].children.last?.line ?? 0
-            frame.line = min(max(lastLine, previousLine) + 1, lineIndex.lineCount)
+        if frame.kind.isNestingContainer {
+            containerDepth -= 1
+        }
+        if frame.line == 0, !frame.kind.isContainer {
+            frame.line = fallbackLine(for: frame)
+            resolveOpenBlocks(toLine: frame.line)
         }
         let kind: Block.Kind
         switch frame.kind {
@@ -427,6 +503,9 @@ final class ModelBuilder {
 
     private func closeSpan() {
         guard var frame = spans.popLast() else { return }
+        if frame.kind.isNesting {
+            nestingSpanDepth -= 1
+        }
         let content = frame.content.finish()
         let inlines: [Inline]
         switch frame.kind {
@@ -496,6 +575,18 @@ private struct BlockFrame {
             default: false
             }
         }
+
+        var isContainer: Bool {
+            if case .container = self { true } else { false }
+        }
+
+        /// A block that can nest without limit; see `maximumDepth`.
+        var isNestingContainer: Bool {
+            switch self {
+            case .list, .listItem, .blockQuote: true
+            default: false
+            }
+        }
     }
 
     var kind: Kind
@@ -519,6 +610,14 @@ private struct SpanFrame {
         case code
         case link(destination: String, title: String?)
         case image(source: String, title: String?)
+
+        /// A span the model nests as an `Inline`; see `maximumDepth`.
+        var isNesting: Bool {
+            switch self {
+            case .emphasis, .strong, .strikethrough, .link: true
+            default: false
+            }
+        }
     }
 
     var kind: Kind
@@ -527,13 +626,26 @@ private struct SpanFrame {
 
 /// Inline values being collected for one block or span. Consecutive text,
 /// including decoded entities, is gathered as bytes and becomes a single
-/// `.text`; consecutive raw HTML pieces become a single `.html`.
+/// `.text`; consecutive raw HTML pieces are gathered the same way and become
+/// a single `.html`. Gathering bytes keeps a long run linear in its length.
 private struct InlineContent {
     private var inlines: [Inline] = []
-    private var pendingText: [UInt8] = []
+    private var pending: [UInt8] = []
+    private var pendingIsHTML = false
 
     mutating func appendText(_ bytes: some Sequence<UInt8>) {
-        pendingText.append(contentsOf: bytes)
+        if pendingIsHTML {
+            flush()
+        }
+        pending.append(contentsOf: bytes)
+    }
+
+    mutating func appendHTML(_ bytes: some Sequence<UInt8>) {
+        if !pendingIsHTML {
+            flush()
+            pendingIsHTML = true
+        }
+        pending.append(contentsOf: bytes)
     }
 
     mutating func append(_ inline: Inline) {
@@ -541,27 +653,25 @@ private struct InlineContent {
         case .text(let text):
             appendText(text.utf8)
         case .html(let html):
-            flushText()
-            if case .html(let previous)? = inlines.last {
-                inlines[inlines.count - 1] = .html(previous + html)
-            } else {
-                inlines.append(inline)
-            }
+            appendHTML(html.utf8)
         default:
-            flushText()
+            flush()
             inlines.append(inline)
         }
     }
 
     mutating func finish() -> [Inline] {
-        flushText()
+        flush()
         return inlines
     }
 
-    private mutating func flushText() {
-        guard !pendingText.isEmpty else { return }
-        inlines.append(.text(String(decoding: pendingText, as: UTF8.self)))
-        pendingText.removeAll(keepingCapacity: true)
+    private mutating func flush() {
+        if !pending.isEmpty {
+            let string = String(decoding: pending, as: UTF8.self)
+            inlines.append(pendingIsHTML ? .html(string) : .text(string))
+            pending.removeAll(keepingCapacity: true)
+        }
+        pendingIsHTML = false
     }
 }
 

@@ -4,11 +4,13 @@ public struct TaskItem: Sendable, Equatable {
     public var index: Int
     /// True for `[x]` and `[X]`, false for `[ ]`.
     public var isChecked: Bool
-    /// The byte offset, in the parsed bytes, of the mark between `[` and `]`.
+    /// The byte offset of the mark between `[` and `]`, in the file as it is
+    /// on disk: a byte-order mark counts.
     public var markOffset: Int
     /// The 1-based source line the mark is on.
     public var line: Int
-    /// The whole source line the mark is on, without its line ending.
+    /// The whole source line the mark is on, without its line ending, and
+    /// without a byte-order mark if it is the first line.
     public var lineText: String
     /// The index of the most recent heading before the task, or nil if the
     /// task comes before the first heading.

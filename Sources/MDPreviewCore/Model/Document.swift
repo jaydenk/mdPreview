@@ -11,15 +11,20 @@ public struct Document: Sendable, Equatable {
     public var preambleTasks: Range<Int>
     /// Every heading and task in document order, for moving between them.
     public var stops: [Stop]
-    /// The size of the parsed input in bytes.
+    /// The size of the input in bytes, a byte-order mark included.
     public var byteCount: Int
+    /// False when the input is not well-formed UTF-8. Each ill-formed
+    /// sequence reads as U+FFFD REPLACEMENT CHARACTER in the model.
+    public var isValidUTF8: Bool
 }
 
 extension Document {
     /// How many of the tasks with indices in `range` are checked, and how
-    /// many there are.
+    /// many there are. Indices outside `tasks` are ignored: only tasks that
+    /// exist are counted, so a range wholly outside gives `(0, 0)`.
     public func progress(in range: Range<Int>) -> (done: Int, total: Int) {
-        (tasks[range].count(where: \.isChecked), range.count)
+        let range = range.clamped(to: tasks.indices)
+        return (tasks[range].count(where: \.isChecked), range.count)
     }
 
     /// How many of all the document's tasks are checked, and how many there

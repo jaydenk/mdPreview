@@ -253,3 +253,78 @@ private func item(_ children: Block...) -> Block {
     Array("half".utf8).withUnsafeBufferPointer { builder.text(MD_TEXT_NORMAL, $0) }
     #expect(builder.finish().blocks.map(\.withoutLines) == [paragraph(.text("half"))])
 }
+
+@Test func builderDropsWrappersOfUnmodelledTypes() {
+    // md4c reports these only with flags the parser does not set, so they are
+    // fed to the builder directly: the contents stay, the wrappers go.
+    let builder = ModelBuilder(source: UnsafeBufferPointer(start: nil, count: 0))
+    builder.enterBlock(MD_BLOCK_DOC, nil)
+    builder.enterBlock(MD_BLOCK_FOOTNOTE_DEF, nil)
+    builder.enterBlock(MD_BLOCK_P, nil)
+    Array("a ".utf8).withUnsafeBufferPointer { builder.text(MD_TEXT_NORMAL, $0) }
+    builder.enterSpan(MD_SPAN_MARK, nil)
+    Array("marked".utf8).withUnsafeBufferPointer { builder.text(MD_TEXT_NORMAL, $0) }
+    builder.leaveSpan(MD_SPAN_MARK)
+    builder.leaveBlock(MD_BLOCK_P)
+    builder.leaveBlock(MD_BLOCK_FOOTNOTE_DEF)
+    builder.leaveBlock(MD_BLOCK_DOC)
+    #expect(builder.finish().blocks.map(\.withoutLines) == [paragraph(.text("a marked"))])
+}
+
+@Test func inlineHTMLTagAcrossTwoLinesIsOnePiece() {
+    #expect(blocks("a <span\nclass=\"x\"> b\n") == [
+        paragraph(.text("a "), .html("<span\nclass=\"x\">"), .text(" b")),
+    ])
+}
+
+@Test func emptyLinkTitleIsNil() {
+    #expect(blocks("[a](u \"\")\n") == [
+        paragraph(.link(destination: "u", title: nil, content: [.text("a")])),
+    ])
+}
+
+@Test(arguments: [
+    ("www.example.com", "http://www.example.com"),
+    ("me@example.com", "mailto:me@example.com"),
+    ("<me@example.com>", "mailto:me@example.com"),
+    ("mailto:me@example.com", "mailto:me@example.com"),
+    ("https://example.com/a", "https://example.com/a"),
+    ("<https://example.com/a>", "https://example.com/a"),
+])
+func autolinkDestinationsHaveASchemeOnce(markdown: String, destination: String) {
+    // md4c itself adds `http://` to a www. autolink and `mailto:` to an
+    // e-mail autolink; the builder must keep that and add nothing more.
+    let text = markdown.trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
+    #expect(blocks(markdown + "\n") == [
+        paragraph(.link(destination: destination, title: nil, content: [.text(text)])),
+    ])
+}
+
+@Test func explicitLinkDestinationIsKeptAsWritten() {
+    #expect(blocks("[site](www.example.com) [mail](me@example.com)\n") == [
+        paragraph(
+            .link(destination: "www.example.com", title: nil, content: [.text("site")]),
+            .text(" "),
+            .link(destination: "me@example.com", title: nil, content: [.text("mail")])
+        ),
+    ])
+}
+
+@Test func inputTooLargeForTheParserGivesAnEmptyDocument() {
+    let data = Data("# Heading\n\n- [ ] task\n".utf8)
+    let document = MarkdownParser.parse(data, maximumParsedByteCount: data.count - 1)
+    #expect(document.blocks.isEmpty)
+    #expect(document.tasks.isEmpty)
+    #expect(document.byteCount == data.count)
+    #expect(MarkdownParser.parse(data, maximumParsedByteCount: data.count).blocks.count == 2)
+}
+
+@Test func sizeLimitIsMeasuredAfterTheByteOrderMark() {
+    let data = Data([0xEF, 0xBB, 0xBF] + Array("text\n".utf8))
+    #expect(MarkdownParser.parse(data, maximumParsedByteCount: 5).blocks.count == 1)
+    #expect(MarkdownParser.parse(data, maximumParsedByteCount: 4).blocks.isEmpty)
+}
+
+@Test func parserSizeLimitIsMd4cSizeType() {
+    #expect(MarkdownParser.maximumParsedByteCount == Int(UInt32.max))
+}
