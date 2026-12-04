@@ -130,13 +130,21 @@ struct TerminalTests {
 
     @Test("A sequence whose ESC arrives on its own is still one key when the rest follows quickly")
     func splitSequence() async throws {
-        let pty = try await startCheck()
+        // A 1-second escape delay for the diagnostic, so a 10 ms gap is far inside it even on a
+        // loaded machine.
+        let pty = try await startCheck(environment: ["MDPREVIEW_TERMINAL_CHECK_ESCAPE_DELAY_MS": "1000"])
         try pty.send(escape)
-        // Long enough for the ESC to be read on its own, well inside the 50 ms escape delay.
+        // Long enough for the ESC to be read on its own.
         try await Task.sleep(for: .milliseconds(10))
         try pty.send("[A")
         let output = try await pty.waitForOutput(containing: "KEY up", timeout: timeout)
         #expect(!output.contains("KEY escape"))
+
+        // The delay really is the one asked for: a lone ESC is reported no sooner than 1 s.
+        let sentAt = ContinuousClock.now
+        try pty.send(escape)
+        _ = try await pty.waitForOutput(containing: "KEY escape", timeout: timeout)
+        #expect(ContinuousClock.now - sentAt >= .seconds(1))
         try pty.send("q")
         #expect(try await pty.waitForExit(timeout: timeout) == 0)
     }
@@ -198,10 +206,29 @@ struct TerminalTests {
         try await expectRestored(pty, ending: .exited(0))
     }
 
-    @Test("The crash handler and the restore it calls make no Swift runtime or allocator calls")
+    @Test("The crash handler and the restore it calls make no Swift runtime or allocator calls (debug build)")
     func crashPathIsSignalSafe() throws {
-        let calls = try crashPathCalls(in: PseudoTerminal.executableURL.path)
-        #expect(calls.contains { $0.target == "_tcsetattr" }, "the crash handler and restore functions should be found")
+        try expectCrashPathIsSignalSafe(in: PseudoTerminal.executableURL.path)
+    }
+
+    /// Checks the release binary too, when one has been built (`swift build -c release`). It
+    /// checks whatever is at `.build/release/mdpreview`, so rebuild it after changing the code.
+    @Test(
+        "The crash path is also clean in the release build",
+        .enabled(if: FileManager.default.isExecutableFile(atPath: releaseExecutable.path),
+                 "no release build at .build/release/mdpreview"))
+    func crashPathIsSignalSafeInRelease() throws {
+        try expectCrashPathIsSignalSafe(in: releaseExecutable.path)
+    }
+
+    private func expectCrashPathIsSignalSafe(in binary: String) throws {
+        let calls = try crashPathCalls(in: binary)
+        // The handler must be found, with its own calls, so a rename cannot make this vacuous.
+        let handlerCalls = Set(calls.filter { $0.function.contains("handleCrashSignal") }.map(\.target))
+        #expect(handlerCalls.contains("_signal") && handlerCalls.contains("_raise"), "handler calls: \(handlerCalls)")
+        #expect(calls.contains { $0.target == "_tcsetattr" }, "the restore function should be found")
+        let indirect = calls.filter { $0.target.hasPrefix("<indirect") }
+        #expect(indirect.isEmpty, "indirect calls cannot be checked: \(indirect)")
         let forbidden = calls.filter { $0.target.hasPrefix("_swift_") || $0.target == "_malloc" || $0.target == "_free" }
         #expect(forbidden.isEmpty, "forbidden calls: \(forbidden)")
         // Stricter still: outside the binary, only these. All are on sigaction(2)'s async-signal-safe
@@ -418,6 +445,11 @@ struct TerminalTests {
     }
 }
 
+/// The release build of `mdpreview`, next to the debug one under `.build`.
+private let releaseExecutable = PseudoTerminal.executableURL
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("release/mdpreview")
+
 /// A call or tail call found in the disassembly: the function it is in and the symbol it calls.
 private struct Call: CustomStringConvertible {
     var function: String
@@ -452,7 +484,12 @@ private func crashPathCalls(in binary: String) throws -> [Call] {
         }
         guard let function = current else { continue }
         let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
-        guard fields.count >= 3, fields[1] == "bl" || fields[1] == "b" else { continue }
+        guard fields.count >= 3 else { continue }
+        if fields[1] == "blr" || fields[1] == "br" || fields[1].hasPrefix("blra") || fields[1].hasPrefix("bra") {
+            callsByFunction[function, default: []].append("<indirect: \(fields[1]) \(fields[2])>")
+            continue
+        }
+        guard fields[1] == "bl" || fields[1] == "b" else { continue }
         let operand = fields[2]
         if let stub = operand.range(of: "symbol stub for: ") {
             callsByFunction[function, default: []].append(String(operand[stub.upperBound...]))

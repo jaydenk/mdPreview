@@ -16,9 +16,20 @@ enum TerminalCheck {
             FileHandle.standardError.write(Data("mdpreview: no terminal available\n".utf8))
             return 70
         }
+        terminal.escapeDelay = escapeDelay(environment: ProcessInfo.processInfo.environment)
         return await withCheckedContinuation { continuation in
             Session(terminal: terminal) { continuation.resume(returning: $0) }.begin()
         }
+    }
+
+    /// The escape delay for this mode only: `MDPREVIEW_TERMINAL_CHECK_ESCAPE_DELAY_MS` when it is a
+    /// whole number of milliseconds, otherwise `KeyDecoder.escapeDelay`. The tests set a long
+    /// delay so that timing on a busy machine cannot split a sequence.
+    nonisolated static func escapeDelay(environment: [String: String]) -> Duration {
+        guard let text = environment["MDPREVIEW_TERMINAL_CHECK_ESCAPE_DELAY_MS"], let milliseconds = Int(text),
+            milliseconds >= 0
+        else { return KeyDecoder.escapeDelay }
+        return .milliseconds(milliseconds)
     }
 
     nonisolated static func description(of key: Key) -> String {
