@@ -309,8 +309,8 @@ private func inode(of url: URL) throws -> UInt64 {
 
     // MARK: - Refused because of the file itself
 
-    @Test func deletedPathIsMissing() {
-        withTempDirectory { directory in
+    @Test func deletedPathIsMissing() throws {
+        try withTempDirectory { directory in
             let url = directory.appendingPathComponent("a.md")
             let task = TaskReference(index: 0, isChecked: false, lineText: "- [ ] a")
             #expect(throws: ToggleError.fileMissing) { try TaskToggler.toggle(task, at: url) }
@@ -331,20 +331,24 @@ private func inode(of url: URL) throws -> UInt64 {
         }
     }
 
-    @Test func directoryIsNotAFile() {
-        withTempDirectory { directory in
+    @Test func directoryIsNotAFile() throws {
+        try withTempDirectory { directory in
             let task = TaskReference(index: 0, isChecked: false, lineText: "- [ ] a")
             #expect(throws: ToggleError.notAFile) { try TaskToggler.toggle(task, at: directory) }
         }
     }
 
-    @Test(.timeLimit(.minutes(1)))
-    func fifoIsNotAFile() throws {
+    @Test func fifoIsNotAFileAndDoesNotHang() throws {
         try withTempDirectory { directory in
             let url = directory.appendingPathComponent("pipe.md")
             try #require(mkfifo(url.path, 0o600) == 0)
             let task = TaskReference(index: 0, isChecked: false, lineText: "- [ ] a")
-            #expect(throws: ToggleError.notAFile) { try TaskToggler.toggle(task, at: url) }
+            // Reading a FIFO with no data blocks, so it must be refused before any read.
+            let outcome = resultWithin(seconds: 10) {
+                Result { () throws(ToggleError) in try TaskToggler.toggle(task, at: url) }
+            }
+            let result = try #require(outcome, "ticking a FIFO did not return within 10 seconds")
+            #expect(throws: ToggleError.notAFile) { try result.get() }
         }
     }
 
