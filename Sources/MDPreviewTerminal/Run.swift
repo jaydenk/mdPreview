@@ -18,9 +18,17 @@ public func run(arguments: [String]) async -> Int32 {
     case .version:
         write("mdpreview \(Arguments.version)\n", to: .standardOutput)
         return 0
-    case .view:
-        write("not built yet\n", to: .standardError)
-        return 70
+    case .view(let input, let colour, let width):
+        guard isatty(STDOUT_FILENO) == 0 else {
+            write("not built yet\n", to: .standardError)
+            return 70
+        }
+        let result = await renderPlain(input: input, colour: colour, width: width,
+                                       standardInput: .standardInput)
+        if let message = result.error { write(message + "\n", to: .standardError) }
+        // A reader that has gone (`| head -1`) is not an error.
+        _ = PlainOutput.write(result.output, to: STDOUT_FILENO)
+        return result.status
     }
 }
 
