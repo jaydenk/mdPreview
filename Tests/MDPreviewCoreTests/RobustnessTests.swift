@@ -223,6 +223,10 @@ private func inlineDepth(_ inlines: [Inline]) -> Int {
     #expect(allText(document) == "deep")
     try #require(document.tasks.count == 1)
     #expect(document.tasks[0].lineText.hasSuffix("- [ ] deep"))
+    // The task is past the cap, so no block refers to it, but it is still a stop.
+    #expect(document.stops.contains(.task(0)))
+    let bytes = Array((String(repeating: "> ", count: 10_000) + "- [ ] deep\n").utf8)
+    #expect(invariantViolations(of: document, in: bytes).isEmpty)
 }
 
 @Test(arguments: [
@@ -251,6 +255,41 @@ func spanNestingIsCappedAndContentKept(markdown: String) throws {
         let bytes = Array(try Data(contentsOf: url))
         let violations = invariantViolations(of: parse(bytes), in: bytes)
         #expect(violations.isEmpty, "\(url.lastPathComponent): \(violations)")
+    }
+}
+
+@Test func parsingAFixtureTwiceGivesEqualDocuments() throws {
+    for url in try fixtureURLs() {
+        let bytes = Array(try Data(contentsOf: url))
+        #expect(parse(bytes) == parse(bytes), "\(url.lastPathComponent)")
+    }
+}
+
+/// `bytes` with every line ending, LF or CRLF, made CRLF.
+private func withCRLF(_ bytes: [UInt8]) -> [UInt8] {
+    var result: [UInt8] = []
+    result.reserveCapacity(bytes.count + bytes.count / 16)
+    for (index, byte) in bytes.enumerated() {
+        if byte == UInt8(ascii: "\n"), index == 0 || bytes[index - 1] != UInt8(ascii: "\r") {
+            result.append(UInt8(ascii: "\r"))
+        }
+        result.append(byte)
+    }
+    return result
+}
+
+@Test(arguments: [(false, true), (true, false), (true, true)])
+func fixturesWithAByteOrderMarkOrCRLFSatisfyTheInvariants(byteOrderMark addMark: Bool, crlf: Bool) throws {
+    for url in try fixtureURLs() {
+        var bytes = Array(try Data(contentsOf: url))
+        if crlf { bytes = withCRLF(bytes) }
+        if addMark { bytes = byteOrderMark + bytes }
+        let original = parse(Array(try Data(contentsOf: url)))
+        let document = parse(bytes)
+        let violations = invariantViolations(of: document, in: bytes)
+        #expect(violations.isEmpty, "\(url.lastPathComponent): \(violations)")
+        #expect(document.tasks.count == original.tasks.count, "\(url.lastPathComponent)")
+        #expect(document.headings.count == original.headings.count, "\(url.lastPathComponent)")
     }
 }
 
