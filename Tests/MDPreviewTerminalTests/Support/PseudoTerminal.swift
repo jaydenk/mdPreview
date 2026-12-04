@@ -120,14 +120,17 @@ final class PseudoTerminal: @unchecked Sendable {
 
     /// Runs the built `mdpreview` with these arguments under a pty of this size.
     ///
+    /// With `inBackground` (needs `underJobControlShell`), the command line ends in `&`.
+    ///
     /// With `underJobControlShell`, the pty runs an interactive `/bin/bash` with job control
     /// instead, which is sent the command line: `mdpreview` then runs as a foreground job in its own
     /// process group, as from a person's shell, so Ctrl-Z can stop it (the kernel discards the
     /// stop signal in an orphaned process group, which is what a direct child of the test is).
     init(
         arguments: [String], columns: Int, rows: Int, environment: [String: String] = [:],
-        underJobControlShell: Bool = false
+        underJobControlShell: Bool = false, inBackground: Bool = false
     ) throws {
+        precondition(!inBackground || underJobControlShell, "a background job needs the job-control shell")
         let executable = Self.executableURL.path
         guard FileManager.default.isExecutableFile(atPath: executable) else {
             throw PseudoTerminalError.executableMissing(executable)
@@ -191,7 +194,9 @@ final class PseudoTerminal: @unchecked Sendable {
             // bash does not take PS1 from the environment here, so set it first. It is written in two
             // quoted halves so the echoed command line never looks like the prompt itself.
             try send("PS1='mdpreview-''test$ '\r")
-            try send(([executable] + arguments).map(Self.shellQuoted).joined(separator: " ") + "\r")
+            try send(
+                ([executable] + arguments).map(Self.shellQuoted).joined(separator: " ") + (inBackground ? " &" : "")
+                    + "\r")
         }
     }
 
@@ -281,6 +286,14 @@ final class PseudoTerminal: @unchecked Sendable {
         return differences
     }
 
+    /// Remembers a job's process group so it is killed with everything else when this object is
+    /// released (`foregroundProcessGroup` does this for jobs read while in the foreground).
+    func noteJob(_ group: pid_t) {
+        processLock.lock()
+        jobGroups.insert(group)
+        processLock.unlock()
+    }
+
     /// The pty's foreground process group: under a job-control shell, the running job. It is
     /// remembered so the job is killed with everything else when this object is released.
     var foregroundProcessGroup: pid_t {
@@ -359,12 +372,14 @@ final class PseudoTerminal: @unchecked Sendable {
         try await waitForTermination(timeout: timeout).shellStatus
     }
 
-    /// Waits until the process is stopped (job-control stop), as the kernel reports it.
-    func waitForStop(of process: pid_t, timeout: Duration) async throws {
+    /// Waits until the process is stopped (job-control stop), as the kernel reports it; with
+    /// `signal`, stopped by that signal (`SIGTTOU` when it stopped for the terminal).
+    func waitForStop(of process: pid_t, by signal: Int32? = nil, timeout: Duration) async throws {
         let deadline = ContinuousClock.now + timeout
-        while !Self.isStopped(process) {
+        while !Self.isStopped(process, by: signal) {
             guard ContinuousClock.now < deadline else {
-                throw PseudoTerminalError.timedOut("process \(process) to stop", output: outputSoFar)
+                let by = signal.map { " by signal \($0)" } ?? ""
+                throw PseudoTerminalError.timedOut("process \(process) to stop\(by)", output: outputSoFar)
             }
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -476,12 +491,15 @@ final class PseudoTerminal: @unchecked Sendable {
         return Int32(info.kp_proc.p_stat) != SZOMB
     }
 
-    private static func isStopped(_ process: pid_t) -> Bool {
+    /// Whether the process is stopped (and, with `signal`, by that signal: for a stopped process
+    /// `p_xstat` holds the signal that stopped it).
+    private static func isStopped(_ process: pid_t, by signal: Int32? = nil) -> Bool {
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride
         var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, process]
         guard sysctl(&name, UInt32(name.count), &info, &size, nil, 0) == 0, size > 0 else { return false }
-        return Int32(info.kp_proc.p_stat) == SSTOP
+        guard Int32(info.kp_proc.p_stat) == SSTOP else { return false }
+        return signal.map { Int32(info.kp_proc.p_xstat) == $0 } ?? true
     }
 
     private static func shellQuoted(_ word: String) -> String {

@@ -56,6 +56,11 @@ enum TerminalRestore {
         atexit { TerminalRestore.restoreIfActive() }
     }
 
+    /// Whether the terminal is marked as needing restoring.
+    static var isActive: Bool {
+        (restoreRecord?.pointee.active ?? 0) != 0
+    }
+
     /// Marks whether the terminal needs restoring. Set before changing the terminal, so a crash
     /// part-way through `enter` still restores it.
     static func setActive(_ active: Bool) {
@@ -66,15 +71,21 @@ enum TerminalRestore {
     ///
     /// Async-signal-safe, and free of Swift runtime calls: it calls only `write`, `__error` (what
     /// `errno` reads), `sigemptyset`, `sigaddset`, `sigprocmask` and `tcsetattr`, and touches
-    /// only the record. `SIGTTOU` is blocked around `tcsetattr`: from a background process group
-    /// (after Ctrl-Z then `bg`) `tcsetattr` would otherwise stop the process instead of letting it
-    /// finish; with the signal blocked the call goes ahead (termios(4), "Terminal Access Control").
+    /// only the record. `SIGTTOU` is blocked around both the `write` and the `tcsetattr`: from a
+    /// background process group `tcsetattr` (and, with `stty tostop`, `write`) would otherwise
+    /// stop the process instead of letting it finish; with the signal blocked the calls go ahead
+    /// (termios(4), "Terminal Access Control"). This is the only place it is blocked.
     static func restoreIfActive() {
         guard let record = restoreRecord, record.pointee.active != 0 else { return }
         record.pointee.active = 0
         let descriptor = record.pointee.descriptor
         let bytes = record.pointee.leaveBytes
         let count = record.pointee.leaveCount
+        var blocked = sigset_t()
+        var previous = sigset_t()
+        sigemptyset(&blocked)
+        sigaddset(&blocked, SIGTTOU)
+        _ = sigprocmask(SIG_BLOCK, &blocked, &previous)
         var offset = 0
         while offset < count {
             // Wrapping arithmetic: it cannot overflow here, and it keeps the debug build from
@@ -88,11 +99,6 @@ enum TerminalRestore {
                 break  // The terminal is gone; there is nothing left to restore it on.
             }
         }
-        var blocked = sigset_t()
-        var previous = sigset_t()
-        sigemptyset(&blocked)
-        sigaddset(&blocked, SIGTTOU)
-        _ = sigprocmask(SIG_BLOCK, &blocked, &previous)
         _ = tcsetattr(descriptor, TCSANOW, record.pointee.settings)
         _ = sigprocmask(SIG_SETMASK, &previous, nil)
     }
@@ -156,6 +162,28 @@ private func handleCrashSignal(_ signal: Int32) {
     _ = raise(signal)
 }
 
+/// Set by `recordTerminationSignal` when `SIGTERM`, `SIGHUP`, `SIGINT` or `SIGQUIT` arrives; read
+/// on the main thread to tell a termination signal from other interruptions. Statically
+/// initialised and without exclusivity checks, like `restoreRecord`, so the handler that sets it
+/// makes no Swift runtime call.
+@exclusivity(unchecked) nonisolated(unsafe) private var terminationSignalFlag: Int32 = 0
+
+/// Catches a termination signal for its dispatch source and records that one arrived.
+private func recordTerminationSignal(_ signal: Int32) {
+    terminationSignalFlag = 1
+}
+
+/// How `SignalSources.observe` replaces a signal's disposition before observing it.
+enum SignalCatching {
+    /// Leave the disposition alone (for signals that do not terminate by default).
+    case none
+    /// Catch with an empty handler and without `SA_RESTART`, so a blocking call on the thread
+    /// that takes the signal returns `EINTR`.
+    case interrupting
+    /// As `.interrupting`, and record the arrival for `SignalSources.terminationSignalArrived`.
+    case recordingTermination
+}
+
 /// Lets a dispatch source observe a signal that would otherwise terminate the process, and keeps
 /// `SIGPIPE` from ending it.
 ///
@@ -170,13 +198,22 @@ private func catchSignalForDispatch(_ signal: Int32) {}
 final class SignalSources {
     private var sources: [DispatchSourceSignal] = []
 
-    /// Calls `handler` on the main actor each time `signal` arrives. With `catching`, the signal's
-    /// default action is replaced first, which a signal that terminates by default needs.
-    func observe(_ signal: Int32, catching: Bool = false, handler: @escaping @MainActor () -> Void) {
-        if catching {
+    /// Whether a termination signal has arrived (it may not have reached its source yet).
+    nonisolated static var terminationSignalArrived: Bool {
+        terminationSignalFlag != 0
+    }
+
+    /// Calls `handler` on the main actor each time `signal` arrives, after replacing the signal's
+    /// disposition as `catching` says (a signal that terminates by default must be caught).
+    func observe(_ signal: Int32, catching: SignalCatching = .none, handler: @escaping @MainActor () -> Void) {
+        if catching != .none {
             var action = sigaction()
-            action.__sigaction_u.__sa_handler = catchSignalForDispatch
-            action.sa_flags = SA_RESTART
+            if catching == .recordingTermination {
+                action.__sigaction_u.__sa_handler = recordTerminationSignal
+            } else {
+                action.__sigaction_u.__sa_handler = catchSignalForDispatch
+            }
+            action.sa_flags = 0  // No SA_RESTART: see `Terminal.takeTerminal`.
             sigemptyset(&action.sa_mask)
             _ = sigaction(signal, &action, nil)
         }
