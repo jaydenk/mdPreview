@@ -1,0 +1,193 @@
+import MDPreviewCore
+
+/// One whole grapheme cluster and the style it is drawn in.
+struct StyledCharacter: Sendable, Equatable {
+    var character: Character
+    var style: Style
+}
+
+/// Turns inline content and other document text into wrapped styled lines.
+///
+/// Every piece of document text passes through `Sanitiser.clean` here, before it becomes part of
+/// a `Span`. Text is split into rows on newlines first, and each row is cut into grapheme
+/// clusters as a whole, so no span ever holds a newline or splits a `Character`.
+enum InlineLayout {
+    /// A character that marks where an isolated combining mark or joiner sits, as Unicode
+    /// recommends for showing such a mark on its own.
+    private static let dottedCircle: Unicode.Scalar = "\u{25CC}"
+
+    // MARK: Building rows
+
+    /// The rows of an inline sequence: one per hard break, plus one. A soft break reads as a
+    /// space, as does any newline left in text.
+    static func rows(_ inlines: [Inline], style: Style) -> [[StyledCharacter]] {
+        var rows: [[(text: String, style: Style)]] = [[]]
+        func append(_ text: String, _ style: Style) {
+            let cleaned = Sanitiser.clean(text).replacing("\n", with: " ")
+            rows[rows.count - 1].append((cleaned, style))
+        }
+        func visit(_ inlines: [Inline], _ style: Style) {
+            for inline in inlines {
+                switch inline {
+                case .text(let text):
+                    append(text, style)
+                case .softBreak:
+                    append(" ", style)
+                case .lineBreak:
+                    rows.append([])
+                case .code(let text):
+                    append(text, style.adding(Palette.inlineCode))
+                case .html(let text):
+                    append(text, style.adding(Palette.htmlText))
+                case .emphasis(let content):
+                    visit(content, style.adding(Palette.emphasis))
+                case .strong(let content):
+                    visit(content, style.adding(Palette.strong))
+                case .strikethrough(let content):
+                    visit(content, style.adding(Palette.strikethrough))
+                case .link(let destination, _, let content):
+                    var linkStyle = style.adding(Palette.link)
+                    linkStyle.link = Sanitiser.cleanLinkDestination(destination)
+                    visit(content, linkStyle)
+                case .image(let source, _, let alt):
+                    var imageStyle = style.adding(Palette.link)
+                    imageStyle.link = Sanitiser.cleanLinkDestination(source)
+                    append("[image: \(alt)]", imageStyle)
+                }
+            }
+        }
+        visit(inlines, style)
+        return rows.map(characters)
+    }
+
+    /// The rows of verbatim text, such as a code block or raw HTML, all in one style.
+    /// Text ending in a newline has no empty row after it; empty text is one empty row.
+    static func rows(verbatim text: String, style: Style) -> [[StyledCharacter]] {
+        var lines = Sanitiser.clean(text).split(separator: "\n", omittingEmptySubsequences: false)
+        if lines.count > 1, lines.last?.isEmpty == true { lines.removeLast() }
+        return lines.map { characters([(String($0), style)]) }
+    }
+
+    /// One row cut into grapheme clusters across its runs. Each cluster takes the style of the
+    /// run its first scalar came from. A row that starts with a mark that would join whatever
+    /// precedes it (a combining accent, a joiner) gets a dotted circle to carry it, so it can
+    /// never merge with a prefix drawn before the row.
+    static func characters(_ runs: [(text: String, style: Style)]) -> [StyledCharacter] {
+        var text = ""
+        var runEnds: [Int] = []
+        var scalarCount = 0
+        for run in runs {
+            text += run.text
+            scalarCount += run.text.unicodeScalars.count
+            runEnds.append(scalarCount)
+        }
+        var result: [StyledCharacter] = []
+        var offset = 0
+        var runIndex = 0
+        for character in text {
+            while runIndex < runEnds.count - 1, offset >= runEnds[runIndex] { runIndex += 1 }
+            offset += character.unicodeScalars.count
+            var shown = character
+            if result.isEmpty, (" " + String(character)).count == 1 {
+                var scalars = String.UnicodeScalarView()
+                scalars.append(dottedCircle)
+                scalars.append(contentsOf: character.unicodeScalars)
+                shown = Character(String(scalars))
+            }
+            result.append(StyledCharacter(character: shown, style: runs[runIndex].style))
+        }
+        return result
+    }
+
+    // MARK: Wrapping
+
+    /// Wraps a row at spaces to at most `width` cells per line. Spaces at a wrap are dropped;
+    /// a word wider than the width is split at the width. A single character wider than the
+    /// width sits alone on its line, the only case in which a line exceeds the width.
+    /// Always returns at least one line.
+    static func wrap(_ row: [StyledCharacter], width: Int) -> [StyledLine] {
+        let width = max(width, 1)
+        var lines: [[StyledCharacter]] = []
+        var current: [StyledCharacter] = []
+        var currentWidth = 0
+        var spaces: ArraySlice<StyledCharacter> = []
+        var index = row.startIndex
+        while index < row.endIndex {
+            let isSpace = row[index].character == " "
+            var end = index
+            while end < row.endIndex, (row[end].character == " ") == isSpace { end += 1 }
+            let run = row[index..<end]
+            index = end
+            if isSpace {
+                spaces = run
+                continue
+            }
+            let wordWidth = cellCount(run)
+            let spacesWidth = cellCount(spaces)
+            if currentWidth + spacesWidth + wordWidth <= width {
+                current += spaces
+                current += run
+                currentWidth += spacesWidth + wordWidth
+            } else {
+                if !current.isEmpty { lines.append(current) }
+                current = []
+                currentWidth = 0
+                if wordWidth <= width {
+                    current += run
+                    currentWidth = wordWidth
+                } else {
+                    for split in hardWrapped(run, width: width) {
+                        if !current.isEmpty { lines.append(current) }
+                        current = split
+                        currentWidth = cellCount(split[...])
+                    }
+                }
+            }
+            spaces = []
+        }
+        if !current.isEmpty || lines.isEmpty { lines.append(current) }
+        return lines.map(styledLine)
+    }
+
+    /// Cuts a row into lines of at most `width` cells, keeping every space. A single character
+    /// wider than the width sits alone on its line. Always returns at least one line.
+    static func hardWrap(_ row: [StyledCharacter], width: Int) -> [StyledLine] {
+        let pieces = hardWrapped(row[...], width: max(width, 1))
+        return pieces.isEmpty ? [StyledLine(spans: [])] : pieces.map(styledLine)
+    }
+
+    private static func hardWrapped(_ row: ArraySlice<StyledCharacter>, width: Int) -> [[StyledCharacter]] {
+        var pieces: [[StyledCharacter]] = []
+        var current: [StyledCharacter] = []
+        var currentWidth = 0
+        for item in row {
+            let cells = item.character.displayWidth
+            if currentWidth + cells > width, !current.isEmpty {
+                pieces.append(current)
+                current = []
+                currentWidth = 0
+            }
+            current.append(item)
+            currentWidth += cells
+        }
+        if !current.isEmpty { pieces.append(current) }
+        return pieces
+    }
+
+    private static func cellCount(_ characters: ArraySlice<StyledCharacter>) -> Int {
+        characters.reduce(0) { $0 + $1.character.displayWidth }
+    }
+
+    /// Joins characters into spans, one per run of equal style.
+    static func styledLine(_ characters: [StyledCharacter]) -> StyledLine {
+        var spans: [Span] = []
+        for item in characters {
+            if let last = spans.indices.last, spans[last].style == item.style {
+                spans[last].text.append(item.character)
+            } else {
+                spans.append(Span(text: String(item.character), style: item.style))
+            }
+        }
+        return StyledLine(spans: spans)
+    }
+}
