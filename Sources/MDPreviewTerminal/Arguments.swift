@@ -30,8 +30,10 @@ public enum Arguments {
     /// Parses the arguments that follow the program name.
     ///
     /// Options may appear before or after the file. `--` ends option parsing, and a lone `-`
-    /// means standard input. `--help`, `-h` and `--version` win as soon as they are met.
-    public static func parse(_ arguments: [String]) throws(UsageError) -> Command {
+    /// means standard input. `--help`, `-h` and `--version` win as soon as they are met. With no
+    /// file, standard input is read when it is not a terminal (`cat plan.md | mdpreview`);
+    /// `standardInputIsTerminal` says whether it is, so parsing stays free of input and output.
+    public static func parse(_ arguments: [String], standardInputIsTerminal: Bool = true) throws(UsageError) -> Command {
         var colour = ColourChoice.auto
         var width: Int?
         var input: Input?
@@ -70,6 +72,7 @@ public enum Arguments {
             }
         }
 
+        if input == nil, !standardInputIsTerminal { input = .standardInput }
         guard let input else { throw UsageError(message: "no file given") }
         return .view(input: input, colour: colour, width: width)
     }
@@ -96,8 +99,9 @@ public enum Arguments {
         Usage:
           mdpreview [options] FILE
           mdpreview -
+          command | mdpreview
 
-        Use - to read the document from standard input.
+        Use -, or pipe the document in without naming a file, to read it from standard input.
 
         Options:
           --color=auto|always|never   When to use colour (default auto). --colour is also accepted.

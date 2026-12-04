@@ -8,7 +8,7 @@ public func run(arguments: [String]) async -> Int32 {
     if arguments == [TerminalCheck.argument] { return await TerminalCheck.run() }  // Hidden; for tests.
     let command: Command
     do {
-        command = try Arguments.parse(arguments)
+        command = try Arguments.parse(arguments, standardInputIsTerminal: isatty(STDIN_FILENO) != 0)
     } catch {
         write("mdpreview: \(error.message)\nTry 'mdpreview --help' for usage.\n", to: .standardError)
         return 64

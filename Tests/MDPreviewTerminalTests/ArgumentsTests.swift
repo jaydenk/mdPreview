@@ -83,6 +83,21 @@ struct ArgumentsTests {
         expectError([], "no file given")
         expectError(["--color=always"], "no file given")
         expectError(["--"], "no file given")
+        #expect(throws: UsageError(message: "no file given")) {
+            try Arguments.parse([], standardInputIsTerminal: true)
+        }
+    }
+
+    @Test func noFileWithPipedStandardInputReadsIt() throws {
+        #expect(try Arguments.parse([], standardInputIsTerminal: false)
+                == .view(input: .standardInput, colour: .auto, width: nil))
+        #expect(try Arguments.parse(["--width", "40", "--"], standardInputIsTerminal: false)
+                == .view(input: .standardInput, colour: .auto, width: 40))
+        // A file named, or `-`, means what it always does.
+        #expect(try Arguments.parse(["a.md"], standardInputIsTerminal: false)
+                == .view(input: .file(URL(fileURLWithPath: "a.md")), colour: .auto, width: nil))
+        #expect(try Arguments.parse(["-"], standardInputIsTerminal: false)
+                == .view(input: .standardInput, colour: .auto, width: nil))
     }
 
     @Test func tooManyFiles() {
@@ -119,7 +134,7 @@ struct ArgumentsTests {
     @Test func helpTextCoversUsageOptionsAndKeys() {
         let text = Arguments.helpText
         for expected in [
-            "mdpreview [options] FILE", "mdpreview -", "--color=auto|always|never", "--colour",
+            "mdpreview [options] FILE", "mdpreview -", "| mdpreview", "--color=auto|always|never", "--colour",
             "--width N", "--help", "--version", "Tab", "Shift-Tab", "Space", "Enter", "PageUp",
             "/", "n", "N", "outline", "Quit",
         ] {

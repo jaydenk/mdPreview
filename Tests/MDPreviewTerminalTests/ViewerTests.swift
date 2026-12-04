@@ -602,6 +602,18 @@ struct ViewerTests {
         #expect(!FileManager.default.fileExists(atPath: workspace.positionsFile.path), "no position is saved for standard input")
     }
 
+    @Test("A document piped in with no file named is shown read-only")
+    func pipedWithoutDash() async throws {
+        let workspace = try Workspace()
+        let input = try workspace.write("input.md", shopping)
+        let pty = try workspace.open([], standardInput: input)
+        try await pty.waitForScreen("the document, read-only") {
+            $0.row(containing: "Shopping") != nil && $0.statusBar.contains("standard input")
+                && $0.statusBar.contains("read-only")
+        }
+        try await pty.quit()
+    }
+
     // MARK: Notices, copying, colour
 
     @Test("A notice clears by itself after 4 seconds")

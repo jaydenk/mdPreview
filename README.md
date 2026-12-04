@@ -32,7 +32,7 @@ mdPreview shows Markdown files as a rendered preview and lets you tick task list
 ```sh
 swift build
 swift run mdpreview plan.md                 # full-screen viewer
-cat notes.md | swift run mdpreview -        # standard input (up to 16 MB), read-only
+cat notes.md | swift run mdpreview          # standard input (up to 16 MiB), read-only; `-` also means it
 swift run mdpreview --width 60 plan.md      # wrap text to at most 60 columns
 swift run mdpreview README.md | less        # printed, not full-screen
 swift run mdpreview --color=always README.md | less -R
