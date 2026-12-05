@@ -27,7 +27,7 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler {
             guard !Task.isCancelled, self?.running[key] != nil else { return }
             self?.running[key] = nil
             var headers = result.headers
-            headers["Content-Type"] = result.mimeType
+            headers["Content-Type"] = result.contentType
             headers["Content-Length"] = String(result.body.count)
             guard let response = HTTPURLResponse(
                 url: url, statusCode: result.status, httpVersion: "HTTP/1.1", headerFields: headers

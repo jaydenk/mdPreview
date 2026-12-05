@@ -7,6 +7,70 @@ struct ResourceResponse: Equatable, Sendable {
     var mimeType: String
     var headers: [String: String]
     var body: Data
+
+    /// The Content-Type header value: text is always declared UTF-8.
+    var contentType: String {
+        mimeType.hasPrefix("text/") ? "\(mimeType); charset=utf-8" : mimeType
+    }
+}
+
+/// Accumulates downloaded chunks and refuses to grow past a limit.
+struct CappedBuffer: Sendable {
+    let limit: Int
+    private(set) var data = Data()
+
+    init(limit: Int) { self.limit = limit }
+
+    /// Returns false, leaving the buffer unchanged, when the chunk would pass the limit.
+    mutating func append(_ chunk: Data) -> Bool {
+        guard data.count + chunk.count <= limit else { return false }
+        data.append(chunk)
+        return true
+    }
+}
+
+/// Receives a download in chunks and cancels it the moment it passes the limit.
+private final class CappedFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var buffer: CappedBuffer
+    private var response: URLResponse?
+    private var continuation: CheckedContinuation<(Data, URLResponse), any Error>?
+    private var exceeded = false
+
+    init(limit: Int) { buffer = CappedBuffer(limit: limit) }
+
+    func start(_ task: URLSessionDataTask, _ continuation: CheckedContinuation<(Data, URLResponse), any Error>) {
+        lock.withLock { self.continuation = continuation }
+        task.resume()
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+        let tooBig = response.expectedContentLength > Int64(lock.withLock { buffer.limit })
+        lock.withLock { self.response = response; if tooBig { exceeded = true } }
+        completionHandler(tooBig ? .cancel : .allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let ok = lock.withLock { buffer.append(data) }
+        if !ok {
+            lock.withLock { exceeded = true }
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        let (continuation, outcome): (CheckedContinuation<(Data, URLResponse), any Error>?, Result<(Data, URLResponse), any Error>) =
+            lock.withLock {
+                let c = continuation
+                continuation = nil
+                if exceeded { return (c, .failure(URLError(.dataLengthExceedsMaximum))) }
+                if let error { return (c, .failure(error)) }
+                guard let response else { return (c, .failure(URLError(.badServerResponse))) }
+                return (c, .success((buffer.data, response)))
+            }
+        continuation?.resume(with: outcome)
+    }
 }
 
 /// Answers every request the page makes: the shell, its stylesheets and script,
@@ -19,6 +83,9 @@ final class ResourceServer: Sendable {
         "default-src 'none'; script-src mdpreview-app:; style-src mdpreview-app:; img-src mdpreview-app:; base-uri 'none'; form-action 'none'"
     static let maximumLocalImageBytes = 50 * 1024 * 1024
     static let maximumRemoteImageBytes = 20 * 1024 * 1024
+
+    /// Sent with every image so an SVG can never act as an active same-origin document.
+    static let imagePolicy = "sandbox; script-src 'none'; object-src 'none'"
 
     private static let host = "doc"
 
@@ -109,7 +176,7 @@ final class ResourceServer: Sendable {
               let data = try? Data(contentsOf: resolved), data.count <= localLimit,
               let mime = type.preferredMIMEType
         else { return Self.make(404) }
-        return Self.make(200, mimeType: mime, body: data)
+        return Self.make(200, mimeType: mime, extra: ["Content-Security-Policy": Self.imagePolicy], body: data)
     }
 
     // MARK: Remote images
@@ -124,7 +191,7 @@ final class ResourceServer: Sendable {
               let mime = http.mimeType?.lowercased(), mime.hasPrefix("image/"),
               data.count <= remoteLimit
         else { return Self.make(502) }
-        return Self.make(200, mimeType: mime, body: data)
+        return Self.make(200, mimeType: mime, extra: ["Content-Security-Policy": Self.imagePolicy], body: data)
     }
 
     // MARK: Fetching
@@ -140,22 +207,20 @@ final class ResourceServer: Sendable {
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = 30
-        let session = URLSession(configuration: configuration)
+        let fetcher = CappedFetch(limit: maximumRemoteImageBytes)
+        let session = URLSession(configuration: configuration, delegate: fetcher, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
         var request = URLRequest(url: url)
         request.httpShouldHandleCookies = false
-        let (bytes, response) = try await session.bytes(for: request)
-        // Stop reading once the cap is passed rather than downloading the lot.
-        if response.expectedContentLength > Int64(maximumRemoteImageBytes) {
-            throw URLError(.dataLengthExceedsMaximum)
+        let task = session.dataTask(with: request)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(Data, URLResponse), any Error>) in
+                fetcher.start(task, continuation)
+            }
+        } onCancel: {
+            task.cancel()
         }
-        var data = Data()
-        for try await byte in bytes {
-            data.append(byte)
-            if data.count > maximumRemoteImageBytes { throw URLError(.dataLengthExceedsMaximum) }
-        }
-        return (data, response)
     }
 
     // MARK: Responses

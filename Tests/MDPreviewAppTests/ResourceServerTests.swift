@@ -91,11 +91,56 @@ private func httpResponse(_ url: URL, status: Int = 200, mime: String?) -> URLRe
 
     @Test func baseStylesheetAndScriptAreServed() async throws {
         let f = try Fixture(); defer { f.remove() }
+        let web = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/MDPreviewApp/Resources/Web")
         let css = await f.server().respond(to: page("/base.css"))
         let js = await f.server().respond(to: page("/page.js"))
-        #expect(css.status == 200 && css.mimeType == "text/css" && !css.body.isEmpty)
-        #expect(js.status == 200 && js.mimeType == "text/javascript" && !js.body.isEmpty)
+        #expect(css.status == 200 && css.mimeType == "text/css")
+        #expect(js.status == 200 && js.mimeType == "text/javascript")
+        #expect(css.body == (try Data(contentsOf: web.appendingPathComponent("base.css"))))
+        #expect(js.body == (try Data(contentsOf: web.appendingPathComponent("page.js"))))
         #expect(css.headers["Content-Security-Policy"] == nil)
+    }
+
+    @Test func textTypesDeclareUTF8() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        let s = f.server()
+        #expect(await s.respond(to: ResourceServer.shellURL).contentType == "text/html; charset=utf-8")
+        #expect(await s.respond(to: page("/base.css")).contentType == "text/css; charset=utf-8")
+        #expect(await s.respond(to: page("/page.js")).contentType == "text/javascript; charset=utf-8")
+        #expect(await s.respond(to: page("/theme.css?id=dark")).contentType == "text/css; charset=utf-8")
+        try f.write("docs/a.png", pngBytes)
+        #expect(await s.respond(to: localImageURL("a.png")).contentType == "image/png")
+    }
+
+    @Test func imagesCarryASandboxPolicyAndOtherRoutesDoNot() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        try f.write("docs/a.png", pngBytes)
+        try f.write("docs/a.svg", Data("<svg xmlns='http://www.w3.org/2000/svg'/>".utf8))
+        let s = f.server { url in (pngBytes, httpResponse(url, mime: "image/png")) }
+        let policy = "sandbox; script-src 'none'; object-src 'none'"
+        for url in [localImageURL("a.png"), localImageURL("a.svg"), remoteImageURL("https://example.com/a.png")] {
+            let r = await s.respond(to: url)
+            #expect(r.status == 200, "\(url)")
+            #expect(r.headers["Content-Security-Policy"] == policy, "\(url)")
+        }
+        #expect(await s.respond(to: ResourceServer.shellURL).headers["Content-Security-Policy"]
+                == ResourceServer.contentSecurityPolicy)
+        for path in ["/base.css", "/page.js", "/theme.css?id=dark"] {
+            #expect(await s.respond(to: page(path)).headers["Content-Security-Policy"] == nil, "\(path)")
+        }
+    }
+
+    @Test func cappedBufferStopsAtTheLimit() {
+        var buffer = CappedBuffer(limit: 10)
+        let first = buffer.append(Data(count: 6))
+        let second = buffer.append(Data(count: 4))
+        #expect(first && second)
+        #expect(buffer.data.count == 10)
+        let third = buffer.append(Data(count: 1))
+        #expect(!third)
+        #expect(buffer.data.count == 10)
     }
 
     @Test func unknownPathAndForeignHostAre404() async throws {
