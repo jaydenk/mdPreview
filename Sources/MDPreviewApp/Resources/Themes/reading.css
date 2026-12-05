@@ -1,0 +1,81 @@
+/*
+ * @name Reading
+ * @appearance auto
+ *
+ * For long reading: a serif face at a generous size and measure, on warm paper by day and a warm
+ * dark ground by night.
+ */
+
+:root {
+    color-scheme: light dark;
+
+    --mdp-font-body: "New York", "Iowan Old Style", Georgia, serif;
+    --mdp-font-heading: "New York", "Iowan Old Style", Georgia, serif;
+    --mdp-font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+    --mdp-font-size: 17px;
+    --mdp-line-height: 1.65;
+    --mdp-content-width: 38rem;
+
+    --mdp-color-background: #f8f4ec;
+    --mdp-color-text: #2c2925;
+    --mdp-color-text-secondary: #6f675b;
+    --mdp-color-heading: #1f1c18;
+    --mdp-color-link: #94461c;
+    --mdp-color-accent: #b5652e;
+    --mdp-color-border: #e0d6c4;
+    --mdp-color-selection: #f0dcae;
+    --mdp-color-code-background: #f0e9dc;
+    --mdp-color-table-header: #f0e9dc;
+    --mdp-color-table-stripe: #f4efe4;
+    --mdp-color-notice-background: #f4e6c4;
+    --mdp-color-notice-text: #2c2925;
+
+    --mdp-code-text: #3b362f;
+    --mdp-code-keyword: #a2385f;
+    --mdp-code-string: #557a1c;
+    --mdp-code-comment: #8b8273;
+    --mdp-code-number: #ad571a;
+    --mdp-code-type: #2d6b85;
+    --mdp-code-function: #6a4b98;
+    --mdp-code-variable: #85572a;
+    --mdp-code-meta: #786524;
+    --mdp-code-addition: #4f7a1f;
+    --mdp-code-deletion: #a83a2c;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --mdp-font-body: "New York", "Iowan Old Style", Georgia, serif;
+        --mdp-font-heading: "New York", "Iowan Old Style", Georgia, serif;
+        --mdp-font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+        --mdp-font-size: 17px;
+        --mdp-line-height: 1.65;
+        --mdp-content-width: 38rem;
+
+        --mdp-color-background: #1e1c19;
+        --mdp-color-text: #e6dfd3;
+        --mdp-color-text-secondary: #a59c8e;
+        --mdp-color-heading: #f3ece0;
+        --mdp-color-link: #e4a670;
+        --mdp-color-accent: #d98c4f;
+        --mdp-color-border: #3b362f;
+        --mdp-color-selection: #5a4630;
+        --mdp-color-code-background: #282520;
+        --mdp-color-table-header: #282520;
+        --mdp-color-table-stripe: #23211d;
+        --mdp-color-notice-background: #3a3122;
+        --mdp-color-notice-text: #e6dfd3;
+
+        --mdp-code-text: #e2dacb;
+        --mdp-code-keyword: #e48aa8;
+        --mdp-code-string: #b5c97a;
+        --mdp-code-comment: #918878;
+        --mdp-code-number: #e5a368;
+        --mdp-code-type: #7fb9cf;
+        --mdp-code-function: #b9a2e0;
+        --mdp-code-variable: #d9b58a;
+        --mdp-code-meta: #cdb76a;
+        --mdp-code-addition: #a9cf7a;
+        --mdp-code-deletion: #ef8f7f;
+    }
+}

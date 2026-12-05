@@ -1,1 +1,82 @@
-/* placeholder */
+/*
+ * @name System
+ * @appearance auto
+ *
+ * The default: the Mac's own fonts and colours. The -apple-system colours follow the system
+ * appearance, accent and highlight colour by themselves; the dark block restates them so each
+ * variant is complete, and swaps the code colours for their dark counterparts.
+ */
+
+:root {
+    color-scheme: light dark;
+
+    --mdp-font-body: system-ui, -apple-system, "Helvetica Neue", sans-serif;
+    --mdp-font-heading: system-ui, -apple-system, "Helvetica Neue", sans-serif;
+    --mdp-font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+    --mdp-font-size: 15px;
+    --mdp-line-height: 1.6;
+    --mdp-content-width: 44rem;
+
+    --mdp-color-background: -apple-system-text-background;
+    --mdp-color-text: -apple-system-label;
+    --mdp-color-text-secondary: -apple-system-secondary-label;
+    --mdp-color-heading: -apple-system-header-text;
+    --mdp-color-link: -apple-system-blue;
+    --mdp-color-accent: -apple-system-control-accent;
+    --mdp-color-border: -apple-system-separator;
+    --mdp-color-selection: -apple-system-selected-text-background;
+    --mdp-color-code-background: -apple-system-odd-alternating-content-background;
+    --mdp-color-table-header: -apple-system-odd-alternating-content-background;
+    --mdp-color-table-stripe: color-mix(in srgb, -apple-system-odd-alternating-content-background 50%, transparent);
+    --mdp-color-notice-background: color-mix(in srgb, -apple-system-yellow 16%, -apple-system-text-background);
+    --mdp-color-notice-text: -apple-system-label;
+
+    --mdp-code-text: -apple-system-label;
+    --mdp-code-keyword: #9b2393;
+    --mdp-code-string: #c41a16;
+    --mdp-code-comment: #5d6c79;
+    --mdp-code-number: #1c00cf;
+    --mdp-code-type: #0b4f79;
+    --mdp-code-function: #326d74;
+    --mdp-code-variable: #0f68a0;
+    --mdp-code-meta: #643820;
+    --mdp-code-addition: #1a7f37;
+    --mdp-code-deletion: #b42318;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --mdp-font-body: system-ui, -apple-system, "Helvetica Neue", sans-serif;
+        --mdp-font-heading: system-ui, -apple-system, "Helvetica Neue", sans-serif;
+        --mdp-font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+        --mdp-font-size: 15px;
+        --mdp-line-height: 1.6;
+        --mdp-content-width: 44rem;
+
+        --mdp-color-background: -apple-system-text-background;
+        --mdp-color-text: -apple-system-label;
+        --mdp-color-text-secondary: -apple-system-secondary-label;
+        --mdp-color-heading: -apple-system-header-text;
+        --mdp-color-link: -apple-system-blue;
+        --mdp-color-accent: -apple-system-control-accent;
+        --mdp-color-border: -apple-system-separator;
+        --mdp-color-selection: -apple-system-selected-text-background;
+        --mdp-color-code-background: -apple-system-odd-alternating-content-background;
+        --mdp-color-table-header: -apple-system-odd-alternating-content-background;
+        --mdp-color-table-stripe: color-mix(in srgb, -apple-system-odd-alternating-content-background 50%, transparent);
+        --mdp-color-notice-background: color-mix(in srgb, -apple-system-yellow 14%, -apple-system-text-background);
+        --mdp-color-notice-text: -apple-system-label;
+
+        --mdp-code-text: -apple-system-label;
+        --mdp-code-keyword: #fc5fa3;
+        --mdp-code-string: #fc6a5d;
+        --mdp-code-comment: #7f8c98;
+        --mdp-code-number: #d0bf69;
+        --mdp-code-type: #5dd8ff;
+        --mdp-code-function: #67b7a4;
+        --mdp-code-variable: #41a1c0;
+        --mdp-code-meta: #fd8f3f;
+        --mdp-code-addition: #67d58a;
+        --mdp-code-deletion: #ff7b72;
+    }
+}

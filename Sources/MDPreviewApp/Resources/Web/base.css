@@ -1,1 +1,715 @@
-/* placeholder */
+/*
+ * mdPreview base stylesheet.
+ *
+ * Structure only. Every colour and typeface comes from a --mdp- variable set by the active theme,
+ * and every variable has a fallback here so the page still reads if the theme fails to load.
+ * The fallbacks match the System theme in light mode. Spacing is in em so it follows the theme's
+ * font size. See docs/themes.md for the variables.
+ */
+
+/* ---------- Page ---------- */
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+}
+
+[hidden] {
+    display: none !important;
+}
+
+html {
+    font-size: var(--mdp-font-size, 15px);
+    -webkit-text-size-adjust: 100%;
+    scroll-padding-top: 1.5rem;
+}
+
+body {
+    margin: 0;
+    padding: 0 2.5rem;
+    background: var(--mdp-color-background, #ffffff);
+    color: var(--mdp-color-text, #262626);
+    font-family: var(--mdp-font-body, system-ui, -apple-system, sans-serif);
+    font-size: 1rem;
+    line-height: var(--mdp-line-height, 1.6);
+    font-kerning: normal;
+    text-rendering: optimizeLegibility;
+    overflow-wrap: break-word;
+}
+
+::selection {
+    background: var(--mdp-color-selection, #b3d7ff);
+}
+
+#doc {
+    max-width: var(--mdp-content-width, 44rem);
+    margin: 0 auto;
+    padding: 3rem 0 6rem;
+}
+
+#doc > .chunk:first-child > :first-child {
+    margin-top: 0;
+}
+
+@media (max-width: 36rem) {
+    body {
+        padding: 0 1.25rem;
+    }
+
+    #doc {
+        padding-top: 1.75rem;
+    }
+}
+
+/* ---------- Headings ---------- */
+
+h1, h2, h3, h4, h5, h6 {
+    margin: 1.9em 0 0.6em;
+    color: var(--mdp-color-heading, #1d1d1f);
+    font-family: var(--mdp-font-heading, system-ui, -apple-system, sans-serif);
+    font-weight: 600;
+    line-height: 1.25;
+    text-wrap: balance;
+    scroll-margin-top: 1.5rem;
+}
+
+h1 {
+    margin-top: 1.4em;
+    font-size: 2em;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+}
+
+h2 {
+    font-size: 1.5em;
+    letter-spacing: -0.012em;
+}
+
+h3 {
+    font-size: 1.22em;
+    letter-spacing: -0.005em;
+}
+
+h4 {
+    font-size: 1.05em;
+}
+
+h5 {
+    font-size: 0.95em;
+}
+
+h6 {
+    color: var(--mdp-color-text-secondary, #6e6e73);
+    font-size: 0.82em;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+h1 + h2, h2 + h3, h3 + h4, h4 + h5, h5 + h6 {
+    margin-top: 0.8em;
+}
+
+[data-stop] {
+    border-radius: 4px;
+}
+
+[data-stop]:focus {
+    outline: 2px solid var(--mdp-color-accent, #007aff);
+    outline-offset: 3px;
+}
+
+input[data-stop]:focus {
+    outline-offset: 1px;
+}
+
+/* ---------- Text blocks ---------- */
+
+p {
+    margin: 0 0 1em;
+    text-wrap: pretty;
+    hanging-punctuation: first;
+}
+
+ul, ol {
+    margin: 0 0 1em;
+    padding-left: 1.6em;
+}
+
+li > ul, li > ol {
+    margin: 0.3em 0 0;
+}
+
+li + li {
+    margin-top: 0.3em;
+}
+
+li > p {
+    margin-bottom: 0.5em;
+}
+
+li::marker {
+    color: var(--mdp-color-text-secondary, #6e6e73);
+    font-variant-numeric: tabular-nums;
+}
+
+li.task {
+    position: relative;
+    list-style: none;
+}
+
+/*
+ * The box sits in the bullet gutter, centred on the first line however the item wraps. It takes
+ * the item's font and line height so that 1lh and 1em measure the text, not the control.
+ */
+li.task > input[type="checkbox"] {
+    position: absolute;
+    font: inherit;
+    line-height: inherit;
+    top: calc((1lh - 1em) / 2);
+    left: -1.45em;
+    width: 1em;
+    height: 1em;
+    margin: 0;
+    accent-color: var(--mdp-color-accent, #007aff);
+    cursor: pointer;
+}
+
+blockquote {
+    margin: 1.2em 0;
+    padding: 0.1em 0 0.1em 1.1em;
+    border-left: 3px solid var(--mdp-color-border, #d9d9de);
+    color: var(--mdp-color-text-secondary, #6e6e73);
+}
+
+blockquote > :last-child {
+    margin-bottom: 0;
+}
+
+hr {
+    height: 1px;
+    margin: 2.4em 0;
+    border: 0;
+    background: var(--mdp-color-border, #d9d9de);
+}
+
+/* ---------- Inline ---------- */
+
+a {
+    color: var(--mdp-color-link, #0068da);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--mdp-color-link, #0068da) 35%, transparent);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.18em;
+}
+
+a:hover {
+    text-decoration-color: currentColor;
+}
+
+a:focus-visible {
+    outline: 2px solid var(--mdp-color-accent, #007aff);
+    outline-offset: 2px;
+    border-radius: 2px;
+}
+
+strong, b {
+    font-weight: 600;
+}
+
+code, kbd, pre, samp {
+    font-family: var(--mdp-font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+    font-size: 0.875em;
+}
+
+:not(pre) > code {
+    padding: 0.12em 0.36em;
+    border-radius: 5px;
+    background: var(--mdp-color-code-background, #f4f4f6);
+    color: var(--mdp-code-text, #262626);
+    overflow-wrap: anywhere;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+}
+
+kbd {
+    display: inline-block;
+    min-width: 1.6em;
+    padding: 0.08em 0.4em;
+    border: 1px solid var(--mdp-color-border, #d9d9de);
+    border-bottom-width: 2px;
+    border-radius: 5px;
+    background: var(--mdp-color-code-background, #f4f4f6);
+    color: var(--mdp-color-text, #262626);
+    font-size: 0.8em;
+    line-height: 1.4;
+    text-align: center;
+}
+
+mark {
+    padding: 0 0.1em;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--mdp-color-accent, #007aff) 22%, transparent);
+    color: inherit;
+}
+
+del {
+    color: var(--mdp-color-text-secondary, #6e6e73);
+}
+
+sub, sup {
+    position: relative;
+    font-size: 0.75em;
+    line-height: 0;
+    vertical-align: baseline;
+}
+
+sup {
+    top: -0.5em;
+}
+
+sub {
+    bottom: -0.25em;
+}
+
+img {
+    max-width: 100%;
+    height: auto;
+}
+
+/* An image that may not be loaded: a quiet chip showing its alt text. */
+.mdp-blocked-image {
+    display: inline-block;
+    max-width: 100%;
+    padding: 0.1em 0.55em;
+    border: 1px dashed var(--mdp-color-border, #d9d9de);
+    border-radius: 6px;
+    color: var(--mdp-color-text-secondary, #6e6e73);
+    font-size: 0.875em;
+    vertical-align: baseline;
+}
+
+.mdp-blocked-image:empty::before {
+    content: "Image";
+}
+
+/* ---------- Code blocks ---------- */
+
+.code {
+    position: relative;
+    margin: 1.2em 0;
+}
+
+pre {
+    margin: 1.2em 0;
+    padding: 0.95em 1.15em;
+    overflow-x: auto;
+    border-radius: 8px;
+    background: var(--mdp-color-code-background, #f4f4f6);
+    color: var(--mdp-code-text, #262626);
+    font-size: 0.85em;
+    line-height: 1.55;
+    tab-size: 4;
+    white-space: pre;
+}
+
+.code > pre {
+    margin: 0;
+}
+
+pre code {
+    font-size: inherit;
+}
+
+.copy {
+    position: absolute;
+    top: 0.5em;
+    right: 0.5em;
+    padding: 0.3em 0.75em;
+    border: 1px solid var(--mdp-color-border, #d9d9de);
+    border-radius: 6px;
+    background: var(--mdp-color-background, #ffffff);
+    color: var(--mdp-color-text-secondary, #6e6e73);
+    font-family: var(--mdp-font-body, system-ui, -apple-system, sans-serif);
+    font-size: 0.75em;
+    font-weight: 500;
+    line-height: 1.3;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+}
+
+.code:hover > .copy,
+.code:focus-within > .copy,
+.copy:focus {
+    opacity: 1;
+}
+
+.copy:hover {
+    color: var(--mdp-color-text, #262626);
+}
+
+.copy:focus-visible {
+    outline: 2px solid var(--mdp-color-accent, #007aff);
+    outline-offset: 1px;
+}
+
+@media (hover: none) {
+    .copy {
+        opacity: 1;
+    }
+}
+
+/* Highlight.js kinds, grouped onto the eleven code variables. */
+.tok-keyword,
+.tok-doctag,
+.tok-tag,
+.tok-name,
+.tok-selector-tag,
+.tok-template-tag,
+.tok-variable-language,
+.tok-meta-keyword {
+    color: var(--mdp-code-keyword, #ad3da4);
+}
+
+.tok-string,
+.tok-regexp,
+.tok-link,
+.tok-char-escape,
+.tok-meta-string {
+    color: var(--mdp-code-string, #c41a16);
+}
+
+.tok-comment,
+.tok-quote,
+.tok-code,
+.tok-formula {
+    color: var(--mdp-code-comment, #707f8c);
+    font-style: italic;
+}
+
+.tok-number,
+.tok-literal,
+.tok-symbol {
+    color: var(--mdp-code-number, #272ad8);
+}
+
+.tok-type,
+.tok-built_in,
+.tok-title-class,
+.tok-title-class-inherited,
+.tok-selector-class,
+.tok-selector-id,
+.tok-selector-attr,
+.tok-selector-pseudo {
+    color: var(--mdp-code-type, #3e8087);
+}
+
+.tok-title,
+.tok-title-function,
+.tok-title-function-invoke,
+.tok-section {
+    color: var(--mdp-code-function, #2d6e8a);
+}
+
+.tok-variable,
+.tok-params,
+.tok-attr,
+.tok-attribute,
+.tok-property,
+.tok-template-variable,
+.tok-variable-constant {
+    color: var(--mdp-code-variable, #0f68a0);
+}
+
+.tok-meta,
+.tok-bullet {
+    color: var(--mdp-code-meta, #78492a);
+}
+
+.tok-subst,
+.tok-operator,
+.tok-punctuation {
+    color: var(--mdp-code-text, #262626);
+}
+
+.tok-addition {
+    background: color-mix(in srgb, var(--mdp-code-addition, #1f7a32) 12%, transparent);
+    color: var(--mdp-code-addition, #1f7a32);
+}
+
+.tok-deletion {
+    background: color-mix(in srgb, var(--mdp-code-deletion, #c41a16) 12%, transparent);
+    color: var(--mdp-code-deletion, #c41a16);
+}
+
+.tok-section,
+.tok-strong {
+    font-weight: 600;
+}
+
+.tok-emphasis {
+    font-style: italic;
+}
+
+.tok-link {
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+}
+
+/* ---------- Tables ---------- */
+
+/* The wrapper shrinks to the table and scrolls sideways when the table is wider than the page. */
+.table-wrap {
+    width: fit-content;
+    max-width: 100%;
+    margin: 1.2em 0;
+    overflow-x: auto;
+    border: 1px solid var(--mdp-color-border, #d9d9de);
+    border-radius: 8px;
+}
+
+table {
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 0.94em;
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+}
+
+th, td {
+    padding: 0.5em 0.85em;
+    border-bottom: 1px solid var(--mdp-color-border, #d9d9de);
+    text-align: left;
+    vertical-align: top;
+}
+
+th + th, td + td {
+    border-left: 1px solid var(--mdp-color-border, #d9d9de);
+}
+
+thead th {
+    background: var(--mdp-color-table-header, #f4f4f6);
+    color: var(--mdp-color-heading, #1d1d1f);
+    font-weight: 600;
+}
+
+tbody tr:nth-child(even) {
+    background: var(--mdp-color-table-stripe, #f9f9fa);
+}
+
+tbody tr:last-child > td {
+    border-bottom: 0;
+}
+
+.al-left {
+    text-align: left;
+}
+
+.al-center {
+    text-align: center;
+}
+
+.al-right {
+    text-align: right;
+}
+
+/* ---------- Disclosure ---------- */
+
+details {
+    margin: 1.2em 0;
+    padding: 0.55em 1em;
+    border: 1px solid var(--mdp-color-border, #d9d9de);
+    border-radius: 8px;
+}
+
+summary {
+    margin: -0.55em -1em;
+    padding: 0.55em 1em;
+    color: var(--mdp-color-heading, #1d1d1f);
+    font-weight: 600;
+    cursor: pointer;
+}
+
+summary::marker {
+    color: var(--mdp-color-text-secondary, #6e6e73);
+}
+
+summary:focus-visible {
+    outline: 2px solid var(--mdp-color-accent, #007aff);
+    outline-offset: -2px;
+    border-radius: 8px;
+}
+
+details[open] > summary {
+    margin-bottom: 0.55em;
+    border-bottom: 1px solid var(--mdp-color-border, #d9d9de);
+}
+
+details > :last-child {
+    margin-bottom: 0.2em;
+}
+
+/* ---------- Notices ---------- */
+
+/* A transient message floating near the top of the window. */
+#mdp-notice {
+    position: fixed;
+    top: 0.85rem;
+    left: 50%;
+    z-index: 10;
+    max-width: min(34rem, calc(100vw - 2rem));
+    padding: 0.55em 1.05em;
+    transform: translateX(-50%);
+    border: 1px solid var(--mdp-color-border, #d9d9de);
+    border-radius: 10px;
+    background: var(--mdp-color-notice-background, #fdf6dc);
+    color: var(--mdp-color-notice-text, #262626);
+    box-shadow: 0 4px 16px color-mix(in srgb, var(--mdp-color-text, #262626) 8%, transparent);
+    font-family: var(--mdp-font-body, system-ui, -apple-system, sans-serif);
+    font-size: 0.875rem;
+    line-height: 1.4;
+}
+
+#mdp-notice:empty {
+    display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    #mdp-notice {
+        animation: mdp-notice-in 0.2s ease-out;
+    }
+}
+
+@keyframes mdp-notice-in {
+    from {
+        opacity: 0;
+        transform: translate(-50%, -0.4rem);
+    }
+}
+
+/* The bar offering to load remote images, above the document. */
+#mdp-remote-images {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6em 1em;
+    max-width: var(--mdp-content-width, 44rem);
+    margin: 1.25rem auto 0;
+    padding: 0.55em 0.6em 0.55em 1em;
+    border: 1px solid var(--mdp-color-border, #d9d9de);
+    border-radius: 10px;
+    background: var(--mdp-color-notice-background, #fdf6dc);
+    color: var(--mdp-color-notice-text, #262626);
+    font-family: var(--mdp-font-body, system-ui, -apple-system, sans-serif);
+    font-size: 0.875rem;
+    line-height: 1.4;
+}
+
+#mdp-remote-images:not([hidden]) + #doc {
+    padding-top: 1.75rem;
+}
+
+#mdp-remote-images button {
+    flex: none;
+    padding: 0.3em 0.85em;
+    border: 1px solid var(--mdp-color-border, #d9d9de);
+    border-radius: 6px;
+    background: var(--mdp-color-background, #ffffff);
+    color: var(--mdp-color-text, #262626);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+#mdp-remote-images button:focus-visible {
+    outline: 2px solid var(--mdp-color-accent, #007aff);
+    outline-offset: 1px;
+}
+
+/* ---------- Print ---------- */
+
+/*
+ * Printing always uses a light palette, whatever the theme, so a dark theme prints as dark text
+ * on white paper. The !important variables outrank the theme's own declarations.
+ */
+@media print {
+    :root {
+        color-scheme: light;
+        --mdp-color-background: #fff !important;
+        --mdp-color-text: #111 !important;
+        --mdp-color-text-secondary: #555 !important;
+        --mdp-color-heading: #000 !important;
+        --mdp-color-link: #0645ad !important;
+        --mdp-color-accent: #0645ad !important;
+        --mdp-color-border: #ccc !important;
+        --mdp-color-code-background: #f5f5f5 !important;
+        --mdp-color-table-header: #f0f0f0 !important;
+        --mdp-color-table-stripe: #fafafa !important;
+        --mdp-code-text: #111 !important;
+        --mdp-code-keyword: #9b2393 !important;
+        --mdp-code-string: #b31d1d !important;
+        --mdp-code-comment: #5d6c79 !important;
+        --mdp-code-number: #1c00cf !important;
+        --mdp-code-type: #0b4f79 !important;
+        --mdp-code-function: #326d74 !important;
+        --mdp-code-variable: #0f5f8f !important;
+        --mdp-code-meta: #643820 !important;
+        --mdp-code-addition: #1a6b2c !important;
+        --mdp-code-deletion: #b31d1d !important;
+    }
+
+    html,
+    body {
+        background: #fff !important;
+        color: #111 !important;
+    }
+
+    body {
+        padding: 0;
+    }
+
+    #doc {
+        max-width: none;
+        padding: 0;
+    }
+
+    .copy,
+    #mdp-notice,
+    #mdp-remote-images {
+        display: none !important;
+    }
+
+    pre {
+        overflow: visible;
+        border: 1px solid #ddd;
+        white-space: pre-wrap;
+    }
+
+    .code,
+    pre,
+    tr,
+    img,
+    blockquote,
+    details {
+        break-inside: avoid;
+    }
+
+    h1, h2, h3, h4, h5, h6 {
+        break-after: avoid;
+    }
+
+    .table-wrap {
+        width: auto;
+        overflow: visible;
+    }
+
+    [data-stop]:focus {
+        outline: none;
+    }
+
+    @page {
+        margin: 18mm 16mm;
+    }
+}

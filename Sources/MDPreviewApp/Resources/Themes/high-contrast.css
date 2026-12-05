@@ -1,0 +1,81 @@
+/*
+ * @name High Contrast
+ * @appearance auto
+ *
+ * Black on white and white on black. Every text colour, code colours included, reaches at least
+ * 7:1 against the ground it sits on (WCAG AAA); the tests check this from the values below.
+ */
+
+:root {
+    color-scheme: light dark;
+
+    --mdp-font-body: system-ui, -apple-system, "Helvetica Neue", sans-serif;
+    --mdp-font-heading: system-ui, -apple-system, "Helvetica Neue", sans-serif;
+    --mdp-font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+    --mdp-font-size: 16px;
+    --mdp-line-height: 1.6;
+    --mdp-content-width: 44rem;
+
+    --mdp-color-background: #ffffff;
+    --mdp-color-text: #000000;
+    --mdp-color-text-secondary: #333333;
+    --mdp-color-heading: #000000;
+    --mdp-color-link: #0033b3;
+    --mdp-color-accent: #0033b3;
+    --mdp-color-border: #595959;
+    --mdp-color-selection: #ffe066;
+    --mdp-color-code-background: #f0f0f0;
+    --mdp-color-table-header: #e6e6e6;
+    --mdp-color-table-stripe: #f2f2f2;
+    --mdp-color-notice-background: #fff0a8;
+    --mdp-color-notice-text: #000000;
+
+    --mdp-code-text: #000000;
+    --mdp-code-keyword: #85106b;
+    --mdp-code-string: #8f0e00;
+    --mdp-code-comment: #444444;
+    --mdp-code-number: #1a1aa6;
+    --mdp-code-type: #004c63;
+    --mdp-code-function: #552b8c;
+    --mdp-code-variable: #663300;
+    --mdp-code-meta: #4a4a00;
+    --mdp-code-addition: #0a5216;
+    --mdp-code-deletion: #8f0000;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --mdp-font-body: system-ui, -apple-system, "Helvetica Neue", sans-serif;
+        --mdp-font-heading: system-ui, -apple-system, "Helvetica Neue", sans-serif;
+        --mdp-font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+        --mdp-font-size: 16px;
+        --mdp-line-height: 1.6;
+        --mdp-content-width: 44rem;
+
+        --mdp-color-background: #000000;
+        --mdp-color-text: #ffffff;
+        --mdp-color-text-secondary: #d9d9d9;
+        --mdp-color-heading: #ffffff;
+        --mdp-color-link: #8ab4ff;
+        --mdp-color-accent: #8ab4ff;
+        --mdp-color-border: #a6a6a6;
+        --mdp-color-selection: #1f4fa3;
+        --mdp-color-code-background: #141414;
+        --mdp-color-table-header: #1f1f1f;
+        --mdp-color-table-stripe: #141414;
+        --mdp-color-notice-background: #2b2600;
+        --mdp-color-notice-text: #ffffff;
+
+        --mdp-code-text: #ffffff;
+        --mdp-code-keyword: #ff9ee0;
+        --mdp-code-string: #ffb38a;
+        --mdp-code-comment: #c2c2c2;
+        --mdp-code-number: #ffe066;
+        --mdp-code-type: #7ae0ff;
+        --mdp-code-function: #c9b3ff;
+        --mdp-code-variable: #ffcc8a;
+        --mdp-code-meta: #e6e673;
+        --mdp-code-addition: #8ef08e;
+        --mdp-code-deletion: #ff9e9e;
+    }
+}
