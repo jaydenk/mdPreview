@@ -1,6 +1,6 @@
 # mdPreview
 
-mdPreview shows Markdown files as a rendered preview and lets you tick task list items in place, changing exactly one byte of the file. This repository holds the Swift core library (`MDPreviewCore`) and the terminal tool (`mdpreview`); the Mac app is not built yet.
+mdPreview shows Markdown files as a rendered preview and lets you tick task list items in place, changing exactly one byte of the file. This repository holds the Swift core library (`MDPreviewCore`) and the terminal tool (`mdpreview`); the Mac app is under construction (see "Mac app" below).
 
 ## What the core provides
 
@@ -86,6 +86,18 @@ swift run mdpreview --color=always README.md | less -R
 - How wide an emoji is drawn depends on the terminal; one that draws it at a different width from the viewer's count can misalign that line.
 - Very large documents (several MB) are slow, because every tick, reload and resize lays the whole document out again.
 - Pasted text is ignored outside search: the viewer turns on bracketed paste, so a paste is never read as keys. In search, the first line of the paste is added to the search text.
+
+## Mac app
+
+The Mac app is built from `App/project.yml` with XcodeGen, on top of the `MDPreviewApp` library in this package. It needs macOS 27, Xcode 27 and `xcodegen` (`brew install xcodegen`).
+
+```sh
+Scripts/build-app.sh debug      # or: release
+```
+
+The script generates `App/mdPreview.xcodeproj` (git-ignored), builds with `xcodebuild` into `.build/app`, and prints the path of the app: `.build/app/Build/Products/Debug/mdPreview.app` (or `Release`). It is ad hoc signed; Developer ID signing and notarisation come later. At this stage the app launches an empty shell and shows no windows yet.
+
+To keep the app out of your real settings while developing, set `MDPREVIEW_APP_SUPPORT_DIR` to a temporary folder before launching it.
 
 ## Build
 

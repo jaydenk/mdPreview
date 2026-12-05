@@ -1,0 +1,29 @@
+name: mdPreview
+options:
+  bundleIdPrefix: io.github.jaydenk
+  deploymentTarget:
+    macOS: "27.0"
+packages:
+  MDPreview:
+    path: ..
+targets:
+  mdPreview:
+    type: application
+    platform: macOS
+    deploymentTarget: "27.0"
+    sources:
+      - Sources
+      - Assets.xcassets
+    dependencies:
+      - package: MDPreview
+        product: MDPreviewApp
+    settings:
+      base:
+        PRODUCT_NAME: mdPreview
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.jaydenk.mdPreview
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_HARDENED_RUNTIME: YES
+        SWIFT_VERSION: 6
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

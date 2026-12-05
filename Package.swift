@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .library(name: "MDPreviewCore", targets: ["MDPreviewCore"]),
         .executable(name: "mdpreview", targets: ["mdpreview"]),
+        .library(name: "MDPreviewApp", targets: ["MDPreviewApp"]),
     ],
     targets: [
         .target(
@@ -38,6 +39,19 @@ let package = Package(
         .testTarget(
             name: "MDPreviewTerminalTests",
             dependencies: ["MDPreviewTerminal", "MDPreviewCore", "mdpreview"],
+            resources: [.copy("Fixtures")]
+        ),
+        .target(
+            name: "MDPreviewApp",
+            dependencies: ["MDPreviewCore"],
+            resources: [
+                .copy("Resources/Web"),
+                .copy("Resources/Themes"),
+            ]
+        ),
+        .testTarget(
+            name: "MDPreviewAppTests",
+            dependencies: ["MDPreviewApp", "MDPreviewCore"],
             resources: [.copy("Fixtures")]
         ),
     ],
