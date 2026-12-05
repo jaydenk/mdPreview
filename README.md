@@ -1,6 +1,6 @@
 # mdPreview
 
-mdPreview shows Markdown files as a rendered preview and lets you tick task list items in place, changing exactly one byte of the file. This repository holds the Swift core library (`MDPreviewCore`) and the terminal tool (`mdpreview`); the Mac app is under construction (see "Mac app" below).
+mdPreview shows Markdown files as a rendered preview and lets you tick task list items in place, changing exactly one byte of the file. This repository holds the Swift core library (`MDPreviewCore`) and the terminal tool (`mdpreview`); the Mac app (`mdPreview.app`) is described under "Mac app" below.
 
 ## What the core provides
 
@@ -99,13 +99,50 @@ The script generates `App/mdPreview.xcodeproj` (git-ignored), builds with `xcode
 
 The app opens Markdown files in document windows: a headings sidebar, a toolbar with task progress and Find, and the rendered page, where boxes can be ticked. With nothing to open it shows the Open panel. It has the usual Mac menu bar:
 
-- **File:** Open, Open Recent, Close, Reveal in Finder, Open in your editor (chosen in Settings, otherwise the default app for plain text), Export as PDF, Page Setup and Print. There is no Save: the only change mdPreview makes to a file is a tick.
+- **File:** Open, Open Recent (supplied by macOS, which lists the files you have opened), Close, Reveal in Finder, Open in your editor (chosen in Settings, otherwise the default app for plain text), Export as PDF, Page Setup and Print. There is no Save: the only change mdPreview makes to a file is a tick.
 - **Edit:** Undo and Redo for ticks, Cut, Copy, Paste (for the Find field), Select All, and Find (⌘F, ⌘G, ⇧⌘G, ⌘E).
 - **View:** the sidebar, the theme, zoom (⌘0, ⌘+, ⌘−), Load Remote Images for the front document, and full screen.
 - **Go:** next and previous heading (⌥⌘↓, ⌥⌘↑), top and bottom (⌘↑, ⌘↓).
 - **mdPreview ▸ Settings** (⌘,): theme, whether remote images always load, and the editor. **Acknowledgements** shows `THIRD-PARTY-NOTICES.md`, which the Xcode target copies into the app.
 
-Links to web pages and email addresses open in their usual apps; links to other Markdown files open in mdPreview at the linked heading; links to any other file only reveal it in Finder.
+Links to web pages and email addresses open in their usual apps; links to other Markdown files open in mdPreview at the linked heading; links to any other file only reveal it in Finder. Headings carry no `id` attributes in the page: the page reports each link click to the app, which finds the heading by its GitHub-style anchor, so a link such as `#section-3` scrolls to that heading.
+
+### Themes
+
+There are four built-in themes (System, GitHub, Reading and High Contrast). Your own are CSS files in `~/Library/Application Support/mdPreview/Themes/`; View > Theme > Open Themes Folder opens it. `docs/themes.md` describes the file format and every variable.
+
+### Ticking and Undo
+
+- Ticking goes through the core's checked write, so the file changes by one byte and only if it still holds the task as shown. If the file changed in the meantime, nothing is written and a notice says so.
+- A click made on page content that has since been replaced (a file change landed first) is ignored, because the task numbers in it may now mean other tasks.
+- Undo Tick and Redo Tick are kept per window and are tick-only. Undo refuses, with a notice, when the file has changed since the tick, and when identical task lines make it ambiguous which one was ticked.
+- Documents inside the app's own bundle (the acknowledgements) cannot be ticked, and are not added to Open Recent.
+- If the web content process ends, the window rebuilds its page and restores the place in the document; ticks made before that can no longer be undone. After repeated failures within a minute, the window shows a failure message with Try Again.
+
+### Limits
+
+- There is no editing beyond ticks. The app has no Save and never writes to a document any other way.
+- Remote images are off by default. Once allowed (in Settings, or for one document with Load Remote Images), the app, not the page, fetches them, from any `http` or `https` address the document names. Doing so tells the image's host that you opened the document.
+- Raw HTML in a document is limited to an allow-list of elements and attributes; anything else is shown as text. Markdown never runs script.
+- Documents over 2 MiB are shown without code highlighting. Documents over 16 MiB are not opened.
+- Reloading a very large file (several MiB) after it changes briefly blocks the window, because a reload is read and rendered on the main thread.
+- If a code block is requested while the highlighter is recovering from an overrun (a block that took too long), that block stays plain until the document next changes.
+- Tab stays inside the document, moving between headings and checkboxes (Option-Tab adds links, copy buttons and expandable sections). The sidebar and toolbar are reached with the system's keyboard navigation (Control-F7 or Full Keyboard Access).
+- The window cannot be captured while the screen is locked, so screenshots taken then are blank.
+
+### Smoke test
+
+```sh
+Scripts/smoke-app.sh
+```
+
+This builds a release app, opens a copy of `Tests/MDPreviewAppTests/Fixtures/everything.md` in it from a temporary folder, and checks that the app prints one line of JSON (`{"chunks":N,"headings":N,"tasks":N,"theme":"ID"}`) once the first render has been applied, then quits with status 0. It checks the chunk, heading and task counts, that the copy is byte-identical afterwards, and that no process it started is left. It ends the app after 30 seconds if it has not quit, and never signals a copy of mdPreview you are running yourself. It prints the app's size and exits non-zero on any failure.
+
+The app does this only when `MDPREVIEW_APP_SMOKE=1` is set; the script also passes `-ApplePersistenceIgnoreState YES` (so no windows are restored) and gives the app its own `MDPREVIEW_APP_SUPPORT_DIR`. Opening a file from the command line adds it to Open Recent in the app's real defaults, so one entry for the temporary file is left behind (File > Open Recent > Clear Menu removes it).
+
+### Manual checks
+
+`docs/app-manual-checks.md` is a checklist for the things no automated test covers: windows, restoration, focus and keys, VoiceOver, themes in light and dark, printing, a 6,000-line document, recovery from a killed web-content process, and memory. It is itself Markdown with tick boxes, so open a copy in mdPreview and work through it.
 
 To keep the app out of your real settings while developing, set `MDPREVIEW_APP_SUPPORT_DIR` to a temporary folder and run the binary inside the bundle with a file to open:
 
@@ -129,6 +166,8 @@ The `mdpreview` executable is the whole tool: copy it anywhere on your `PATH`. S
 ```sh
 swift test
 ```
+
+`swift test` does not launch the Mac app. `Scripts/smoke-app.sh` and the manual checks (see "Mac app") cover that.
 
 The viewer's end-to-end tests run the built `mdpreview` under a pseudo-terminal on temporary copies of their documents. They point `MDPREVIEW_STATE_DIR` at a temporary folder, and set `MDPREVIEW_CLIPBOARD_FILE`, which makes copying write to that file instead of the clipboard. The terminal driver's tests use a hidden `--terminal-check` diagnostic (it can crash on purpose to test the restore path), which the binary accepts only when `MDPREVIEW_TERMINAL_CHECK` is `1`. None of these is needed in normal use.
 

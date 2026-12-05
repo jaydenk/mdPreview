@@ -205,6 +205,10 @@ final class PageInputs: Sendable {
             await page.waitUntilDrawn()
             guard let self, page === self.page else { return }
             Self.log.debug("Page drawn after \(String(describing: ContinuousClock.now - started), privacy: .public)")
+            if let report = self.services.onFirstDraw {
+                self.services.onFirstDraw = nil
+                report(self)
+            }
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.12
                 page.webView.animator().alphaValue = 1

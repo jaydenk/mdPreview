@@ -10,6 +10,9 @@ import os
     let highlights: HighlightCache
     /// Where user themes go; made when the reader first asks to open it.
     let themesFolder: URL
+    /// Set only by the smoke test (`MDPREVIEW_APP_SMOKE=1`); called once, when the first document
+    /// window's page has drawn its first render. Nil otherwise, so normal use never reaches it.
+    var onFirstDraw: (@MainActor (DocumentWindowController) -> Void)?
 
     /// `supportFolder` holds the Themes folder and the positions file; `defaults` holds the settings.
     init(supportFolder: URL, defaults: UserDefaults, highlighter: Highlighter = Highlighter()) {
@@ -28,13 +31,21 @@ import os
     /// The bundled licence notices; nil when they are not bundled (as under `swift test`).
     let acknowledgementsURL: URL?
     private var settingsWindow: SettingsWindowController?
+    /// The smoke test is running: nothing is asked of the reader, and the app quits after reporting.
+    private let isSmokeRun: Bool
     private static let log = Logger(subsystem: "mdpreview.app", category: "app")
 
     init(services: AppServices,
-         acknowledgementsURL: URL? = Bundle.main.url(forResource: "THIRD-PARTY-NOTICES", withExtension: "md"))
+         acknowledgementsURL: URL? = Bundle.main.url(forResource: "THIRD-PARTY-NOTICES", withExtension: "md"),
+         environment: [String: String] = [:])
     {
         self.services = services
         self.acknowledgementsURL = acknowledgementsURL
+        isSmokeRun = SmokeReport.isEnabled(environment: environment)
+        super.init()
+        if isSmokeRun {
+            services.onFirstDraw = { [weak self] controller in self?.reportSmoke(controller) }
+        }
     }
 
     // MARK: - Launching
@@ -64,12 +75,22 @@ import os
     /// is clicked with no window open. A viewer has nothing to show untitled, so the Open panel is
     /// shown instead (on the next turn, once AppKit has finished asking).
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
+        if isSmokeRun { return false }
         Task { @MainActor in NSDocumentController.shared.openDocument(nil) }
         return false
     }
 
     /// Document windows are restored by `NSDocument`'s own restoration, which is secure-coding ready.
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
+
+    /// The smoke test's report: one line of JSON on standard output, then a normal quit.
+    private func reportSmoke(_ controller: DocumentWindowController) {
+        let session = controller.session
+        let line = SmokeReport.line(
+            chunks: session.shownChunkCount, document: session.document, themeID: services.settings.themeID)
+        FileHandle.standardOutput.write(Data((line + "\n").utf8))
+        NSApp.terminate(nil)
+    }
 
     // MARK: - Commands
 
@@ -174,7 +195,7 @@ import os
         let services = AppServices(
             supportFolder: AppPaths.supportFolder(environment: ProcessInfo.processInfo.environment),
             defaults: .standard)
-        let delegate = AppDelegate(services: services)
+        let delegate = AppDelegate(services: services, environment: ProcessInfo.processInfo.environment)
         application.delegate = delegate
         application.setActivationPolicy(.regular)
         application.run()

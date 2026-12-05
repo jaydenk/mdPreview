@@ -20,7 +20,7 @@ A file is used when it:
 - is UTF-8 text, and
 - sets at least one `--mdp-` variable.
 
-Any other `.css` file is listed as unusable. If the theme you chose stops loading (deleted,
+Any other `.css` file is left out of the theme menu and Settings. If the theme you chose stops loading (deleted,
 broken, too large), mdPreview shows the System theme instead and tells you.
 
 The page only loads files the app serves: `@import`, web fonts and `url()` images in a theme do not

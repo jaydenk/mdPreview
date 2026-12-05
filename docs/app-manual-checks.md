@@ -1,0 +1,176 @@
+# mdPreview app: hands-on checks
+
+Automated tests cover the parts of the app that do not need a screen. This checklist covers what
+only a person can judge: windows, focus, keyboard, VoiceOver, colour, printing and memory. It is
+itself a Markdown document with tick boxes, so work through it in mdPreview.
+
+Each item is an action, then an arrow, then what you should see. Tick an item only when what you
+see matches. If it does not, leave it unticked and write down what happened.
+
+## Before you start
+
+Ticking changes the file, so work on a copy rather than the one in the repository, and keep the
+scratch folder for the checks below.
+
+- [ ] Build and open a copy of this checklist. Run `Scripts/build-app.sh release`, then `mkdir -p ~/Desktop/mdp-checks && cp docs/app-manual-checks.md ~/Desktop/mdp-checks/` and open the copy with the app. The sidebar lists these headings, and the toolbar shows task progress (`0 / N ✓`, where N is the number of boxes in this checklist).
+- [ ] Make the scratch files. In `~/Desktop/mdp-checks`, run the commands under "Scratch files" below. Every file the later sections name exists afterwards.
+- [ ] Confirm the screen is unlocked and the display is on. A locked screen cannot be captured, so the screenshot-based checks (the title bar and theme comparisons) give blank results.
+- [ ] Use a test account or note your settings first. These checks change the theme, zoom and editor in Settings, and they add entries to Open Recent.
+
+### Scratch files
+
+Run these in `~/Desktop/mdp-checks`:
+
+```sh
+# A second Markdown file with a heading to link to
+printf '# Other file\n\n## Target heading\n\nYou arrived.\n' > other.md
+
+# A file that is not Markdown, and a .command script that must never run
+printf '#!/bin/sh\ntouch ~/Desktop/mdp-checks/RAN-THE-SCRIPT\n' > run-me.command
+chmod +x run-me.command
+
+# A file with a remote image
+printf '# Images\n\n![remote](https://example.com/image.png)\n' > images.md
+
+# A 6,000-line document with headings, tasks and code
+awk 'BEGIN { for (i = 1; i <= 1000; i++) printf "## Section %d\n\nParagraph %d with some words in it.\n\n- [ ] Task %d\n\n```swift\nlet x = %d\n```\n\n", i, i, i, i }' > long.md
+
+# A read-only file
+printf '# Read only\n\n- [ ] cannot be ticked\n' > read-only.md
+chmod a-w read-only.md
+
+# A file to edit from another editor
+printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
+```
+
+## Opening files
+
+- [ ] Double-click `other.md` in Finder (after choosing mdPreview with Get Info, Open with) → it opens in a window titled `other.md`, showing the heading and one line of text.
+- [ ] Drag `images.md` onto the mdPreview icon in the Dock → it opens in its own window.
+- [ ] In Terminal, run `open -a mdPreview ~/Desktop/mdp-checks/live.md` → it opens in a window, and the app comes to the front.
+- [ ] With no windows open, click the Dock icon → the Open panel appears (there is no empty window).
+- [ ] Open the same file twice (File > Open, pick `live.md` again) → the existing window comes forward; no second window appears.
+- [ ] Look at the title bar of an open document → the proxy icon (the small file icon beside the name) is shown, and dragging it into Terminal pastes the file's path.
+- [ ] Open `read-only.md` → it opens; there is no Save, Save As, Rename or Duplicate in the File menu.
+
+## Windows, tabs and restoration
+
+- [ ] With one document open, choose Window > Merge All Windows after opening a second → both show as tabs in one window, and each tab shows its own document.
+- [ ] Scroll `long.md` partway down, tick one task, then quit with Command-Q and open the app again → the windows come back (same tabs, same sizes and places), the document is at the same place, and the tick is still there.
+- [ ] Close a window by its red button after scrolling a document, then open the file again → it opens at the place you left.
+- [ ] Scroll a document to the very top (Command-Up), close it, and open it again → it reopens at the very top, not a few lines down.
+- [ ] Make a window small, then open another document → the new window is a sensible size and is not placed off the screen.
+- [ ] Open a document, then immediately press Tab, then Space, without clicking anywhere → Tab moves to the first heading or checkbox; Space on a checkbox ticks it. Nothing needs a click first.
+
+## Ticking, Undo and Redo
+
+- [ ] Click an unticked box in `live.md` → it ticks at once, the toolbar progress goes up by one, and the file changes (check with `cat live.md`: `- [x]`).
+- [ ] Click the same box again → it unticks, and progress goes back.
+- [ ] Choose Edit > Undo Tick (Command-Z) after ticking → the box unticks. Edit > Redo Tick (Shift-Command-Z) ticks it again.
+- [ ] Tick a box, change that line in another editor so it no longer matches, then choose Undo Tick → a notice says the undo could not be done because the file changed, and nothing is written.
+- [ ] Make a file with two identical task lines (`- [ ] same` twice), tick the first, then Undo Tick → the app either undoes it, or refuses with a notice; it never ticks or unticks the second one.
+- [ ] Tab to a checkbox and hold Space down for two seconds → the box ticks once and stays; it does not flicker between ticked and unticked.
+- [ ] Open the app's own acknowledgements (mdPreview > Acknowledgements) → the notices open in a window, no checkboxes can be ticked in it (it is inside the app), and it is not listed in File > Open Recent.
+- [ ] Open `read-only.md` and click its box → a notice says the file is read-only, and the box does not change.
+- [ ] Look at the File menu and the window's title with a document open → the window never shows a dot or "Edited", and closing a ticked document never asks to save.
+
+## The file changing underneath
+
+- [ ] Open `long.md` and scroll to the middle. In another editor, change a line near the top and save → the change appears without the page jumping, flashing or going blank, and the place you were reading stays put.
+- [ ] Save the file from an editor that saves by writing a new file and renaming it over the old one (many editors do; or run `printf '# New\n' > new.md && mv new.md live.md`) → the window shows the new content, without a notice that the file was removed.
+- [ ] Delete `live.md` in Finder (move it to the Bin) → the window keeps the last version and shows a notice that the file was removed; boxes can no longer be ticked.
+- [ ] Choose Put Back in the Bin → the window shows the file's content again and ticking works.
+- [ ] Rename `live.md` to `live2.md` in Finder while it is open → the window's title changes to the new name and ticking still works.
+- [ ] Tick a box, then run `printf '\n' >> live.md` in Terminal → the page updates to the new content, and the tick is still there.
+
+## Keyboard
+
+- [ ] Press Tab in a document → focus moves to the next heading or checkbox, with a visible ring, and the page scrolls to it. Shift-Tab goes back.
+- [ ] Press Option-Tab in a document with links → focus also stops on links, copy buttons and expandable sections, as well as headings and checkboxes.
+- [ ] Press Tab many times → focus stays inside the document; it does not leave for the sidebar or the toolbar. (Control-F7 or Full Keyboard Access reaches those.)
+- [ ] Focus a checkbox and press Space → it ticks. Press Enter on another → it ticks.
+- [ ] Click a sidebar row → the page scrolls to that heading, and the keyboard focus returns to the page.
+- [ ] Choose Go > Next Heading (Option-Command-Down) and Previous Heading (Option-Command-Up) → each moves to the next or previous heading. Command-Up and Command-Down go to the very top and bottom.
+
+## Find and zoom
+
+- [ ] Press Command-F, type a word that appears several times, and press Return → the first match is highlighted and scrolled into view; the page does not reload.
+- [ ] Press Command-G and Shift-Command-G → the next and previous matches are selected; at the last match Next wraps to the first.
+- [ ] Select a word in the page and press Command-E, then Command-G → the Find field shows the word, and Command-G finds the next one.
+- [ ] Copy a word in another app, click in the Find field, and choose Edit > Paste → the word is pasted into the field. Edit > Cut also works in the field.
+- [ ] Press Command-Plus, Command-Plus, then Command-Minus → the text grows, then shrinks, in every open window. Command-0 returns to the normal size, and is greyed out when it already is.
+
+## Menus and their enabled state
+
+- [ ] With a document in front and nothing yet ticked, open every menu → Reveal in Finder, Open in the editor, Export as PDF and Print are enabled; Undo Tick is greyed out until you tick something, then enabled; Find Next and Find Previous are greyed out while the Find field is empty; Load Remote Images is greyed out unless the document has blocked images; Next Heading is greyed out on the last heading and Previous Heading on the first; Save, Save As, Revert and Duplicate are absent or greyed out.
+- [ ] Click a row in the sidebar so it has focus, then open the menus → the same items are enabled as in the previous check, and the View menu item reads "Hide Sidebar".
+- [ ] Choose View > Hide Sidebar → the sidebar closes and the menu item now reads "Show Sidebar". Choose it again → the sidebar returns and the title is "Hide Sidebar" again.
+- [ ] Click into the Find field, then open the menus → Cut, Copy, Paste and Select All are enabled and act on the text in the field; Find Next is enabled once the field has text.
+- [ ] Open Settings (Command-Comma) and keep it in front, then open the menus → every item is either greyed out or does what its name says to the document behind; none is enabled but does nothing. Settings, Quit and the Window menu stay enabled.
+- [ ] Close every document window and look at the menus → document items are disabled, and File > Open and Open Recent are enabled.
+- [ ] Quit, relaunch, and open File > Open Recent → the files you opened earlier are listed, newest first, and choosing one opens it.
+
+## VoiceOver
+
+- [ ] Turn on VoiceOver (Command-F5), move to a heading in the page → VoiceOver says its text and that it is a heading.
+- [ ] Move to a checkbox → VoiceOver says its label, that it is a checkbox, and whether it is ticked; pressing Control-Option-Space ticks it, and VoiceOver announces the new state.
+- [ ] Move to a sidebar row → VoiceOver says the heading's text (and, when tasks sit under it, "2 of 5 done"), within the list named Headings.
+- [ ] Move to the toolbar's progress text → VoiceOver reads it as, for example, "3 of 12 tasks done", not as the symbols. When a document has no tasks, there is no empty item to land on.
+
+## Themes and appearance
+
+- [ ] Switch the Mac to Light, then choose each theme in View > Theme (System, GitHub, Reading, High Contrast) → the page colours change at once, and the title bar and toolbar match the page; nothing stays in the previous theme's colours.
+- [ ] Switch the Mac to Dark and repeat → the same, with dark colours; a theme that follows the system changes when the Mac does, without reopening the document.
+- [ ] Choose View > Theme > Open Themes Folder, then save a `.css` file there that starts with a `/* @name My Theme */` comment and sets `--mdp-color-background` and `--mdp-color-text` (see `docs/themes.md`), and open the Theme menu → the new theme is listed after the built-in ones, and choosing it applies it.
+- [ ] Put a broken theme in the folder (a `.css` file with no `--mdp-` variable) → it does not appear in the Theme menu or in Settings.
+- [ ] Choose your good user theme, then delete its file → the page uses the System theme, and a notice says the theme could not be loaded.
+- [ ] Open Settings > Theme → the same list is shown, and choosing one changes every open window.
+- [ ] Look at the title bar for a dark-only theme while the Mac is in Light → the title bar is dark to match.
+
+## Remote images
+
+- [ ] Open `images.md` with remote images off (the default) → the image is not loaded, a bar says the document has 1 remote image, and no request is made.
+- [ ] Press Load Remote Images in the bar → the image loads (or shows its alternative text if the host is unreachable), and the bar disappears. Closing and reopening the document puts the bar back.
+- [ ] Turn on Settings > Always load remote images → `images.md` loads its image on opening, and there is no bar.
+- [ ] Choose View > Load Remote Images with the setting off → it loads them for the front document only.
+
+## Links
+
+- [ ] Add `[to other](other.md)` and `[to target](other.md#target-heading)` to a copy of a document in the scratch folder, and click the first → `other.md` opens in a window, at the top.
+- [ ] Click the second → `other.md` opens, scrolled to "Target heading".
+- [ ] Add `[to a heading](#section-3)` to `long.md` and click it → the page scrolls to "Section 3" in the same window.
+- [ ] Click a link to `https://example.com` → it opens in your default browser, and mdPreview stays as it is.
+- [ ] Add `[a script](run-me.command)` and click it → Finder opens with the file selected; the script does not run (no `RAN-THE-SCRIPT` file appears).
+- [ ] Add `[odd](ftp://example.com/x)` and click it → a notice says that kind of link is not opened.
+- [ ] Press Option-Tab until a link has focus, then press Return → the link opens as if it had been clicked.
+
+## Printing, export and the editor
+
+- [ ] Choose File > Print → the print panel shows the document with a light palette, whatever the theme, with the headings and text intact.
+- [ ] Choose File > Export as PDF, save it, and open it in Preview → every page of the document is there, in a light palette, with no cut-off text.
+- [ ] Choose File > Reveal in Finder → Finder opens with the file selected.
+- [ ] Choose File > Open in the editor (the item names the app) → the file opens in that app; in Settings, choose a different editor and repeat → the new app opens it.
+- [ ] In Settings, choose an editor you have copied somewhere, then delete that app and look at the File menu → the item names the default text editor instead, and choosing it opens the file there; Settings shows the editor as the default.
+
+## A very long document
+
+- [ ] Open `long.md` (6,000 lines) → it appears within a second or two and is readable at once; scrolling is smooth to the bottom.
+- [ ] Press Command-Down, then Command-Up → each jumps straight to the end and the start.
+- [ ] Tick a task near the bottom → it ticks at once; the page does not jump.
+- [ ] Append a line to `long.md` from Terminal (`printf '\nmore\n' >> long.md`) → the page updates, and where you are reading does not change.
+- [ ] Look at the sidebar → it lists all 1,000 headings and scrolls without lag.
+
+## Failures and recovery
+
+- [ ] Open a document, then open Activity Monitor, choose View > All Processes, Hierarchically, expand mdPreview, and select its Web Content process (the one under mdPreview, not Safari's). Click the stop button and choose Force Quit → the document window rebuilds itself within a moment and shows the same content at the same place, with no error shown.
+- [ ] After that recovery, press Undo Tick for a tick made before it → nothing is undone (earlier ticks can no longer be undone), and no tick is made elsewhere.
+- [ ] Open a document with a Swift code block (`long.md` has 1,000) → the code shows in colours. (A block requested while the highlighter is recovering from an overrun stays plain until the document next changes; that is a known limit, not a failure.)
+- [ ] Try to open a file larger than 16 MB (`mkfile 17m big.md`) → a message says the file is larger than 16 MB, and no window opens.
+
+## Memory
+
+The design measured about 70 MB for a 300-line document and about 95 MB for 6,000 lines, counting the app and its helper processes together.
+
+- [ ] Quit mdPreview, open only a 300-line document (`head -300 long.md > mid.md`), wait ten seconds, then in Activity Monitor add up the Memory column for mdPreview and every helper process under it (with View > All Processes, Hierarchically, they are listed beneath it) → the total is in the region of 70 MB (note the figure you see).
+- [ ] Quit, open only `long.md`, wait ten seconds, and add up the same processes again → the total is in the region of 95 MB (note the figure).
+- [ ] Scroll `long.md` end to end twice and add them up again → the total has not grown by more than a few tens of MB.

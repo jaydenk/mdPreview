@@ -74,6 +74,8 @@ import os
     public private(set) var isFileMissing = false
     /// The reader allows remote images everywhere, or has allowed them for this document.
     public var allowsRemoteImages: Bool { settings.alwaysLoadRemoteImages || remoteImagesAllowedHere }
+    /// How many chunks the page currently shows.
+    var shownChunkCount: Int { shown.count }
     /// Called when the document, its progress, the current heading or the missing state changed.
     public var onChange: (() -> Void)?
 
