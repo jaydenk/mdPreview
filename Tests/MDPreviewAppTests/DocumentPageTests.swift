@@ -407,18 +407,19 @@ import WebKit
 
     @Test func heldKeyOnACheckboxPostsOneToggle() async throws {
         try await Self.withPage { h in
-            try await h.render(Self.blocks(["- [ ] Task 0"]))
+            try await h.render(Self.blocks(["- [ ] Task 0", "- [ ] Task 1"]))
             #expect(try await h.key("Tab"))
             let start = h.messages.count
             #expect(try await h.key(" "))
             // Auto-repeats are swallowed, not acted on.
             #expect(try await h.key(" ", repeating: true))
             #expect(try await h.key("Enter", repeating: true))
-            // A marker toggle from a click shows every earlier message has arrived.
-            try await h.js("document.querySelector('#doc input').click()")
-            try await h.nextMessage(from: start + 1) { if case .toggle = $0 { true } else { false } }
-            let toggles = h.messages.dropFirst(start).filter { if case .toggle = $0 { true } else { false } }
-            #expect(toggles.count == 2)
+            // A marker toggle for another task, found by what it says (so a scroll report arriving
+            // in between cannot be mistaken for it), shows every earlier message has arrived.
+            try await h.js("document.querySelector('input[aria-label=\"Task 1\"]').click()")
+            try await h.nextMessage(from: start) { $0 == .toggle(task: 1, revision: 0) }
+            let toggles = h.messages.dropFirst(start).filter { if case .toggle(0, _) = $0 { true } else { false } }
+            #expect(toggles.count == 1)
         }
     }
 
@@ -543,6 +544,36 @@ import WebKit
             try await h.render(Self.blocks(items))
             let top = try await h.jsDouble("return \(Self.paragraph("Paragraph 200")).getBoundingClientRect().top")
             #expect(abs(top + 3) <= 1)
+        }
+    }
+
+    /// A 2,000-item list is one chunk. The report still names the right item, and finding it takes
+    /// a handful of measurements, not one per item.
+    @Test func theTopOfALongSingleChunkListIsFoundByHalving() async throws {
+        try await Self.withPage { h in
+            // Item k is on line k + 1.
+            let list = (0..<2000).map { "- item \($0) " + String(repeating: "words ", count: 8) }.joined(separator: "\n") + "\n"
+            try await h.render(list)
+            #expect(try await h.jsInt("return document.querySelectorAll('#doc > section').length") == 1)
+
+            let start = h.messages.count
+            try await h.js("""
+                const li = Array.from(document.querySelectorAll('#doc li'))[1500];
+                scrollTo(0, li.getBoundingClientRect().top + scrollY + 3);
+                """)
+            let report = try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
+            guard case .scroll(let position, _) = report else { return }
+            #expect(position.line == 1501)
+            #expect(abs(position.offset - 3) <= 1)
+
+            let measurements = try await h.jsInt("""
+                const original = Element.prototype.getBoundingClientRect;
+                let calls = 0;
+                Element.prototype.getBoundingClientRect = function () { calls++; return original.call(this); };
+                try { window.dispatchEvent(new Event('scroll')); } finally { Element.prototype.getBoundingClientRect = original; }
+                return calls;
+                """)
+            #expect(measurements < 100, "\(measurements) measurements for one report")
         }
     }
 
@@ -796,6 +827,38 @@ import WebKit
             #expect(try await h.jsString("return location.href") == ResourceServer.shellURL.absoluteString)
             #expect(try await h.jsInt("return document.querySelectorAll('#doc > section').length") == 2)
             #expect(h.links.count == count + 1)
+        }
+    }
+
+    /// A middle click (or any other non-primary click but the secondary one, which opens the
+    /// context menu) takes the same path as a click: the raw href, and no navigation.
+    @Test(arguments: [1, 3, 4])
+    func nonPrimaryClickOnALinkGoesThroughThePageScript(_ button: Int) async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["# x", "[the link](../up/one.md)"]))
+            let count = h.links.count
+            let prevented = try await h.jsBool("""
+                const event = new MouseEvent('auxclick', { button: \(button), bubbles: true, cancelable: true });
+                document.querySelector('#doc a').dispatchEvent(event);
+                return event.defaultPrevented;
+                """)
+            #expect(prevented)
+            #expect(try await h.nextLink(after: count) == "../up/one.md")
+            #expect(try await h.jsString("return location.href") == ResourceServer.shellURL.absoluteString)
+        }
+    }
+
+    @Test func secondaryClickOnALinkIsLeftToTheContextMenu() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["# x", "[the link](other.md)"]))
+            let prevented = try await h.jsBool("""
+                const event = new MouseEvent('auxclick', { button: 2, bubbles: true, cancelable: true });
+                document.querySelector('#doc a').dispatchEvent(event);
+                await new Promise(r => setTimeout(r, 200));
+                return event.defaultPrevented;
+                """)
+            #expect(!prevented)
+            #expect(h.links.isEmpty)
         }
     }
 

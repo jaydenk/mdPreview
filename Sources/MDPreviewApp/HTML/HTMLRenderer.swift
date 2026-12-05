@@ -109,7 +109,6 @@ private struct ChunkWriter {
         firstTask = taskCursor
         firstHeading = headingCursor
         html = ""
-        html.reserveCapacity(256)
         sanitisers = [HTMLSanitiser(allowRemoteImages: options.allowRemoteImages)]
     }
 

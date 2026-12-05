@@ -368,6 +368,7 @@ import Testing
                         #expect(!chunk.html.isEmpty, "\(folder)/\(name) chunk at line \(chunk.line)")
                         #expect(!chunk.html.contains(" id="), "\(folder)/\(name) chunk at line \(chunk.line)")
                     }
+                    Self.expectPageContract(r, "\(folder)/\(name)")
                     Self.expectNoActiveMarkup(Self.joined(r))
                 }
                 count += 1
@@ -409,5 +410,30 @@ import Testing
         let elapsed = clock.measure { r = Self.render(document) }
         #expect(r?.chunks.count == 2_001)
         #expect(elapsed < .seconds(5), "rendered in \(elapsed)")
+        if let r { Self.expectPageContract(r, "large document") }
+    }
+
+    /// The check above does fail on what page.js would refuse.
+    @Test func thePageContractCheckCatchesWhatThePageRefuses() {
+        func chunk(_ line: Int, _ task: Int, _ heading: Int) -> Chunk {
+            Chunk(html: "<p>x</p>", line: line, firstTask: task, firstHeading: heading)
+        }
+        for bad in [[chunk(3, 0, 0), chunk(1, 0, 0)], [chunk(1, 1, 0), chunk(3, 0, 0)], [chunk(1, 0, -1)]] {
+            withKnownIssue {
+                Self.expectPageContract(RenderedDocument(chunks: bad, blockedRemoteImages: 0, wantedHighlights: []), "bad")
+            }
+        }
+    }
+
+    /// What page.js refuses a patch for: each chunk's line, first task and first heading are
+    /// non-negative, and none is less than the chunk's before it.
+    static func expectPageContract(_ r: RenderedDocument, _ what: String,
+                                   sourceLocation: SourceLocation = #_sourceLocation) {
+        for (name, values) in [("lines", r.chunks.map(\.line)), ("firstTask", r.chunks.map(\.firstTask)),
+                               ("firstHeading", r.chunks.map(\.firstHeading))] {
+            #expect(values.allSatisfy { $0 >= 0 }, "\(what): negative \(name)", sourceLocation: sourceLocation)
+            #expect(zip(values, values.dropFirst()).allSatisfy { $0 <= $1 }, "\(what): \(name) decreases",
+                    sourceLocation: sourceLocation)
+        }
     }
 }

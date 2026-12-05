@@ -609,4 +609,31 @@ extension MenuCommandTests {
         #expect(DocumentController.isRecent(URL(fileURLWithPath: "/Users/u/plan.md"), appBundle: bundle))
         #expect(DocumentController.isRecent(URL(fileURLWithPath: "/Applications/mdPreview.app.md"), appBundle: bundle))
     }
+
+    /// Open Recent and ticking ask the same question the same way: symbolic links resolved, a file
+    /// reached through a link into the bundle is inside it, and a link to the bundle is the bundle.
+    @Test func openRecentAndTickingAgreeOnWhatIsInsideTheBundle() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "mdpreview-bundle-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let bundle = folder.appending(path: "mdPreview.app", directoryHint: .isDirectory)
+        let resources = bundle.appending(path: "Contents/Resources", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        try Data("# Notices\n".utf8).write(to: resources.appending(path: "NOTICES.md"))
+        // A link beside the bundle into its resources, and a link standing for the bundle itself.
+        let link = folder.appending(path: "notices-link.md")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: resources.appending(path: "NOTICES.md"))
+        let bundleLink = folder.appending(path: "Linked.app", directoryHint: .isDirectory)
+        try FileManager.default.createSymbolicLink(at: bundleLink, withDestinationURL: bundle)
+
+        for (url, bundleURL, inside) in [
+            (resources.appending(path: "NOTICES.md"), bundle, true),
+            (link, bundle, true),
+            (resources.appending(path: "NOTICES.md"), bundleLink, true),
+            (folder.appending(path: "other.md"), bundle, false),
+        ] {
+            #expect(BundlePath.isInside(url, bundle: bundleURL) == inside, "\(url.path) in \(bundleURL.path)")
+            #expect(DocumentController.isRecent(url, appBundle: bundleURL) == !inside, "\(url.path) in \(bundleURL.path)")
+        }
+    }
 }

@@ -114,6 +114,25 @@ import WebKit
         #expect(controller.page.webView.isDescendant(of: window.contentView!))
         #expect(window.initialFirstResponder === controller.page.webView)
     }
+
+    /// A page rebuilt while the file cannot be read starts from what the session last showed, not
+    /// from the file as first opened.
+    @Test func aRebuildWhenTheFileCannotBeReadStartsFromTheCurrentDocument() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let opened = controller.session.document
+
+        controller.session.toggle(task: 0)
+        let ticked = controller.session.document
+        #expect(ticked != opened)
+        #expect(ticked.tasks[0].isChecked)
+        try FileManager.default.removeItem(at: fixture.file)
+
+        controller.page.onTerminate?()
+        #expect(controller.session.document == ticked)
+    }
 }
 
 // MARK: - Layout, failure and the page behind the window

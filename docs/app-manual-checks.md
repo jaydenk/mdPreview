@@ -123,7 +123,7 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Switch the Mac to Dark and repeat → the same, with dark colours; a theme that follows the system changes when the Mac does, without reopening the document.
 - [ ] Choose View > Theme > Open Themes Folder, then save a `.css` file there that starts with a `/* @name My Theme */` comment and sets `--mdp-color-background` and `--mdp-color-text` (see `docs/themes.md`), and open the Theme menu → the new theme is listed after the built-in ones, and choosing it applies it.
 - [ ] Put a broken theme in the folder (a `.css` file with no `--mdp-` variable) → it does not appear in the Theme menu or in Settings.
-- [ ] Choose your good user theme, then delete its file → the page uses the System theme, and a notice says the theme could not be loaded.
+- [ ] Choose your good user theme, then switch to Finder, delete its file there, and switch back to mdPreview → the page uses the System theme, and a notice says the theme could not be loaded. (The app looks for the theme again when its window becomes active or the setting changes, so the switch back is what shows it.)
 - [ ] Open Settings > Theme → the same list is shown, and choosing one changes every open window.
 - [ ] Look at the title bar for a dark-only theme while the Mac is in Light → the title bar is dark to match.
 

@@ -17,9 +17,17 @@ import Testing
         #expect(ImageReference.classify("my%20pics/a%23b.png") == .local(path: "my pics/a#b.png"))
     }
 
-    @Test func httpAndHttpsAreRemote() {
+    @Test func onlyHttpsIsRemote() {
         #expect(ImageReference.classify("https://h/a.png") == .remote(URL(string: "https://h/a.png")!))
-        #expect(ImageReference.classify("HTTP://h/a.png") == .remote(URL(string: "HTTP://h/a.png")!))
+        #expect(ImageReference.classify("HTTPS://h/a.png") == .remote(URL(string: "HTTPS://h/a.png")!))
+    }
+
+    /// The built app has no App Transport Security exception, so a plain `http` image could never
+    /// load: it is refused like any other scheme rather than offered as remote.
+    @Test func httpIsRefused() {
+        for source in ["http://h/a.png", "HTTP://h/a.png", " http://h/a.png"] {
+            #expect(ImageReference.classify(source) == .refused, "\(source.debugDescription)")
+        }
     }
 
     @Test func otherSourcesAreRefused() {

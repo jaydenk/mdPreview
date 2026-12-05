@@ -122,13 +122,14 @@ There are four built-in themes (System, GitHub, Reading and High Contrast). Swit
 ### Limits
 
 - There is no editing beyond ticks. The app has no Save and never writes to a document any other way.
-- Remote images are off by default. Once allowed (in Settings, or for one document with Load Remote Images), the app, not the page, fetches them, from any `http` or `https` address the document names. Doing so tells the image's host that you opened the document.
+- Remote images are off by default. Once allowed (in Settings, or for one document with Load Remote Images), the app, not the page, fetches them, from any `https` address the document names. Doing so tells the image's host that you opened the document.
+- Remote images are HTTPS only: an `http` image is never fetched (it is shown as its alt text), and a redirect to anything but `https` is refused.
 - Raw HTML in a document is limited to an allow-list of elements and attributes; anything else is shown as text. Markdown never runs script.
 - Documents over 2 MiB are shown without code highlighting. Documents over 16 MiB are not opened.
-- Reloading a very large file (several MiB) after it changes briefly blocks the window, because a reload is read and rendered on the main thread.
+- Reloading a very large file after it changes briefly blocks the window, because a reload is read and rendered on the main thread.
 - If a code block is requested while the highlighter is recovering from an overrun (a block that took too long), that block stays plain until the page is next rendered again (the file changes, or remote images are allowed).
 - Tab stays inside the document, moving between headings and checkboxes (Option-Tab adds links, copy buttons and expandable sections). The sidebar and toolbar are reached with the system's keyboard navigation (Control-F7 or Full Keyboard Access).
-- The window cannot be captured while the screen is locked, so screenshots taken then are blank.
+- The undo history for ticks is lost if the document's web content has to be rebuilt after a crash.
 
 ### Smoke test
 

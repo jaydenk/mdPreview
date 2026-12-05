@@ -95,9 +95,25 @@
     };
 
     /**
+     * Per chunk, its positioned elements in document order, listed once: a chunk's elements never
+     * change (a patch replaces whole chunks; setChecked changes only a box's state).
+     */
+    const positionedByChunk = new WeakMap();
+    const positionedIn = (chunk) => {
+        let list = positionedByChunk.get(chunk);
+        if (!list) {
+            list = Array.from(chunk.querySelectorAll('[data-l]'));
+            positionedByChunk.set(chunk, list);
+        }
+        return list;
+    };
+
+    /**
      * The element at the top of the view: within the first chunk whose bottom is below the top,
      * the last rendered positioned element (by document order) whose top is at or above it, or the
      * chunk itself when nothing in it has reached the top yet. Offset is how far it is scrolled past.
+     * Within a chunk, tops do not decrease in document order (an element not rendered counts as its
+     * nearest rendered ancestor), so the element is found by halving, not by measuring each one.
      */
     const anchorAtTop = () => {
         if (chunks.length === 0) return null;
@@ -108,14 +124,17 @@
             if (chunks[mid].getBoundingClientRect().bottom > 0) high = mid; else low = mid + 1;
         }
         const chunk = chunks[Math.min(low, chunks.length - 1)];
-        let best = chunk;
-        let bestTop = chunk.getBoundingClientRect().top;
-        for (const element of chunk.querySelectorAll('[data-l]')) {
-            if (!isRendered(element)) continue;
-            const top = element.getBoundingClientRect().top;
-            if (top <= 0) { best = element; bestTop = top; }
+        const elements = positionedIn(chunk);
+        low = 0;
+        high = elements.length;
+        while (low < high) {
+            const mid = (low + high) >> 1;
+            if (topOf(elements[mid]) <= 0) low = mid + 1; else high = mid;
         }
-        return { element: best, line: lineOf(best), offset: -bestTop };
+        let i = low - 1;
+        while (i >= 0 && !isRendered(elements[i])) i -= 1;
+        const best = i >= 0 ? elements[i] : chunk;
+        return { element: best, line: lineOf(best), offset: -best.getBoundingClientRect().top };
     };
 
     /** The element with the greatest line not above `line` (the first chunk when none is). */
@@ -297,6 +316,19 @@
 
     // ---------- Clicks ----------
 
+    /**
+     * If `target` is in a link in the document, prevents the event's navigation and sends the link's
+     * raw href. WebKit resolves an href against the shell's URL, losing what it said (`../x.md`),
+     * and does not let the app cancel a same-document `#x` navigation; so the raw href is sent and
+     * the navigation prevented here. The app refuses any navigation that still starts.
+     */
+    const sendLink = (event, target) => {
+        const link = target.closest('a[href]');
+        if (!link || !docElement.contains(link)) return;
+        event.preventDefault();
+        post({ type: 'link', href: link.getAttribute('href') });
+    };
+
     docElement.addEventListener('click', (event) => {
         const target = event.target instanceof Element ? event.target : null;
         if (!target) return;
@@ -313,14 +345,15 @@
             post({ type: 'copy', text: code ? code.textContent : '' });
             return;
         }
-        const link = target.closest('a[href]');
-        if (link && docElement.contains(link)) {
-            // WebKit resolves an href against the shell's URL, losing what it said (`../x.md`), and
-            // does not let the app cancel a same-document `#x` navigation; so the raw href is sent
-            // and the navigation prevented here. The app refuses any navigation that still starts.
-            event.preventDefault();
-            post({ type: 'link', href: link.getAttribute('href') });
-        }
+        sendLink(event, target);
+    });
+
+    // A middle click (or another non-primary button) on a link takes the same path as a click. The
+    // secondary button is left alone: it opens the context menu.
+    docElement.addEventListener('auxclick', (event) => {
+        if (event.button === 2) return;
+        const target = event.target instanceof Element ? event.target : null;
+        if (target) sendLink(event, target);
     });
 
     remoteButton.addEventListener('click', () => post({ type: 'loadRemoteImages' }));

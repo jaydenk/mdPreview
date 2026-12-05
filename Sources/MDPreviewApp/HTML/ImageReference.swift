@@ -4,9 +4,10 @@ import Foundation
 enum ImageReference: Equatable, Sendable {
     /// A relative or absolute file path, percent-decoded.
     case local(path: String)
-    /// An `http` or `https` URL.
+    /// An `https` URL.
     case remote(URL)
-    /// Anything else: `data:`, `javascript:`, `file:`, other schemes, scheme-relative, empty.
+    /// Anything else: `http:` (the built app has no App Transport Security exception, so it could
+    /// never load), `data:`, `javascript:`, `file:`, other schemes, scheme-relative, empty.
     case refused
 
     static func classify(_ source: String) -> ImageReference {
@@ -14,9 +15,9 @@ enum ImageReference: Equatable, Sendable {
         if compact.isEmpty { return .refused }
         let trimmed = URLScheme.trimmed(source)
         if let scheme = URLScheme.leadingScheme(of: compact) {
-            guard scheme == "http" || scheme == "https",
+            guard scheme == "https",
                 let url = URL(string: trimmed),
-                let urlScheme = url.scheme?.lowercased(), urlScheme == "http" || urlScheme == "https",
+                url.scheme?.lowercased() == "https",
                 let host = url.host(percentEncoded: true), !host.isEmpty
             else { return .refused }
             return .remote(url)

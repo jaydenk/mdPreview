@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import UniformTypeIdentifiers
 
 /// What the private scheme answers with, independent of WebKit.
@@ -29,52 +30,198 @@ struct CappedBuffer: Sendable {
     }
 }
 
-/// Receives a download in chunks and cancels it the moment it passes the limit.
-private final class CappedFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+/// One remote image download: collects it in chunks, refusing it the moment it passes the limit,
+/// refuses a redirect to anything but `https`, and hands the outcome to whoever awaits it.
+///
+/// Every method may be called on any thread; the state is behind a lock. The outcome may be
+/// known before `start` has stored the continuation (a task cancelled before it was resumed
+/// reports at once): it is then kept, and `start` hands it over instead of resuming the task.
+/// The continuation is resumed exactly once.
+final class CappedFetch: @unchecked Sendable {
+    typealias Outcome = Result<(Data, URLResponse), any Error>
+
     private let lock = NSLock()
     private var buffer: CappedBuffer
     private var response: URLResponse?
-    private var continuation: CheckedContinuation<(Data, URLResponse), any Error>?
     private var exceeded = false
+    private var refusedRedirect = false
+    private var continuation: CheckedContinuation<(Data, URLResponse), any Error>?
+    private var outcome: Outcome?
+    private var isFinished = false
 
     init(limit: Int) { buffer = CappedBuffer(limit: limit) }
 
-    func start(_ task: URLSessionDataTask, _ continuation: CheckedContinuation<(Data, URLResponse), any Error>) {
-        lock.withLock { self.continuation = continuation }
-        task.resume()
+    /// Only `https` may be followed: the app has no App Transport Security exception, and the
+    /// page is promised https images only.
+    static func allowsRedirect(to request: URLRequest) -> Bool {
+        request.url?.scheme?.lowercased() == "https"
+    }
+
+    /// Stores `continuation`, then calls `resume` to start the download; or, if the outcome is
+    /// already known, hands it over at once and does not call `resume`.
+    func start(_ continuation: CheckedContinuation<(Data, URLResponse), any Error>, resume: () -> Void) {
+        let known: Outcome? = lock.withLock {
+            if let outcome { return outcome }
+            self.continuation = continuation
+            return nil
+        }
+        if let known { continuation.resume(with: known) } else { resume() }
+    }
+
+    /// False when the response already announces more than the limit; the download should stop.
+    @discardableResult
+    func receive(response: URLResponse) -> Bool {
+        lock.withLock {
+            self.response = response
+            if response.expectedContentLength > Int64(buffer.limit) { exceeded = true }
+            return !exceeded
+        }
+    }
+
+    /// False when this chunk passes the limit; the download should stop.
+    @discardableResult
+    func receive(data: Data) -> Bool {
+        lock.withLock {
+            if !exceeded && !buffer.append(data) { exceeded = true }
+            return !exceeded
+        }
+    }
+
+    /// The request to follow, or nil to refuse the redirect (the fetch then fails).
+    func redirect(to request: URLRequest) -> URLRequest? {
+        guard Self.allowsRedirect(to: request) else {
+            lock.withLock { refusedRedirect = true }
+            return nil
+        }
+        return request
+    }
+
+    /// The download ended, with `error` if it failed. Only the first call counts.
+    func complete(error: (any Error)?) {
+        let (waiting, result): (CheckedContinuation<(Data, URLResponse), any Error>?, Outcome?) = lock.withLock {
+            guard !isFinished else { return (nil, nil) }
+            isFinished = true
+            let result: Outcome
+            if exceeded {
+                result = .failure(URLError(.dataLengthExceedsMaximum))
+            } else if refusedRedirect {
+                result = .failure(URLError(.appTransportSecurityRequiresSecureConnection))
+            } else if let error {
+                result = .failure(error)
+            } else if let response {
+                result = .success((buffer.data, response))
+            } else {
+                result = .failure(URLError(.badServerResponse))
+            }
+            guard let continuation else {
+                outcome = result
+                return (nil, nil)
+            }
+            self.continuation = nil
+            return (continuation, result)
+        }
+        if let waiting, let result { waiting.resume(with: result) }
+    }
+}
+
+/// The delegate of a `RemoteImageFetcher`'s session: passes each task's events to its download.
+private final class FetchRouter: NSObject, URLSessionDataDelegate, Sendable {
+    private let fetches = Mutex<[Int: CappedFetch]>([:])
+
+    func register(_ fetch: CappedFetch, for task: URLSessionTask) {
+        fetches.withLock { $0[task.taskIdentifier] = fetch }
+    }
+
+    private func fetch(for task: URLSessionTask) -> CappedFetch? {
+        fetches.withLock { $0[task.taskIdentifier] }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
-        let tooBig = response.expectedContentLength > Int64(lock.withLock { buffer.limit })
-        lock.withLock { self.response = response; if tooBig { exceeded = true } }
-        completionHandler(tooBig ? .cancel : .allow)
+        let allowed = fetch(for: dataTask)?.receive(response: response) ?? false
+        completionHandler(allowed ? .allow : .cancel)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        let ok = lock.withLock { buffer.append(data) }
-        if !ok {
-            lock.withLock { exceeded = true }
-            dataTask.cancel()
-        }
+        if fetch(for: dataTask)?.receive(data: data) != true { dataTask.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(fetch(for: task)?.redirect(to: request))
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        let (continuation, outcome): (CheckedContinuation<(Data, URLResponse), any Error>?, Result<(Data, URLResponse), any Error>) =
-            lock.withLock {
-                let c = continuation
-                continuation = nil
-                if exceeded { return (c, .failure(URLError(.dataLengthExceedsMaximum))) }
-                if let error { return (c, .failure(error)) }
-                guard let response else { return (c, .failure(URLError(.badServerResponse))) }
-                return (c, .success((buffer.data, response)))
+        let fetch = fetches.withLock { $0.removeValue(forKey: task.taskIdentifier) }
+        fetch?.complete(error: error)
+    }
+}
+
+/// The only network access the app makes: remote images, for one `ResourceServer`, over `https`
+/// only, through one session made when first needed. The session keeps no cookies, cache or
+/// credentials, gives each request 30 seconds, and opens at most four connections to a host. It
+/// is invalidated, its downloads cancelled, when the fetcher goes (with the server that holds it).
+final class RemoteImageFetcher: Sendable {
+    private let limit: Int
+    private let router = FetchRouter()
+    private let made = Mutex<URLSession?>(nil)
+
+    init(limit: Int = ResourceServer.maximumRemoteImageBytes) {
+        self.limit = limit
+    }
+
+    deinit {
+        made.withLock { $0 }?.invalidateAndCancel()
+    }
+
+    static func makeConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.urlCache = nil
+        configuration.urlCredentialStorage = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 30
+        configuration.httpMaximumConnectionsPerHost = 4
+        return configuration
+    }
+
+    /// Whether the session has been made yet (for tests).
+    var hasMadeSession: Bool { made.withLock { $0 != nil } }
+
+    /// The fetcher's one session, made on first use.
+    var session: URLSession {
+        made.withLock { made in
+            if let made { return made }
+            let session = URLSession(configuration: Self.makeConfiguration(), delegate: router, delegateQueue: nil)
+            made = session
+            return session
+        }
+    }
+
+    func fetch(_ url: URL) async throws -> (Data, URLResponse) {
+        guard url.scheme?.lowercased() == "https" else {
+            throw URLError(.appTransportSecurityRequiresSecureConnection)
+        }
+        var request = URLRequest(url: url)
+        request.httpShouldHandleCookies = false
+        let task = session.dataTask(with: request)
+        let fetch = CappedFetch(limit: limit)
+        router.register(fetch, for: task)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                fetch.start(continuation, resume: { task.resume() })
             }
-        continuation?.resume(with: outcome)
+        } onCancel: {
+            task.cancel()
+        }
     }
 }
 
 /// Answers every request the page makes: the shell, its stylesheets and script,
-/// local images and (only when the reader allows it) remote images. This is the
+/// local images and (only when the reader allows it) remote `https` images. This is the
 /// single gate for what the page may load.
 final class ResourceServer: Sendable {
     static let scheme = "mdpreview-app"
@@ -183,8 +330,8 @@ final class ResourceServer: Sendable {
 
     private func remoteImage(_ raw: String) async -> ResourceResponse {
         guard allowRemoteImages() else { return Self.make(403) }
-        guard let url = URL(string: raw), let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https", url.host?.isEmpty == false
+        // https only: nothing else is fetched (the built app could not load plain http anyway).
+        guard let url = URL(string: raw), url.scheme?.lowercased() == "https", url.host?.isEmpty == false
         else { return Self.make(502) }
         guard let (data, response) = try? await fetch(url),
               let http = response as? HTTPURLResponse, http.statusCode == 200,
@@ -192,35 +339,6 @@ final class ResourceServer: Sendable {
               data.count <= remoteLimit
         else { return Self.make(502) }
         return Self.make(200, mimeType: mime, extra: ["Content-Security-Policy": Self.imagePolicy], body: data)
-    }
-
-    // MARK: Fetching
-
-    /// The only network access the app makes: no cookies, no cache, no stored credentials.
-    static func liveFetch(_ url: URL) async throws -> (Data, URLResponse) {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieAcceptPolicy = .never
-        configuration.urlCache = nil
-        configuration.urlCredentialStorage = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.timeoutIntervalForRequest = 30
-        configuration.timeoutIntervalForResource = 30
-        let fetcher = CappedFetch(limit: maximumRemoteImageBytes)
-        let session = URLSession(configuration: configuration, delegate: fetcher, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-
-        var request = URLRequest(url: url)
-        request.httpShouldHandleCookies = false
-        let task = session.dataTask(with: request)
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(Data, URLResponse), any Error>) in
-                fetcher.start(task, continuation)
-            }
-        } onCancel: {
-            task.cancel()
-        }
     }
 
     // MARK: Responses

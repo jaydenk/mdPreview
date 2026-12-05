@@ -63,8 +63,6 @@ final class PageInputs: Sendable {
     private var reportedThemeFallback: String?
     fileprivate var printCompletion: ((Bool) -> Void)?
     fileprivate let ticksUndoManager = UndoManager()
-    /// The file as first opened: what a rebuilt session starts from if the file cannot be read then.
-    private let openedDocument: LoadedDocument
 
     fileprivate let splitViewController = NSSplitViewController()
     let sidebar = SidebarViewController()
@@ -86,7 +84,6 @@ final class PageInputs: Sendable {
     {
         self.services = services
         self.environment = environment
-        self.openedDocument = loaded
         let inputs = PageInputs(documentFolder: url.deletingLastPathComponent())
         self.inputs = inputs
         let server = Self.makeServer(inputs: inputs, themes: services.themes)
@@ -152,12 +149,14 @@ final class PageInputs: Sendable {
     // MARK: - Page and session
 
     private static func makeServer(inputs: PageInputs, themes: ThemeCatalog) -> ResourceServer {
-        ResourceServer(
+        // The server holds its fetcher, so the fetcher's one session goes when the server does.
+        let fetcher = RemoteImageFetcher()
+        return ResourceServer(
             documentFolder: { inputs.documentFolder.withLock { $0 } },
             // An unknown, deleted or broken theme still gets the default stylesheet.
             themeCSS: { id in themes.css(for: themes.resolve(id: id).theme) },
             allowRemoteImages: { inputs.allowsRemoteImages.withLock { $0 } },
-            fetch: ResourceServer.liveFetch)
+            fetch: { try await fetcher.fetch($0) })
     }
 
     private static func makePage(server: ResourceServer) -> DocumentPage {
@@ -251,8 +250,9 @@ final class PageInputs: Sendable {
         do {
             loaded = try DocumentLoader.load(url)
         } catch {
-            // The new session notices the difference from the file and says what happened.
-            loaded = openedDocument
+            // What the retired session last showed, and the identity it last saw; the new session
+            // notices any difference from the file and says what happened.
+            loaded = session.current
         }
         let newPage = Self.makePage(server: server)
         let newSession = DocumentSession(

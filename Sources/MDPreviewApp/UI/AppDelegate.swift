@@ -211,9 +211,10 @@ import os
         super.restoreWindow(withIdentifier: identifier, state: state, completionHandler: completionHandler)
     }
 
+    /// Whether `url` belongs in Open Recent: anywhere but inside the app's bundle (symbolic links
+    /// resolved, as for ticking).
     static func isRecent(_ url: URL, appBundle: URL) -> Bool {
-        let bundle = appBundle.standardizedFileURL.path
-        return !url.standardizedFileURL.path.hasPrefix(bundle.hasSuffix("/") ? bundle : bundle + "/")
+        !BundlePath.isInside(url, bundle: appBundle)
     }
 
     override func noteNewRecentDocumentURL(_ url: URL) {

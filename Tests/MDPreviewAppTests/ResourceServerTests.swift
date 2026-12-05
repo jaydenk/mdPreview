@@ -277,7 +277,8 @@ private func httpResponse(_ url: URL, status: Int = 200, mime: String?) -> URLRe
     @Test func remoteWithFileOrDataSchemeIs502WithoutFetching() async throws {
         let f = try Fixture(); defer { f.remove() }
         for u in ["file:///etc/passwd", "data:image/png;base64,AAAA", "ftp://example.com/a.png",
-                  "mdpreview-app://doc/shell.html", "not a url", "https:///a.png"] {
+                  "mdpreview-app://doc/shell.html", "not a url", "https:///a.png",
+                  "http://example.com/a.png", "HTTP://example.com/a.png"] {
             #expect(await f.server().respond(to: remoteImageURL(u)).status == 502, "\(u)")
         }
         #expect(f.log.calls.isEmpty)
@@ -302,4 +303,134 @@ private func httpResponse(_ url: URL, status: Int = 200, mime: String?) -> URLRe
         let refused = await f.server(allowRemote: false).respond(to: remoteImageURL("https://example.com/a.png"))
         #expect(refused.headers["X-Content-Type-Options"] == "nosniff")
     }
+}
+
+// MARK: - The remote image fetcher
+
+@Suite struct RemoteImageFetcherTests {
+    @Test func theSessionIsEphemeralWithNoCookiesCacheOrCredentialsAndFourConnectionsPerHost() throws {
+        let fetcher = RemoteImageFetcher()
+        let configuration = fetcher.session.configuration
+        #expect(configuration.httpCookieStorage == nil)
+        #expect(!configuration.httpShouldSetCookies)
+        #expect(configuration.httpCookieAcceptPolicy == .never)
+        #expect(configuration.urlCache == nil)
+        #expect(configuration.urlCredentialStorage == nil)
+        #expect(configuration.requestCachePolicy == .reloadIgnoringLocalCacheData)
+        #expect(configuration.timeoutIntervalForRequest == 30)
+        #expect(configuration.timeoutIntervalForResource == 30)
+        #expect(configuration.httpMaximumConnectionsPerHost == 4)
+        // One session for every image the fetcher fetches.
+        #expect(fetcher.session === fetcher.session)
+    }
+
+    @Test func theSessionIsMadeOnlyWhenFirstNeeded() {
+        let fetcher = RemoteImageFetcher()
+        #expect(!fetcher.hasMadeSession)
+        _ = fetcher.session
+        #expect(fetcher.hasMadeSession)
+    }
+
+    /// The server holds its fetcher; when the server goes, the fetcher invalidates its session,
+    /// which then lets go of its delegate.
+    @Test func theSessionIsInvalidatedWhenTheServerGoesAway() async throws {
+        weak var delegate: AnyObject?
+        weak var released: RemoteImageFetcher?
+        do {
+            let fetcher = RemoteImageFetcher()
+            var server: ResourceServer? = ResourceServer(
+                documentFolder: { nil }, themeCSS: { _ in nil }, allowRemoteImages: { true },
+                fetch: { try await fetcher.fetch($0) })
+            delegate = fetcher.session.delegate
+            released = fetcher
+            #expect(delegate != nil)
+            #expect(server != nil)
+            server = nil
+        }
+        #expect(released == nil)
+        // The session lets go of its delegate once its invalidation has run.
+        let deadline = ContinuousClock.now + .seconds(20)
+        while delegate != nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(delegate == nil)
+    }
+
+    @Test func aNonHTTPSAddressIsRefusedWithoutARequest() async throws {
+        let fetcher = RemoteImageFetcher()
+        await #expect(throws: URLError.self) {
+            _ = try await fetcher.fetch(URL(string: "http://example.com/a.png")!)
+        }
+        #expect(!fetcher.hasMadeSession)
+    }
+
+    @Test func redirectsAreFollowedOnlyToHTTPS() {
+        #expect(CappedFetch.allowsRedirect(to: URLRequest(url: URL(string: "https://elsewhere.example/a.png")!)))
+        #expect(!CappedFetch.allowsRedirect(to: URLRequest(url: URL(string: "http://elsewhere.example/a.png")!)))
+        #expect(!CappedFetch.allowsRedirect(to: URLRequest(url: URL(string: "ftp://elsewhere.example/a.png")!)))
+    }
+
+    @Test func aRefusedRedirectFailsTheFetch() async throws {
+        let fetch = CappedFetch(limit: 100)
+        #expect(fetch.redirect(to: URLRequest(url: URL(string: "https://a.example/b.png")!)) != nil)
+        #expect(fetch.redirect(to: URLRequest(url: URL(string: "http://a.example/b.png")!)) == nil)
+        fetch.receive(response: httpURLResponse(status: 301))
+        await #expect(throws: URLError.self) {
+            try await withCheckedThrowingContinuation { continuation in
+                fetch.start(continuation, resume: {})
+                fetch.complete(error: nil)
+            }
+        }
+    }
+
+    @Test func theDownloadIsCappedAsItArrives() async throws {
+        let fetch = CappedFetch(limit: 10)
+        #expect(fetch.receive(response: httpURLResponse(status: 200)))
+        #expect(fetch.receive(data: Data(count: 6)))
+        #expect(!fetch.receive(data: Data(count: 6)))
+        await #expect(throws: URLError.self) {
+            try await withCheckedThrowingContinuation { continuation in
+                fetch.start(continuation, resume: {})
+                fetch.complete(error: nil)
+            }
+        }
+        // A response that announces too much is refused at once.
+        #expect(!CappedFetch(limit: 10).receive(response: httpURLResponse(status: 200, length: 11)))
+    }
+
+    /// Completion can come before `start` has stored the continuation (a cancelled task reports
+    /// at once): the outcome is kept, and `start` hands it over without resuming the task.
+    @Test func anOutcomeBeforeStartIsHandedOverByStart() async throws {
+        let fetch = CappedFetch(limit: 100)
+        fetch.complete(error: URLError(.cancelled))
+        var resumed = false
+        await #expect(throws: URLError.self) {
+            try await withCheckedThrowingContinuation { continuation in
+                fetch.start(continuation, resume: { resumed = true })
+            }
+        }
+        #expect(!resumed)
+    }
+
+    @Test func anOutcomeAfterStartResumesTheContinuationOnce() async throws {
+        let fetch = CappedFetch(limit: 100)
+        let response = httpURLResponse(status: 200)
+        var resumed = false
+        let (data, received) = try await withCheckedThrowingContinuation { continuation in
+            fetch.start(continuation, resume: { resumed = true })
+            fetch.receive(response: response)
+            fetch.receive(data: Data("png".utf8))
+            fetch.complete(error: nil)
+            // A second completion changes nothing (and resumes nothing twice).
+            fetch.complete(error: URLError(.cancelled))
+        }
+        #expect(resumed)
+        #expect(data == Data("png".utf8))
+        #expect(received === response)
+    }
+}
+
+private func httpURLResponse(status: Int, length: Int? = nil) -> HTTPURLResponse {
+    var headers = ["Content-Type": "image/png"]
+    if let length { headers["Content-Length"] = String(length) }
+    return HTTPURLResponse(url: URL(string: "https://a.example/b.png")!, statusCode: status, httpVersion: "HTTP/1.1",
+                           headerFields: headers)!
 }

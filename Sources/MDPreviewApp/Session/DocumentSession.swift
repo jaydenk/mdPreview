@@ -46,9 +46,7 @@ import os
 
         /// Whether `url`, symbolic links resolved, is inside `Bundle.main`'s bundle.
         static func isInsideAppBundle(_ url: URL) -> Bool {
-            let bundle = Bundle.main.bundleURL.resolvingSymlinksInPath().standardizedFileURL.path
-            let path = url.resolvingSymlinksInPath().standardizedFileURL.path
-            return path.hasPrefix(bundle.hasSuffix("/") ? bundle : bundle + "/")
+            BundlePath.isInside(url, bundle: Bundle.main.bundleURL)
         }
     }
 
@@ -69,7 +67,14 @@ import os
     private static let log = Logger(subsystem: "mdpreview.app", category: "session")
 
     public private(set) var url: URL
-    public private(set) var document: Document
+    /// The document shown and the identity of the file as last loaded or ticked (the watcher's
+    /// baseline), together: what a page rebuilt after its web content process ended starts from
+    /// when the file cannot be read then.
+    public private(set) var current: LoadedDocument
+    public private(set) var document: Document {
+        get { current.document }
+        set { current.document = newValue }
+    }
     public private(set) var currentHeading: Int?
     public private(set) var isFileMissing = false
     /// The reader allows remote images everywhere, or has allowed them for this document.
@@ -90,7 +95,10 @@ import os
     private let highlightRefreshInterval: Duration
 
     /// The identity of the file as last loaded or ticked: the watcher's baseline.
-    private var identity: FileIdentity
+    private var identity: FileIdentity {
+        get { current.identity }
+        set { current.identity = newValue }
+    }
     private var isStarted = false
     /// Set by `stop()`; nothing is sent to the page after it.
     private(set) var isStopped = false
@@ -162,8 +170,7 @@ import os
          positionSaveInterval: Duration = .seconds(1), highlightRefreshInterval: Duration = .milliseconds(150))
     {
         self.url = url
-        self.document = loaded.document
-        self.identity = loaded.identity
+        self.current = loaded
         self.page = page
         self.settings = settings
         self.positions = positions
