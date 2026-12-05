@@ -347,6 +347,27 @@ import Testing
         #expect(AppDelegate(services: fixture.services, acknowledgementsURL: fixture.file).validateMenuItem(item))
     }
 
+    /// AppKit does not close clean documents when the app quits, so the delegate saves every open
+    /// window's position as it terminates.
+    @Test func quittingSavesEveryOpenWindowsPosition() throws {
+        let fixture = try WindowFixture("# One\n\nText.\n\n# Two\n\nMore text.\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let session = controller.session
+        session.handle(.ready)
+        session.handle(.scroll(position: SavedPosition(line: 1, offset: 0), heading: 0))
+        let last = SavedPosition(line: 5, offset: 7)
+        // Within the save interval: held back until later.
+        session.handle(.scroll(position: last, heading: 1))
+        #expect(fixture.services.positions.position(for: fixture.file) != last)
+
+        let delegate = AppDelegate(services: fixture.services, acknowledgementsURL: nil,
+                                   documentWindows: { [controller] })
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        #expect(fixture.services.positions.position(for: fixture.file) == last)
+    }
+
     @Test func choosingAThemeSetsTheSetting() throws {
         let fixture = try WindowFixture()
         defer { fixture.cleanUp() }

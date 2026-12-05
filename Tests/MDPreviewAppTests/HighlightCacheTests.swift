@@ -44,19 +44,25 @@ final class EngineGate: Sendable {
     return condition()
 }
 
-/// Collects `onArrival` calls and lets a test wait for a number of them.
-@MainActor private final class Arrivals {
-    private(set) var count = 0
+/// Collects the outcomes a request reports and lets a test wait for a number of them.
+@MainActor private final class Outcomes {
+    private(set) var all: [(key: CodeKey, outcome: HighlightCache.Outcome)] = []
     private(set) var allOnMain = true
     private let conditions = Conditions()
 
-    func arrived() {
-        allOnMain = allOnMain && Thread.isMainThread
-        count += 1
-        conditions.changed()
+    var callback: @MainActor (CodeKey, HighlightCache.Outcome) -> Void {
+        { [self] key, outcome in
+            allOnMain = allOnMain && Thread.isMainThread
+            all.append((key, outcome))
+            conditions.changed()
+        }
     }
 
-    /// True once `target` arrivals have been seen, false if they have not within the timeout.
+    var count: Int { all.count }
+    func count(_ outcome: HighlightCache.Outcome) -> Int { all.count { $0.outcome == outcome } }
+    func outcome(_ text: String) -> [HighlightCache.Outcome] { all.filter { $0.key.text == text }.map(\.outcome) }
+
+    /// True once `target` outcomes have been reported, false if they have not within the timeout.
     func wait(for target: Int) async -> Bool {
         await conditions.wait { self.count >= target }
     }
@@ -69,11 +75,12 @@ final class EngineGate: Sendable {
     @Test func tokensAreAbsentThenPresentAfterARequest() async {
         let calls = Calls()
         let cache = HighlightCache(highlighter: standInHighlighter(calls))
-        let arrivals = Arrivals()
+        let outcomes = Outcomes()
         #expect(cache.tokens(for: key("let a = 1")) == nil)
 
-        cache.request([key("let a = 1")]) { arrivals.arrived() }
-        #expect(await arrivals.wait(for: 1))
+        cache.request([key("let a = 1")], onOutcome: outcomes.callback)
+        #expect(await outcomes.wait(for: 1))
+        #expect(outcomes.outcome("let a = 1") == [.highlighted])
         #expect(cache.tokens(for: key("let a = 1")) == [HighlightToken(kind: "keyword", text: "let a = 1")])
         #expect(cache.tokens(for: CodeKey(language: "python", text: "let a = 1")) == nil)
     }
@@ -81,58 +88,63 @@ final class EngineGate: Sendable {
     @Test func aBlockTheHighlighterCannotDoIsNotRequestedTwice() async {
         let calls = Calls()
         let cache = HighlightCache(highlighter: standInHighlighter(calls))
-        let arrivals = Arrivals()
+        let outcomes = Outcomes()
 
-        // The good block after the failing one shows the failing one has been tried.
-        cache.request([key("fail one"), key("good")]) { arrivals.arrived() }
-        #expect(await arrivals.wait(for: 1))
-        #expect(calls.count("fail one") == 1)
+        cache.request([key("fail one"), key("good")], onOutcome: outcomes.callback)
+        #expect(await outcomes.wait(for: 2))
+        #expect(outcomes.outcome("fail one") == [.failed])
         #expect(cache.tokens(for: key("fail one")) == nil)
 
-        cache.request([key("fail one"), key("good two")]) { arrivals.arrived() }
-        #expect(await arrivals.wait(for: 2))
+        // Known to fail: reported at once, not asked again.
+        cache.request([key("fail one"), key("good two")], onOutcome: outcomes.callback)
+        #expect(outcomes.outcome("fail one") == [.failed, .failed])
+        #expect(await outcomes.wait(for: 4))
         #expect(calls.count("fail one") == 1)
         #expect(calls.count("good") == 1)
         #expect(calls.count("good two") == 1)
     }
 
-    @Test func aKnownBlockIsNotRequestedAgain() async {
+    @Test func aKnownBlockIsNotRequestedAgainAndIsReportedAtOnce() async {
         let calls = Calls()
         let cache = HighlightCache(highlighter: standInHighlighter(calls))
-        let arrivals = Arrivals()
-        cache.request([key("a"), key("a")]) { arrivals.arrived() }
-        #expect(await arrivals.wait(for: 1))
-        cache.request([key("a"), key("b")]) { arrivals.arrived() }
-        #expect(await arrivals.wait(for: 2))
+        let outcomes = Outcomes()
+        // A key named twice in one request is reported once.
+        cache.request([key("a"), key("a")], onOutcome: outcomes.callback)
+        #expect(await outcomes.wait(for: 1))
+        cache.request([key("a"), key("b")], onOutcome: outcomes.callback)
+        #expect(outcomes.outcome("a") == [.highlighted, .highlighted])
+        #expect(await outcomes.wait(for: 3))
         #expect(calls.count("a") == 1)
-        #expect(arrivals.count == 2)
+        #expect(outcomes.count == 3)
     }
 
     @Test func capacityEvictsTheOldest() async {
         let calls = Calls()
         let cache = HighlightCache(highlighter: standInHighlighter(calls), capacity: 2)
-        let arrivals = Arrivals()
-        cache.request([key("one"), key("two"), key("three")]) { arrivals.arrived() }
-        #expect(await arrivals.wait(for: 3))
+        let outcomes = Outcomes()
+        cache.request([key("one"), key("two"), key("three")], onOutcome: outcomes.callback)
+        #expect(await outcomes.wait(for: 3))
         #expect(cache.tokens(for: key("one")) == nil)
         #expect(cache.tokens(for: key("two")) != nil)
         #expect(cache.tokens(for: key("three")) != nil)
     }
 
-    @Test func onArrivalRunsOnTheMainActorOncePerCompletedBlock() async {
+    @Test func outcomesArriveOnTheMainActorOncePerKeyPerRequest() async {
         let calls = Calls()
         let cache = HighlightCache(highlighter: standInHighlighter(calls))
-        let first = Arrivals()
-        let second = Arrivals()
-        cache.request([key("x"), key("fail y"), key("z")]) { first.arrived() }
+        let first = Outcomes()
+        let second = Outcomes()
+        cache.request([key("x"), key("fail y"), key("z")], onOutcome: first.callback)
         // A second request for a block already queued is told when it arrives too.
-        cache.request([key("z")]) { second.arrived() }
-        #expect(await first.wait(for: 2))
+        cache.request([key("z")], onOutcome: second.callback)
+        #expect(await first.wait(for: 3))
         #expect(await second.wait(for: 1))
-        #expect(first.count == 2)
-        #expect(second.count == 1)
+        #expect(first.count(.highlighted) == 2)
+        #expect(first.outcome("fail y") == [.failed])
+        #expect(second.outcome("z") == [.highlighted])
         #expect(first.allOnMain && second.allOnMain)
         #expect(calls.count("z") == 1)
+        #expect(cache.pendingCallbackCount == 0)
     }
 
     @Test func theDocumentLimitDefaultsToTwoMebibytes() {
@@ -142,7 +154,7 @@ final class EngineGate: Sendable {
         #expect(HighlightCache(highlighter: standInHighlighter(Calls()), documentByteLimit: 10).documentByteLimit == 10)
     }
 
-    @Test func aBlockDroppedWhileTheHighlighterWasUnavailableIsTriedAgainLater() async {
+    @Test func aBlockDroppedWhileTheHighlighterWasUnavailableIsReportedAndTriedAgainLater() async {
         let calls = Calls()
         let gate = EngineGate()
         let highlighter = Highlighter(makePerformer: {
@@ -153,28 +165,33 @@ final class EngineGate: Sendable {
             }
         })
         let cache = HighlightCache(highlighter: highlighter, timeout: .milliseconds(200))
-        let ignored = Arrivals()
+        let first = Outcomes()
 
         // "slow" overruns its deadline: it is remembered as failed and the highlighter becomes
-        // unavailable until the engine finishes it.
-        cache.request([key("slow"), key("later")]) { ignored.arrived() }
-        #expect(await eventually { calls.count("slow") == 1 && !highlighter.isAvailable })
-        let early = Arrivals()
-        cache.request([key("later")]) { early.arrived() }
-        // The queued "later" is dropped, callbacks and all, while the highlighter is unavailable.
-        #expect(await eventually { cache.pendingCallbackCount == 0 })
+        // unavailable until the engine finishes it. The queued "later" is dropped as unavailable.
+        cache.request([key("slow"), key("later")], onOutcome: first.callback)
+        #expect(await first.wait(for: 2))
+        #expect(first.outcome("slow") == [.failed])
+        #expect(first.outcome("later") == [.unavailable])
+        #expect(!highlighter.isAvailable)
+        #expect(cache.pendingCallbackCount == 0)
+
+        // Asked for while unavailable: refused at once, so the asker knows to ask again.
+        let early = Outcomes()
+        cache.request([key("later")], onOutcome: early.callback)
+        #expect(early.outcome("later") == [.unavailable])
 
         gate.open()
         #expect(await eventually { highlighter.isAvailable })
-        let late = Arrivals()
-        cache.request([key("later"), key("slow")]) { late.arrived() }
-        #expect(await late.wait(for: 1))
+        let late = Outcomes()
+        cache.request([key("later"), key("slow")], onOutcome: late.callback)
+        #expect(await late.wait(for: 2))
+        #expect(late.outcome("later") == [.highlighted])
+        #expect(late.outcome("slow") == [.failed])
         #expect(cache.tokens(for: key("later")) != nil)
         #expect(cache.tokens(for: key("slow")) == nil)
         #expect(calls.count("slow") == 1)
         #expect(calls.count("later") == 1)
-        #expect(early.count == 0)
-        #expect(ignored.count == 0)
         #expect(cache.pendingCallbackCount == 0)
     }
 }

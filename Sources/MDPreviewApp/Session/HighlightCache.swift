@@ -8,8 +8,18 @@ import MDPreviewCore
 /// Blocks are highlighted one at a time, in the order asked for. A block the highlighter returns
 /// nothing for is remembered and never asked for again. While the highlighter is unavailable (a
 /// block overran its deadline and is still running), the queue is dropped without remembering
-/// anything, so a later request tries those blocks again.
+/// anything, and each dropped block is reported as unavailable, so its asker can ask again later.
 @MainActor final class HighlightCache {
+    /// What became of a block asked for.
+    enum Outcome: Equatable, Sendable {
+        /// Its tokens are in the cache.
+        case highlighted
+        /// The highlighter cannot do it; it is never asked for again.
+        case failed
+        /// The highlighter was unavailable, so it was not done; a later request tries again.
+        case unavailable
+    }
+
     /// Larger documents are not highlighted.
     static let maximumDocumentBytes = 2 * 1024 * 1024
 
@@ -27,7 +37,7 @@ import MDPreviewCore
     /// Keys waiting to be highlighted, oldest first, and who to tell when each arrives. A key is
     /// in `waiting` from when it is queued until its answer comes back.
     private var queue: [CodeKey] = []
-    private var waiting: [CodeKey: [@MainActor () -> Void]] = [:]
+    private var waiting: [CodeKey: [@MainActor (Outcome) -> Void]] = [:]
     private var worker: Task<Void, Never>?
 
     /// `timeout` is how long one block may take; tests change it.
@@ -46,19 +56,29 @@ import MDPreviewCore
         entries[key]
     }
 
-    /// Queues the keys that are neither known, nor known to fail, and calls `onArrival` once for
-    /// each of them whose tokens arrive. A key already queued by someone else is not queued again;
-    /// `onArrival` is called for it too.
-    func request(_ keys: [CodeKey], onArrival: @escaping @MainActor () -> Void) {
-        // Nothing can be highlighted until the overrunning call finishes; a later request asks again.
-        guard highlighter.isAvailable else { return }
-        for key in keys where entries[key] == nil && !failed.contains(key) {
-            if var callbacks = waiting[key] {
-                callbacks.append(onArrival)
-                waiting[key] = callbacks
+    /// Calls `onOutcome` exactly once for each distinct key in `keys`: at once for a key already
+    /// known, known to fail, or asked for while the highlighter is unavailable (nothing can be
+    /// highlighted until the overrunning call finishes); otherwise when its queued block is done or
+    /// dropped. A key already queued by someone else is not queued again; its outcome is reported
+    /// to both.
+    func request(_ keys: [CodeKey], onOutcome: @escaping @MainActor (CodeKey, Outcome) -> Void) {
+        let isAvailable = highlighter.isAvailable
+        var seen: Set<CodeKey> = []
+        for key in keys where seen.insert(key).inserted {
+            if entries[key] != nil {
+                onOutcome(key, .highlighted)
+            } else if failed.contains(key) {
+                onOutcome(key, .failed)
+            } else if !isAvailable {
+                onOutcome(key, .unavailable)
             } else {
-                waiting[key] = [onArrival]
-                queue.append(key)
+                let callback: @MainActor (Outcome) -> Void = { onOutcome(key, $0) }
+                if waiting[key] != nil {
+                    waiting[key]?.append(callback)
+                } else {
+                    waiting[key] = [callback]
+                    queue.append(key)
+                }
             }
         }
         startWorker()
@@ -78,9 +98,12 @@ import MDPreviewCore
                 let tokens = await highlighter.highlight(key.text, language: key.language, timeout: timeout)
                 finish(key, tokens: tokens)
             }
-            // The loop ends only on an empty queue, with no suspension since it was found empty,
-            // so no request can have queued anything in between.
-            self?.worker = nil
+            // The loop ends on an empty queue, with no suspension since it was found empty. A
+            // dropped key's callback may have asked again in between (the highlighter can become
+            // available on its own thread), so the queue is looked at once more.
+            guard let self else { return }
+            worker = nil
+            startWorker()
         }
     }
 
@@ -88,10 +111,11 @@ import MDPreviewCore
         let callbacks = waiting.removeValue(forKey: key) ?? []
         guard let tokens else {
             failed.insert(key)
+            for callback in callbacks { callback(.failed) }
             return
         }
         insert(tokens, for: key)
-        for callback in callbacks { callback() }
+        for callback in callbacks { callback(.highlighted) }
     }
 
     private func insert(_ tokens: [HighlightToken], for key: CodeKey) {
@@ -104,7 +128,8 @@ import MDPreviewCore
     }
 
     private func dropQueue() {
-        for key in queue { waiting.removeValue(forKey: key) }
+        let dropped = queue.flatMap { waiting.removeValue(forKey: $0) ?? [] }
         queue.removeAll()
+        for callback in dropped { callback(.unavailable) }
     }
 }

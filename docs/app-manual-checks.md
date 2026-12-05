@@ -164,7 +164,7 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 
 - [ ] Open a document, then open Activity Monitor, choose View > All Processes, Hierarchically, expand mdPreview, and select its Web Content process (the one under mdPreview, not Safari's). Click the stop button and choose Force Quit → the document window rebuilds itself within a moment and shows the same content at the same place, with no error shown.
 - [ ] After that recovery, press Undo Tick for a tick made before it → nothing is undone (earlier ticks can no longer be undone), and no tick is made elsewhere.
-- [ ] Open a document with a Swift code block (`long.md` has 1,000) → the code shows in colours. (A block requested while the highlighter is recovering from an overrun stays plain until the document next changes; that is a known limit, not a failure.)
+- [ ] Open a document with a Swift code block (`long.md` has 1,000) → the code shows in colours. (A block requested while the highlighter is recovering from an overrun stays plain until the page is next rendered again, when the file changes; that is a known limit, not a failure.)
 - [ ] Try to open a file larger than 16 MB (`mkfile 17m big.md`) → a message says the file is larger than 16 MB, and no window opens.
 
 ## Memory

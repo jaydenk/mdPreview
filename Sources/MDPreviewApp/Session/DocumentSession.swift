@@ -87,6 +87,7 @@ import os
     private let undoManager: UndoManager
     private let environment: Environment
     private let positionSaveInterval: Duration
+    private let highlightRefreshInterval: Duration
 
     /// The identity of the file as last loaded or ticked: the watcher's baseline.
     private var identity: FileIdentity
@@ -109,8 +110,17 @@ import os
     /// A heading anchor to scroll to once the page has rendered (a link from another document).
     private var pendingAnchor: String?
     /// Code already asked for in this version of the document, so that each re-render does not
-    /// ask again (and collect another arrival callback) for blocks still on their way.
+    /// ask again (and collect another arrival callback) for blocks still on their way. A block the
+    /// cache refused because the highlighter was unavailable is taken out, so a later render asks
+    /// again.
     private var requestedHighlights: Set<CodeKey> = []
+    /// Blocks asked for whose outcome has not been reported yet.
+    private var awaitingHighlights: Set<CodeKey> = []
+    /// Tokens have arrived that the page does not show yet.
+    private var hasUnshownHighlights = false
+    /// The refresh scheduled to show newly arrived tokens, and when the last such refresh ran.
+    private var highlightRefresh: Task<Void, Never>?
+    private var lastHighlightRefresh: ContinuousClock.Instant?
 
     private var watcher: FileWatcher?
     /// Counts watchers, so an event from one that has since been replaced or stopped is ignored.
@@ -120,32 +130,36 @@ import os
 
     // Positions. None is saved until the first render has restored the previous one.
     private var hasRestoredPosition = false
+    /// Scroll reports the page sends before the restore's own: the first render's patch makes the
+    /// page report where it stands (the top) before the restore moves it. Such a report is a place
+    /// passed through on the way, and is neither remembered nor saved.
+    private var reportsBeforeRestore = 0
     private var latestPosition: SavedPosition?
     private var lastSavedPosition: SavedPosition?
     private var lastSaveTime: ContinuousClock.Instant?
     private var pendingSave: Task<Void, Never>?
 
-    /// What an undo (or redo) looks for: the task's line as the tick left it, its index, and the
-    /// version of the document the tick left.
+    /// What an undo (or redo) looks for: the task's line as the tick left it, its index, and how
+    /// many outside changes had been adopted when it was made.
     private struct UndoEntry {
         var lineText: String
         var index: Int
-        var documentVersion: Int
+        var outsideChanges: Int
     }
 
-    /// Increases every time `document` changes, so an undo can tell whether the document is still
-    /// the one its tick left.
-    private var documentVersion = 0
-    /// Set while a re-render for newly arrived highlighting is scheduled, so arrivals close
-    /// together cause one re-render.
-    private var isHighlightRefreshScheduled = false
+    /// Increases each time the session adopts a document that changed for a reason other than its
+    /// own tick: an edit by someone else. The session's own ticks never move a task's index, so an
+    /// undo whose count still matches can find its task by index, however many ticks came since.
+    private var outsideChanges = 0
     /// Counts renders (for tests and diagnostics).
     private(set) var renderCount = 0
 
-    /// `positionSaveInterval` is how often, at most, a scroll position is saved; tests shorten it.
+    /// `positionSaveInterval` is how often, at most, a scroll position is saved, and
+    /// `highlightRefreshInterval` how often, at most, the page is re-rendered to show highlighting
+    /// that arrived while more is still coming; tests change them.
     init(url: URL, loaded: LoadedDocument, page: any PageSink, settings: AppSettings,
          positions: PositionStore, highlights: HighlightCache, undoManager: UndoManager, environment: Environment,
-         positionSaveInterval: Duration = .seconds(1))
+         positionSaveInterval: Duration = .seconds(1), highlightRefreshInterval: Duration = .milliseconds(150))
     {
         self.url = url
         self.document = loaded.document
@@ -157,6 +171,7 @@ import os
         self.undoManager = undoManager
         self.environment = environment
         self.positionSaveInterval = positionSaveInterval
+        self.highlightRefreshInterval = highlightRefreshInterval
     }
 
     // MARK: - Lifecycle
@@ -180,12 +195,23 @@ import os
         pendingSave = nil
         savePosition()
         isStopped = true
+        highlightRefresh?.cancel()
+        highlightRefresh = nil
         watcher?.stop()
         watcher = nil
         watcherGeneration += 1
         if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
         settingsObserver = nil
         undoManager.removeAllActions(withTarget: self)
+    }
+
+    /// Saves the last position the page reported now, rather than when the save interval allows
+    /// (the app is quitting, and AppKit does not close documents then).
+    public func savePositionNow() {
+        guard !isStopped else { return }
+        pendingSave?.cancel()
+        pendingSave = nil
+        savePosition()
     }
 
     /// The file was moved or renamed (the same file, now at `newURL`).
@@ -293,11 +319,22 @@ import os
             firstTasks: rendered.chunks.map(\.firstTask), firstHeadings: rendered.chunks.map(\.firstHeading)),
             to: page)
         shown = rendered.chunks
+        hasUnshownHighlights = false
         hasRendered = true
-        if let position = latestPosition ?? positions.position(for: url) { page.scroll(to: position) }
-        hasRestoredPosition = true
+        // The theme first: the page keeps a position restored while the theme's stylesheet loads
+        // and places it again once the stylesheet has loaded, so it holds in the theme's metrics.
         shownThemeID = settings.themeID
         page.setTheme(id: shownThemeID)
+        if let position = latestPosition ?? positions.position(for: url) {
+            page.scroll(to: position)
+            // The restored position counts as saved just now, so the page's first reports cannot
+            // replace it before the reader has moved.
+            reportsBeforeRestore = 1
+            latestPosition = position
+            lastSavedPosition = position
+            lastSaveTime = .now
+        }
+        hasRestoredPosition = true
         shownAlwaysLoad = settings.alwaysLoadRemoteImages
         shownBlockedImages = rendered.blockedRemoteImages
         page.setRemoteImageNotice(count: shownBlockedImages)
@@ -323,6 +360,8 @@ import os
     private func adoptRendered(_ rendered: RenderedDocument, on page: any PageSink) {
         if let patch = PagePatch.between(shown, rendered.chunks) { send(patch, to: page) }
         shown = rendered.chunks
+        // A render uses every token the cache holds.
+        hasUnshownHighlights = false
         if rendered.blockedRemoteImages != shownBlockedImages {
             shownBlockedImages = rendered.blockedRemoteImages
             page.setRemoteImageNotice(count: shownBlockedImages)
@@ -350,18 +389,38 @@ import os
         guard document.byteCount <= highlights.documentByteLimit else { return }
         let new = wanted.filter { requestedHighlights.insert($0).inserted }
         guard !new.isEmpty else { return }
-        highlights.request(new) { [weak self] in self?.highlightArrived() }
+        awaitingHighlights.formUnion(new)
+        highlights.request(new) { [weak self] key, outcome in self?.highlightSettled(key, outcome) }
     }
 
-    /// Tokens for one of this document's code blocks have arrived. Arrivals in the same turn of
-    /// the main actor cause one re-render.
-    func highlightArrived() {
-        guard !isStopped, !isHighlightRefreshScheduled else { return }
-        isHighlightRefreshScheduled = true
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            isHighlightRefreshScheduled = false
-            guard !isStopped else { return }
+    /// The cache has reported what became of one of this document's code blocks. New tokens are
+    /// shown at most once per `highlightRefreshInterval` while more blocks are on their way, and
+    /// straight away (on the next turn) once every block asked for has been reported. Each refresh
+    /// renders the whole document, so this bounds the renders and patches however many blocks
+    /// arrive.
+    func highlightSettled(_ key: CodeKey, _ outcome: HighlightCache.Outcome) {
+        guard !isStopped else { return }
+        awaitingHighlights.remove(key)
+        switch outcome {
+        case .highlighted: hasUnshownHighlights = true
+        case .failed: break
+        case .unavailable: requestedHighlights.remove(key)
+        }
+        guard hasUnshownHighlights else { return }
+        let deadline: ContinuousClock.Instant
+        if awaitingHighlights.isEmpty {
+            highlightRefresh?.cancel()
+            deadline = .now
+        } else {
+            guard highlightRefresh == nil else { return }
+            deadline = max(.now, lastHighlightRefresh.map { $0 + highlightRefreshInterval } ?? .now)
+        }
+        highlightRefresh = Task { @MainActor [weak self] in
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            guard let self, !Task.isCancelled, !isStopped else { return }
+            highlightRefresh = nil
+            guard hasUnshownHighlights else { return }
+            lastHighlightRefresh = .now
             refreshPage()
         }
     }
@@ -405,7 +464,9 @@ import os
     @discardableResult
     private func reload() -> Bool {
         guard let loaded = loadForReload() else { return false }
-        adopt(loaded.document)
+        // Whatever differs in a plain reload was changed by someone else. (After a tick whose
+        // read-back failed, the retry also holds that tick; counting it as outside is the safe side.)
+        adopt(loaded.document, isOutsideChange: true)
         return true
     }
 
@@ -428,14 +489,15 @@ import os
         return loaded
     }
 
-    /// Shows `newDocument`, which was just read from the file.
-    private func adopt(_ newDocument: Document) {
+    /// Shows `newDocument`, which was just read from the file. `isOutsideChange` is false only
+    /// when it differs from the shown document by nothing but the session's own tick.
+    private func adopt(_ newDocument: Document, isOutsideChange: Bool) {
         let wasMissing = isFileMissing
         let wasValidUTF8 = document.isValidUTF8
         guard newDocument != document || wasMissing else { return }
         if newDocument != document {
             requestedHighlights.removeAll()
-            documentVersion += 1
+            if isOutsideChange { outsideChanges += 1 }
         }
         isFileMissing = false
         document = newDocument
@@ -500,7 +562,7 @@ import os
         }
         showTick(of: task.index, isChecked: result.isChecked, in: loaded.document)
         if let ticked {
-            registerUndo(UndoEntry(lineText: ticked.lineText, index: ticked.index, documentVersion: documentVersion),
+            registerUndo(UndoEntry(lineText: ticked.lineText, index: ticked.index, outsideChanges: outsideChanges),
                          isChecked: result.isChecked)
         }
     }
@@ -510,23 +572,41 @@ import os
     /// replaced and keyboard focus stays where it is. Anything else is patched as for a reload,
     /// including the case where the page no longer shows a render of the old model (the shared
     /// highlight cache may have dropped tokens it was rendered with).
+    ///
+    /// Whichever way it is shown, the new document counts as an outside change unless it differs
+    /// from the old by the tick alone.
     private func showTick(of index: Int, isChecked: Bool, in newDocument: Document) {
+        let isOutsideChange = !Self.differsOnlyByTick(document, newDocument, task: index, isChecked: isChecked)
         guard hasRendered, !isFileMissing, let page, render(document).chunks == shown else {
-            adopt(newDocument)
+            adopt(newDocument, isOutsideChange: isOutsideChange)
             return
         }
         var expected = document
         expected.tasks[index].isChecked = isChecked
         let rendered = render(newDocument)
         guard rendered.chunks == render(expected).chunks else {
-            adopt(newDocument)
+            adopt(newDocument, isOutsideChange: isOutsideChange)
             return
         }
         document = newDocument
-        documentVersion += 1
+        if isOutsideChange { outsideChanges += 1 }
         shown = rendered.chunks
+        hasUnshownHighlights = false
         page.setChecked(task: index, isChecked)
         onChange?()
+    }
+
+    /// Whether `new` is `old` with task `index` ticked to `isChecked` and nothing else changed:
+    /// that task's line differs by one character (its mark) and every other part is equal.
+    static func differsOnlyByTick(_ old: Document, _ new: Document, task index: Int, isChecked: Bool) -> Bool {
+        guard old.tasks.indices.contains(index), new.tasks.indices.contains(index) else { return false }
+        let before = Array(old.tasks[index].lineText)
+        let after = Array(new.tasks[index].lineText)
+        guard before.count == after.count, zip(before, after).count(where: { $0 != $1 }) == 1 else { return false }
+        var expected = old
+        expected.tasks[index].isChecked = isChecked
+        expected.tasks[index].lineText = new.tasks[index].lineText
+        return expected == new
     }
 
     private func tickFailed(_ error: ToggleError) {
@@ -565,12 +645,13 @@ import os
         tick(task)
     }
 
-    /// The task the entry describes. In the document the tick left, that is the task at its index,
-    /// if its line still reads the same. Once the document has changed, it is the one task whose
-    /// line reads exactly as the entry's; none, or several (identical lines cannot be told
-    /// apart), is no task.
+    /// The task the entry describes. While no outside change has been adopted since the entry was
+    /// made, that is the task at its index, if its line still reads the same (later ticks of the
+    /// session's own do not change that line, or the line would not match). Once the document has
+    /// changed from outside, it is the one task whose line reads exactly as the entry's; none, or
+    /// several (identical lines cannot be told apart), is no task.
     private func task(matching entry: UndoEntry) -> TaskItem? {
-        if documentVersion == entry.documentVersion {
+        if outsideChanges == entry.outsideChanges {
             guard document.tasks.indices.contains(entry.index) else { return nil }
             let task = document.tasks[entry.index]
             return task.lineText == entry.lineText ? task : nil
@@ -587,6 +668,10 @@ import os
             onChange?()
         }
         guard hasRestoredPosition else { return }
+        guard reportsBeforeRestore == 0 else {
+            reportsBeforeRestore -= 1
+            return
+        }
         latestPosition = position
         if let last = lastSaveTime, ContinuousClock.now - last < positionSaveInterval {
             scheduleSave(at: last + positionSaveInterval)

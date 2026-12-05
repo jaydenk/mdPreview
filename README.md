@@ -109,13 +109,13 @@ Links to web pages and email addresses open in their usual apps; links to other 
 
 ### Themes
 
-There are four built-in themes (System, GitHub, Reading and High Contrast). Your own are CSS files in `~/Library/Application Support/mdPreview/Themes/`; View > Theme > Open Themes Folder opens it. `docs/themes.md` describes the file format and every variable.
+There are four built-in themes (System, GitHub, Reading and High Contrast). Switching theme keeps the paragraph at the top of the window where it was, and a document reopens at the place it was left (saved as you scroll and when the app quits), laid out in the current theme. Your own are CSS files in `~/Library/Application Support/mdPreview/Themes/`; View > Theme > Open Themes Folder opens it. `docs/themes.md` describes the file format and every variable.
 
 ### Ticking and Undo
 
 - Ticking goes through the core's checked write, so the file changes by one byte and only if it still holds the task as shown. If the file changed in the meantime, nothing is written and a notice says so.
 - A click made on page content that has since been replaced (a file change landed first) is ignored, because the task numbers in it may now mean other tasks.
-- Undo Tick and Redo Tick are kept per window and are tick-only. Undo refuses, with a notice, when the file has changed since the tick, and when identical task lines make it ambiguous which one was ticked.
+- Undo Tick and Redo Tick are kept per window and are tick-only. While only mdPreview's own ticks have changed the file, Undo finds the task by its position (its line must still read as the tick left it), so identical task lines are no problem. Once something else has changed the file, Undo looks for the one line that reads exactly as the tick left it, and refuses, with a notice, when there is none or more than one.
 - Documents inside the app's own bundle (the acknowledgements) cannot be ticked, and are not added to Open Recent.
 - If the web content process ends, the window rebuilds its page and restores the place in the document; ticks made before that can no longer be undone. After repeated failures within a minute, the window shows a failure message with Try Again.
 
@@ -126,7 +126,7 @@ There are four built-in themes (System, GitHub, Reading and High Contrast). Your
 - Raw HTML in a document is limited to an allow-list of elements and attributes; anything else is shown as text. Markdown never runs script.
 - Documents over 2 MiB are shown without code highlighting. Documents over 16 MiB are not opened.
 - Reloading a very large file (several MiB) after it changes briefly blocks the window, because a reload is read and rendered on the main thread.
-- If a code block is requested while the highlighter is recovering from an overrun (a block that took too long), that block stays plain until the document next changes.
+- If a code block is requested while the highlighter is recovering from an overrun (a block that took too long), that block stays plain until the page is next rendered again (the file changes, or remote images are allowed).
 - Tab stays inside the document, moving between headings and checkboxes (Option-Tab adds links, copy buttons and expandable sections). The sidebar and toolbar are reached with the system's keyboard navigation (Control-F7 or Full Keyboard Access).
 - The window cannot be captured while the screen is locked, so screenshots taken then are blank.
 

@@ -273,6 +273,12 @@ final class PageInputs: Sendable {
         session.fileMoved(to: url)
     }
 
+    /// Saves the document's position now. Called as the app quits, when AppKit closes no documents.
+    func savePositionNow() {
+        guard !isStopped else { return }
+        session.savePositionNow()
+    }
+
     /// Stops the session and every observer. Called when the document closes.
     func stop() {
         guard !isStopped else { return }

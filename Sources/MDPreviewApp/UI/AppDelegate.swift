@@ -33,14 +33,18 @@ import os
     private var settingsWindow: SettingsWindowController?
     /// The smoke test is running: nothing is asked of the reader, and the app quits after reporting.
     private let isSmokeRun: Bool
+    /// The open document windows; tests pass their own.
+    private let documentWindows: @MainActor () -> [DocumentWindowController]
     private static let log = Logger(subsystem: "mdpreview.app", category: "app")
 
     init(services: AppServices,
          acknowledgementsURL: URL? = Bundle.main.url(forResource: "THIRD-PARTY-NOTICES", withExtension: "md"),
-         environment: [String: String] = [:])
+         environment: [String: String] = [:],
+         documentWindows: @escaping @MainActor () -> [DocumentWindowController] = AppDelegate.openDocumentWindows)
     {
         self.services = services
         self.acknowledgementsURL = acknowledgementsURL
+        self.documentWindows = documentWindows
         isSmokeRun = SmokeReport.isEnabled(environment: environment)
         super.init()
         if isSmokeRun {
@@ -82,6 +86,17 @@ import os
 
     /// Document windows are restored by `NSDocument`'s own restoration, which is secure-coding ready.
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
+
+    /// Every document window the document controller knows of.
+    static func openDocumentWindows() -> [DocumentWindowController] {
+        NSDocumentController.shared.documents.flatMap(\.windowControllers).compactMap { $0 as? DocumentWindowController }
+    }
+
+    /// AppKit asks open documents only about unsaved changes when the app quits; it does not close
+    /// them, so no session stops and saves its position on its own. Each is saved here.
+    func applicationWillTerminate(_ notification: Notification) {
+        for controller in documentWindows() { controller.savePositionNow() }
+    }
 
     /// The smoke test's report: one line of JSON on standard output, then a normal quit.
     private func reportSmoke(_ controller: DocumentWindowController) {

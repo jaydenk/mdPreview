@@ -139,6 +139,45 @@
         if (delta !== 0) window.scrollTo({ left: window.scrollX, top: window.scrollY + delta, behavior: 'instant' });
     };
 
+    // ---------- The place to keep while the theme loads ----------
+
+    // The theme stylesheet loads asynchronously. Until it has, the page is laid out with base.css's
+    // fallbacks, and it reflows when the sheet arrives (or, if it fails, when the previous theme's
+    // sheet is dropped). So whatever place the page means to show while a theme is loading is
+    // remembered, kept in step with patches, and placed again once the link's load or error fires.
+    // A place is `{ element, line, offset }` (element may be null) or `{ heading, index }`.
+    let themeLoading = false;
+    let intended = null;
+
+    /** Places `place` now. */
+    const placeIntended = (place) => {
+        if (place.heading !== undefined) {
+            const heading = place.heading.isConnected
+                ? place.heading : findInChunks(firstHeadings, 'data-h', place.index);
+            if (heading) heading.scrollIntoView({ block: 'start', behavior: 'instant' });
+            return;
+        }
+        const element = place.element && place.element.isConnected ? place.element : elementForLine(place.line);
+        if (element) placeAt(element, place.offset);
+    };
+
+    /** Remembers `place` as the one to show once the theme has loaded, if one is loading. */
+    const rememberWhileThemeLoads = (place) => {
+        if (themeLoading) intended = place;
+    };
+
+    const themeSettled = () => {
+        if (!themeLoading) return;
+        themeLoading = false;
+        const place = intended;
+        intended = null;
+        if (place) placeIntended(place);
+        // Placing may not scroll at all, and a page off screen gets no scroll events: report here.
+        reportScroll();
+    };
+    themeLink.addEventListener('load', themeSettled);
+    themeLink.addEventListener('error', themeSettled);
+
     let headingElements = [];
 
     /** The index of the last heading at or above the top of the view, or null. */
@@ -309,7 +348,10 @@
             throw new TypeError('malformed patch');
         }
 
-        const anchor = anchorAtTop();
+        // While a theme loads, the place meant to be shown is kept rather than the place at the top
+        // of a layout that is about to change. (A heading scrolled to is placed again as itself.)
+        const keepsIntended = intended !== null && intended.heading === undefined;
+        const anchor = keepsIntended ? intended : anchorAtTop();
         const focused = stopIdentity(document.activeElement);
 
         for (const chunk of chunks.slice(keep, keep + remove)) chunk.remove();
@@ -335,8 +377,11 @@
             // An element in a kept chunk is the same element, whatever its line is now; one in a
             // removed chunk is replaced by what now stands at its line, since the chunks before the
             // change, and so the lines up to it, are the same as before.
-            const element = anchor.element.isConnected ? anchor.element : elementForLine(anchor.line);
-            if (element) placeAt(element, anchor.offset);
+            const element = anchor.element && anchor.element.isConnected ? anchor.element : elementForLine(anchor.line);
+            if (element) {
+                placeAt(element, anchor.offset);
+                if (keepsIntended) intended = { element, line: lineOf(element), offset: anchor.offset };
+            }
         }
         if (focused && !(document.activeElement && document.activeElement.isConnected
             && stopIdentity(document.activeElement))) {
@@ -356,18 +401,34 @@
         if (!position || !Number.isSafeInteger(position.line) || !Number.isFinite(position.offset)) return;
         const element = elementForLine(position.line);
         if (element) placeAt(element, position.offset);
+        rememberWhileThemeLoads({
+            element, line: element ? lineOf(element) : position.line, offset: position.offset,
+        });
         reportScroll();
     };
 
     const scrollToHeading = (index) => {
         if (!Number.isSafeInteger(index)) return;
         const heading = findInChunks(firstHeadings, 'data-h', index);
-        if (heading) heading.scrollIntoView({ block: 'start', behavior: 'instant' });
+        if (heading) {
+            heading.scrollIntoView({ block: 'start', behavior: 'instant' });
+            rememberWhileThemeLoads({ heading, index });
+        }
         reportScroll();
     };
 
+    /**
+     * Swaps the theme stylesheet. The place at the top now is kept until the new sheet has loaded
+     * or failed; a switch made while another is still loading keeps the place already kept.
+     */
     const setTheme = (id) => {
-        themeLink.setAttribute('href', 'theme.css?id=' + encodeURIComponent(String(id)));
+        const href = 'theme.css?id=' + encodeURIComponent(String(id));
+        if (themeLink.getAttribute('href') === href) return;
+        if (!themeLoading) {
+            themeLoading = true;
+            intended = anchorAtTop();
+        }
+        themeLink.setAttribute('href', href);
     };
 
     let noticeTimer = null;

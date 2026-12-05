@@ -285,6 +285,27 @@ private let longDocument = (0..<6).map { section in
         #expect(calls.map(\.1) == [false, true])
     }
 
+    /// Reopening in a theme whose metrics differ from base.css's fallbacks lands on the paragraph
+    /// that was at the top, not wherever the fallback layout put that position.
+    @Test func reopeningInAnotherThemeLandsOnTheSameParagraph() async throws {
+        // Paragraph k starts on line 2k + 1.
+        let text = (0..<600).map { "Paragraph \($0) " + String(repeating: "words ", count: 12) }
+            .joined(separator: "\n\n") + "\n"
+        let fixture = try WindowFixture(text)
+        defer { fixture.cleanUp() }
+        fixture.services.settings.themeID = "builtin:reading"
+        fixture.services.positions.save(SavedPosition(line: 601, offset: 0), for: fixture.file)
+
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        let top = try await controller.page.evaluateForTesting("""
+            const p = Array.from(document.querySelectorAll('#doc p')).find(p => p.textContent.startsWith('Paragraph 300 '));
+            return p.getBoundingClientRect().top;
+            """) as? Double
+        #expect(abs(top ?? 1_000) <= 1, "Paragraph 300 at \(String(describing: top))")
+    }
+
     /// A document left at the very top reopens at the very top, its top padding intact.
     @Test func aDocumentLeftAtTheTopReopensAtTheTop() async throws {
         let fixture = try WindowFixture(longDocument)

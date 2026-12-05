@@ -546,6 +546,120 @@ import WebKit
         }
     }
 
+    // MARK: Themes and the place in the document
+
+    /// Paragraph `k` of `themeDocument` starts on line `2k + 1`.
+    static let themeDocument = blocks(paragraphs(600))
+
+    /// The top of "Paragraph `index`" relative to the top of the view.
+    func topOfParagraph(_ h: WebHarness, _ index: Int) async throws -> Double {
+        try await h.jsDouble("return \(Self.paragraph("Paragraph \(index)")).getBoundingClientRect().top")
+    }
+
+    @Test func aPositionRestoredWhileTheThemeLoadsHoldsOnceItHas() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.themeDocument)
+            let fontSize = try await h.jsString("""
+                \(WebHarness.themeSettled)
+                mdp.setTheme('roomy');
+                mdp.scrollTo({ line: 601, offset: 4 });
+                await settled;
+                return getComputedStyle(\(Self.paragraph("Paragraph 300"))).fontSize;
+                """)
+            // The theme really did change the metrics, so the page reflowed after the restore.
+            #expect(fontSize == "26px")
+            #expect(abs(try await topOfParagraph(h, 300) + 4) <= 1)
+            // The report sent once the theme settled names the same place.
+            let report = try await h.nextMessage(from: 0) {
+                if case .scroll(let position, _) = $0 { position.line == 601 } else { false }
+            }
+            guard case .scroll(let position, _) = report else { return }
+            #expect(abs(position.offset - 4) <= 1)
+        }
+    }
+
+    @Test func switchingThemeKeepsTheSameParagraphAtTheTop() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.themeDocument)
+            h.page.scroll(to: SavedPosition(line: 601, offset: 4))
+            #expect(abs(try await topOfParagraph(h, 300) + 4) <= 1)
+            // Each switch keeps the paragraph where it was just before (to within the rounding of
+            // a scroll position, which is why each is measured against the one before it).
+            for theme in ["roomy", "plain", "roomy again"] {
+                let before = try await topOfParagraph(h, 300)
+                try await h.js("\(WebHarness.themeSettled) mdp.setTheme(\(WebHarness.quoted(theme))); await settled;")
+                let after = try await topOfParagraph(h, 300)
+                #expect(abs(after - before) <= 1, "\(theme): \(before) then \(after)")
+            }
+        }
+    }
+
+    @Test func aThemeThatFailsToLoadStillKeepsThePlace() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.themeDocument)
+            try await h.js("\(WebHarness.themeSettled) mdp.setTheme('roomy'); await settled;")
+            h.page.scroll(to: SavedPosition(line: 601, offset: 4))
+            // The stylesheet is refused (404): the page falls back to base.css's metrics and reflows.
+            try await h.js("\(WebHarness.themeSettled) mdp.setTheme('missing'); await settled;")
+            #expect(try await h.jsString("return getComputedStyle(\(Self.paragraph("Paragraph 300"))).fontSize") == "15px")
+            #expect(abs(try await topOfParagraph(h, 300) + 4) <= 1)
+        }
+    }
+
+    @Test func aPatchWhileTheThemeLoadsKeepsThePlace() async throws {
+        try await Self.withPage { h in
+            let original = Self.paragraphs(600)
+            try await h.render(Self.blocks(original))
+            h.page.scroll(to: SavedPosition(line: 601, offset: 4))
+            // Fifty paragraphs arrive above in the same turn as the theme switch.
+            let apply = try h.applyStatement(Self.blocks(Self.paragraphs(50, "New") + original), revision: 1)
+            try await h.js("\(WebHarness.themeSettled) mdp.setTheme('roomy'); \(apply) await settled;")
+            #expect(abs(try await topOfParagraph(h, 300) + 4) <= 1)
+            // Paragraph 300 is now block 350.
+            try await h.nextMessage(from: 0) {
+                if case .scroll(let position, _) = $0 { position.line == 2 * 350 + 1 } else { false }
+            }
+        }
+    }
+
+    @Test func aHeadingScrolledToWhileTheThemeLoadsIsAtTheTopOnceItHas() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(Self.paragraphs(300) + ["# Middle"] + Self.paragraphs(300, "Later")))
+            let headingTop = """
+                const heading = document.querySelector('#doc h1');
+                return heading.getBoundingClientRect().top - parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop)
+                    - parseFloat(getComputedStyle(heading).scrollMarginTop);
+                """
+            try await h.js("\(WebHarness.themeSettled) mdp.setTheme('roomy'); mdp.scrollToHeading(0); await settled;")
+            #expect(abs(try await h.jsDouble(headingTop)) <= 2)
+        }
+    }
+
+    @Test func anOffScreenPagePlacesAndReportsWithoutFrames() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.themeDocument)
+            // Out of its window's screen list, the page is drawn no more and gets no animation frames.
+            h.window.orderOut(nil)
+            let start = h.messages.count
+            try await h.js("""
+                \(WebHarness.themeSettled)
+                mdp.setTheme('roomy');
+                mdp.scrollTo({ line: 601, offset: 4 });
+                await settled;
+                """)
+            #expect(abs(try await topOfParagraph(h, 300) + 4) <= 1)
+            // Two reports, both naming the paragraph: the restore's, and the one sent once the
+            // theme settled. Neither waits for a frame.
+            let isScroll: (PageMessage) -> Bool = { if case .scroll = $0 { true } else { false } }
+            try await h.nextMessage(from: start, where: isScroll)
+            let first = try #require(h.messages.indices.first { $0 >= start && isScroll(h.messages[$0]) })
+            try await h.nextMessage(from: first + 1, where: isScroll)
+            let reports = h.messages.dropFirst(start).filter(isScroll)
+            #expect(reports.count >= 2)
+            #expect(reports.allSatisfy { if case .scroll(let p, _) = $0 { p.line == 601 } else { false } })
+        }
+    }
+
     // MARK: Hostile content
 
     /// Waits until every image under the document has loaded or failed, then two timer turns.

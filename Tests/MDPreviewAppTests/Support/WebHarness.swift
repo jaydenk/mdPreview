@@ -76,7 +76,7 @@ final class WebHarness {
         let network = network
         let server = ResourceServer(
             documentFolder: { folder },
-            themeCSS: { id in id == "missing" ? nil : Data(":root { --mdp-test-theme: \"\(id)\"; }".utf8) },
+            themeCSS: { id in WebHarness.themeCSS(id) },
             allowRemoteImages: { network.allowRemote.withLock { $0 } },
             fetch: { try await network.fetch($0) })
         page = DocumentPage(server: server)
@@ -88,6 +88,17 @@ final class WebHarness {
         window.orderFrontRegardless()
         page.onMessage = { [weak self] in self?.record($0) }
         page.onLink = { [weak self] in self?.recordLink($0) }
+    }
+
+    /// The harness's themes: "missing" has no stylesheet (404, so the page keeps base.css's
+    /// fallbacks); an id starting "roomy" has much larger type, so the page reflows when it
+    /// arrives; any other id only names itself in a custom property.
+    nonisolated static func themeCSS(_ id: String) -> Data? {
+        if id == "missing" { return nil }
+        if id.hasPrefix("roomy") {
+            return Data(":root { --mdp-test-theme: \"\(id)\"; --mdp-font-size: 26px; --mdp-line-height: 2.2; }".utf8)
+        }
+        return Data(":root { --mdp-test-theme: \"\(id)\"; }".utf8)
     }
 
     /// Takes the web view out of its window and deletes the document folder.
@@ -186,7 +197,34 @@ final class WebHarness {
         try await nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
     }
 
+    /// A script statement applying the patch from the page's chunks to those of `markdown`, for a
+    /// test that must make other calls in the same turn of the page. The harness takes the new
+    /// chunks as shown; the test runs the statement.
+    func applyStatement(_ markdown: String, revision: Int = 0) throws -> String {
+        let document = MarkdownParser.parse(Data(markdown.utf8))
+        let newChunks = HTMLRenderer.render(document, options: renderOptions()).chunks
+        var patch = try #require(PagePatch.between(chunks, newChunks))
+        patch.revision = revision
+        chunks = newChunks
+        let object: [String: Any] = [
+            "keep": patch.keep, "remove": patch.remove, "insert": patch.insert, "lines": patch.lines,
+            "firstTasks": patch.firstTasks, "firstHeadings": patch.firstHeadings, "revision": patch.revision,
+        ]
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        return "mdp.apply(\(json));"
+    }
+
     // MARK: Script
+
+    /// Script lines that make `settled` a promise resolved when the theme stylesheet next loads or
+    /// fails. The page script's own listeners were added first, so they have run by then.
+    static let themeSettled = """
+        const themeLink = document.getElementById('mdp-theme');
+        const settled = new Promise((resolve) => {
+            themeLink.addEventListener('load', resolve, { once: true });
+            themeLink.addEventListener('error', resolve, { once: true });
+        });
+        """
 
     @discardableResult
     func js(_ script: String) async throws -> Any? {
