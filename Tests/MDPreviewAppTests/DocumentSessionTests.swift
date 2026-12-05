@@ -1,0 +1,906 @@
+import Foundation
+import Synchronization
+import Testing
+
+@testable import MDPreviewApp
+@testable import MDPreviewCore
+
+// MARK: - A stand-in for the page
+
+/// Records everything the session sends, and keeps the page's chunks as HTML strings by applying
+/// each patch (and each `setChecked`) the way the real page would, so a test can compare them with
+/// a fresh render of the file.
+@MainActor final class RecordingPage: PageSink {
+    enum Event: Equatable {
+        case patch(PagePatch)
+        case checked(task: Int, Bool)
+        case scroll(SavedPosition)
+        case heading(Int)
+        case theme(String)
+        case notice(String)
+        case remoteImages(Int)
+    }
+
+    private(set) var events: [Event] = []
+    private(set) var chunks: [String] = []
+    private(set) var firstTasks: [Int] = []
+    let conditions = Conditions()
+
+    func apply(_ patch: PagePatch) {
+        guard patch.keep >= 0, patch.remove >= 0, patch.keep + patch.remove <= chunks.count else {
+            Issue.record("patch \(patch.keep)+\(patch.remove) does not fit \(chunks.count) chunks")
+            return
+        }
+        chunks.replaceSubrange(patch.keep..<(patch.keep + patch.remove), with: patch.insert)
+        #expect(chunks.count == patch.lines.count)
+        #expect(chunks.count == patch.firstTasks.count)
+        #expect(chunks.count == patch.firstHeadings.count)
+        firstTasks = patch.firstTasks
+        record(.patch(patch))
+    }
+
+    /// Flips the `checked` attribute of the task's box in the chunk that holds it, which is what
+    /// the real page's checkbox shows after `setChecked`.
+    func setChecked(task: Int, _ isChecked: Bool) {
+        if let index = chunkHolding(task: task) {
+            let marker = "data-t=\"\(task - firstTasks[index])\" data-stop aria-label=\""
+            var html = chunks[index]
+            if let start = html.range(of: marker),
+               let close = html[start.upperBound...].firstIndex(of: "\"")
+            {
+                let after = html.index(after: close)
+                let hasChecked = html[after...].hasPrefix(" checked")
+                if isChecked && !hasChecked {
+                    html.insert(contentsOf: " checked", at: after)
+                } else if !isChecked && hasChecked {
+                    html.removeSubrange(after..<html.index(after, offsetBy: 8))
+                }
+                chunks[index] = html
+            } else {
+                Issue.record("setChecked for task \(task), which the page does not show")
+            }
+        } else {
+            Issue.record("setChecked for task \(task), which no chunk holds")
+        }
+        record(.checked(task: task, isChecked))
+    }
+
+    func scroll(to position: SavedPosition) { record(.scroll(position)) }
+    func scrollToHeading(_ index: Int) { record(.heading(index)) }
+    func setTheme(id: String) { record(.theme(id)) }
+    func showNotice(_ text: String) { record(.notice(text)) }
+    func setRemoteImageNotice(count: Int) { record(.remoteImages(count)) }
+
+    private func record(_ event: Event) {
+        events.append(event)
+        conditions.changed()
+    }
+
+    private func chunkHolding(task: Int) -> Int? {
+        for index in firstTasks.indices {
+            let end = index + 1 < firstTasks.count ? firstTasks[index + 1] : Int.max
+            if firstTasks[index] <= task && task < end { return index }
+        }
+        return nil
+    }
+
+    // MARK: Reading what was recorded
+
+    /// The number of events so far, to look at only what comes after.
+    var mark: Int { events.count }
+
+    func events(since mark: Int) -> [Event] { Array(events[mark...]) }
+
+    func patches(since mark: Int = 0) -> [PagePatch] {
+        events(since: mark).compactMap { if case .patch(let patch) = $0 { patch } else { nil } }
+    }
+
+    func notices(since mark: Int = 0) -> [String] {
+        events(since: mark).compactMap { if case .notice(let text) = $0 { text } else { nil } }
+    }
+
+    func remoteImageCounts(since mark: Int = 0) -> [Int] {
+        events(since: mark).compactMap { if case .remoteImages(let count) = $0 { count } else { nil } }
+    }
+
+    /// Waits until an event after `mark` matches.
+    func waitForEvent(since mark: Int, _ matches: @escaping (Event) -> Bool) async -> Bool {
+        await conditions.wait { self.events(since: mark).contains(where: matches) }
+    }
+
+    func waitForPatch(since mark: Int) async -> Bool {
+        await waitForEvent(since: mark) { if case .patch = $0 { true } else { false } }
+    }
+
+    func waitForNotice(_ text: String, since mark: Int) async -> Bool {
+        await waitForEvent(since: mark) { $0 == .notice(text) }
+    }
+}
+
+// MARK: - A session over a real temporary file
+
+private let sharedHighlighter = Highlighter()
+
+/// Counts the requests a stand-in highlighter serves.
+private final class HighlightCalls: Sendable {
+    private let count = Mutex(0)
+    func record() { count.withLock { $0 += 1 } }
+    var total: Int { count.withLock { $0 } }
+}
+
+@MainActor private final class Harness {
+    let folder: URL
+    let file: URL
+    let suiteName = "mdpreview.tests.session.\(UUID().uuidString)"
+    let defaults: UserDefaults
+    let settings: AppSettings
+    let positions: PositionStore
+    let highlights: HighlightCache
+    let undoManager = UndoManager()
+    let page = RecordingPage()
+    private(set) var session: DocumentSession!
+
+    private(set) var clipboard: [String] = []
+    private(set) var opened: [LinkTarget] = []
+    private(set) var loads = 0
+    private(set) var toggles = 0
+    var failLoads = false
+    private(set) var changes = 0
+
+    init(_ bytes: Data, name: String = "doc.md", highlighter: Highlighter = sharedHighlighter,
+         documentByteLimit: Int = HighlightCache.maximumDocumentBytes,
+         positionSaveInterval: Duration = .seconds(1), savedPosition: SavedPosition? = nil) throws
+    {
+        folder = FileManager.default.temporaryDirectory
+            .appending(path: "mdpreview-session-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        file = folder.appending(path: name)
+        try bytes.write(to: file)
+        defaults = UserDefaults(suiteName: suiteName)!
+        settings = AppSettings(defaults: defaults)
+        positions = PositionStore(fileURL: folder.appending(path: "support/positions.json"))
+        if let savedPosition { positions.save(savedPosition, for: file) }
+        highlights = HighlightCache(highlighter: highlighter, documentByteLimit: documentByteLimit)
+
+        let environment = DocumentSession.Environment(
+            load: { [unowned self] url throws(LoadError) -> LoadedDocument in
+                loads += 1
+                page.conditions.changed()
+                if failLoads { throw LoadError.unreadable }
+                return try DocumentLoader.load(url)
+            },
+            toggle: { [unowned self] task, url throws(ToggleError) -> ToggleResult in
+                toggles += 1
+                return try TaskToggler.toggle(task, at: url)
+            },
+            writeClipboard: { [unowned self] in clipboard.append($0) },
+            open: { [unowned self] in opened.append($0) })
+        let loaded = try DocumentLoader.load(file)
+        session = DocumentSession(
+            url: file, loaded: loaded, page: page, settings: settings, positions: positions,
+            highlights: highlights, undoManager: undoManager, environment: environment,
+            positionSaveInterval: positionSaveInterval)
+        session.onChange = { [unowned self] in
+            changes += 1
+            page.conditions.changed()
+        }
+    }
+
+    convenience init(_ text: String, name: String = "doc.md", highlighter: Highlighter = sharedHighlighter,
+                     documentByteLimit: Int = HighlightCache.maximumDocumentBytes,
+                     positionSaveInterval: Duration = .seconds(1), savedPosition: SavedPosition? = nil) throws
+    {
+        try self.init(Data(text.utf8), name: name, highlighter: highlighter, documentByteLimit: documentByteLimit,
+                      positionSaveInterval: positionSaveInterval, savedPosition: savedPosition)
+    }
+
+    /// Starts the session and lets the page report ready.
+    func open() {
+        session.start()
+        session.handle(.ready)
+    }
+
+    func cleanUp() {
+        session.stop()
+        try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        try? FileManager.default.removeItem(at: folder)
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    /// Rewrites the file in place (same inode), as an outside editor might.
+    func write(_ text: String) throws { try Data(text.utf8).write(to: file) }
+
+    func bytes() throws -> Data { try Data(contentsOf: file) }
+
+    /// Waits until the session has loaded the file more than `count` times.
+    func waitForLoads(after count: Int) async -> Bool {
+        await page.conditions.wait { self.loads > count }
+    }
+
+    /// The HTML of rendering `document` from scratch with the session's current options.
+    func freshChunks(of document: Document) -> [Chunk] {
+        HTMLRenderer.render(document, options: RenderOptions(
+            allowRemoteImages: session.allowsRemoteImages,
+            tasksEnabled: !session.isFileMissing && document.isValidUTF8,
+            highlights: { [highlights] key in MainActor.assumeIsolated { highlights.tokens(for: key) } })).chunks
+    }
+
+    /// The page shows exactly what a fresh render of the file on disk gives.
+    func expectPageMatchesFile(sourceLocation: SourceLocation = #_sourceLocation) throws {
+        let document = try DocumentLoader.load(file).document
+        #expect(session.document == document, sourceLocation: sourceLocation)
+        expectPageMatches(document, sourceLocation: sourceLocation)
+    }
+
+    func expectPageMatches(_ document: Document, sourceLocation: SourceLocation = #_sourceLocation) {
+        let fresh = freshChunks(of: document)
+        #expect(page.chunks == fresh.map(\.html), sourceLocation: sourceLocation)
+        #expect(page.firstTasks == fresh.map(\.firstTask), sourceLocation: sourceLocation)
+    }
+
+    /// Polls until `condition` holds, for state nothing announces (the position store's file).
+    func eventually(_ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(20)
+        while ContinuousClock.now < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+}
+
+private let tasksText = """
+    # Tasks
+
+    Some text.
+
+    - [ ] one
+    - [ ] two
+    - [x] three
+
+    After.
+
+    """
+
+// MARK: - Tests
+
+@MainActor
+@Suite struct DocumentSessionTests {
+    // MARK: First render and reloads
+
+    @Test func firstRenderAppliesEverythingThenRestoresThePosition() throws {
+        let saved = SavedPosition(line: 5, offset: 12)
+        let harness = try Harness(tasksText, savedPosition: saved)
+        defer { harness.cleanUp() }
+        harness.open()
+
+        let fresh = harness.freshChunks(of: harness.session.document)
+        let expectedPatch = PagePatch(
+            keep: 0, remove: 0, insert: fresh.map(\.html), lines: fresh.map(\.line),
+            firstTasks: fresh.map(\.firstTask), firstHeadings: fresh.map(\.firstHeading))
+        #expect(harness.page.events == [
+            .patch(expectedPatch), .scroll(saved), .theme(AppSettings.defaultThemeID), .remoteImages(0),
+        ])
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func firstRenderWithoutASavedPositionDoesNotScroll() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        #expect(harness.page.events.count == 3)
+        #expect(!harness.page.events.contains { if case .scroll = $0 { true } else { false } })
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func externalEditPatchesOnlyWhatChanged() async throws {
+        let paragraphs = (1...50).map { "Paragraph \($0)." }
+        let harness = try Harness(paragraphs.joined(separator: "\n\n") + "\n")
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+
+        var edited = paragraphs
+        edited[24] = "Paragraph twenty-five, rewritten."
+        try harness.write(edited.joined(separator: "\n\n") + "\n")
+
+        #expect(await harness.page.waitForPatch(since: mark))
+        let patches = harness.page.patches(since: mark)
+        #expect(patches.count == 1)
+        #expect(patches.first?.keep == 24)
+        #expect(patches.first?.remove == 1)
+        #expect(patches.first?.insert.count == 1)
+        #expect(harness.changes >= 1)
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func equalDocumentIsANoOp() async throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        let loads = harness.loads
+
+        // Rewriting the same bytes changes the file's times but not the document.
+        try harness.write(tasksText)
+        #expect(await harness.waitForLoads(after: loads))
+        #expect(harness.page.events(since: mark).isEmpty)
+        #expect(harness.changes == 0)
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func rapidEditsEndWithThePageMatchingTheFile() async throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+
+        var last = tasksText
+        for round in 1...6 {
+            last = tasksText + "\nRound \(round).\n"
+            try harness.write(last)
+            await Task.yield()
+        }
+        let expected = try DocumentLoader.load(harness.file).document
+        #expect(await harness.page.conditions.wait {
+            harness.page.chunks == harness.freshChunks(of: expected).map(\.html)
+        })
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func unreadableReloadKeepsThePageAndShowsANotice() async throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let shown = harness.session.document
+        let mark = harness.page.mark
+
+        harness.failLoads = true
+        try harness.write(tasksText + "\nMore.\n")
+        #expect(await harness.page.waitForNotice("Could not read the file.", since: mark))
+        #expect(harness.page.patches(since: mark).isEmpty)
+        #expect(harness.session.document == shown)
+        harness.expectPageMatches(shown)
+    }
+
+    @Test func removedThenRestoredFile() async throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let shown = harness.session.document
+        var mark = harness.page.mark
+
+        try FileManager.default.removeItem(at: harness.file)
+        #expect(await harness.page.waitForNotice("The file was removed. Showing the last version.", since: mark))
+        #expect(harness.session.isFileMissing)
+        #expect(harness.changes >= 1)
+        #expect(harness.page.chunks.joined().contains("disabled"))
+        harness.expectPageMatches(shown)
+
+        mark = harness.page.mark
+        try harness.write(tasksText)
+        #expect(await harness.page.conditions.wait { !harness.session.isFileMissing })
+        #expect(!harness.page.patches(since: mark).isEmpty)
+        #expect(!harness.page.chunks.joined().contains("disabled"))
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func replaceByRenameIsSeen() async throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+
+        let replacement = harness.folder.appending(path: ".doc.md.tmp")
+        try Data((tasksText + "\nReplaced.\n").utf8).write(to: replacement)
+        #expect(rename(replacement.path, harness.file.path) == 0)
+
+        #expect(await harness.page.waitForPatch(since: mark))
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func invalidUTF8DisablesTicking() throws {
+        var bytes = Data("- [ ] a\n\nBad: ".utf8)
+        bytes.append(0xFF)
+        bytes.append(contentsOf: Array("\n".utf8))
+        let harness = try Harness(bytes)
+        defer { harness.cleanUp() }
+        harness.open()
+
+        #expect(harness.page.notices() == ["This file is not valid UTF-8, so ticking is turned off."])
+        #expect(harness.page.chunks.joined().contains("disabled"))
+        try harness.expectPageMatchesFile()
+
+        harness.session.toggle(task: 0)
+        #expect(try harness.bytes() == bytes)
+    }
+
+    // MARK: Ticks
+
+    @Test func tickWritesOneByteAndUpdatesThePage() async throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let original = try harness.bytes()
+        let mark = harness.page.mark
+
+        harness.session.toggle(task: 1)
+
+        let ticked = try harness.bytes()
+        #expect(ticked.count == original.count)
+        #expect(zip(original, ticked).count { $0 != $1 } == 1)
+        #expect(String(decoding: ticked, as: UTF8.self).contains("- [x] two"))
+        #expect(harness.page.events(since: mark) == [.checked(task: 1, true)])
+        #expect(harness.session.document.tasks[1].isChecked)
+        #expect(harness.changes == 1)
+        try harness.expectPageMatchesFile()
+
+        // The watcher must not bring the tick back as a change. This can only show that nothing
+        // arrived within 300 ms, not that nothing ever would.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(harness.page.patches(since: mark).isEmpty)
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func tickAfterAnOutsideEditTicksNothingAndReloads() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+
+        // Both happen in one turn of the main actor, so the watcher cannot deliver in between.
+        let outside = tasksText.replacingOccurrences(of: "- [ ] one", with: "- [ ] one, edited")
+        try harness.write(outside)
+        harness.session.toggle(task: 0)
+
+        #expect(try harness.bytes() == Data(outside.utf8))
+        #expect(harness.page.notices(since: mark) == ["The file changed, so nothing was ticked. Try again."])
+        #expect(harness.page.patches(since: mark).count == 1)
+        #expect(!harness.page.events(since: mark).contains { if case .checked = $0 { true } else { false } })
+        #expect(!harness.undoManager.canUndo)
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func tickOnAReadOnlyFileShowsANotice() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: harness.file.path)
+
+        harness.session.toggle(task: 0)
+        #expect(harness.page.events(since: mark) == [.notice("This file is read-only.")])
+        #expect(try harness.bytes() == Data(tasksText.utf8))
+        #expect(!harness.undoManager.canUndo)
+    }
+
+    @Test func tickOnAMissingFileShowsANotice() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        try FileManager.default.removeItem(at: harness.file)
+
+        harness.session.toggle(task: 0)
+        #expect(harness.page.events(since: mark) == [.notice("The file is missing.")])
+        #expect(!harness.undoManager.canUndo)
+    }
+
+    @Test func tickWithAStaleIndexIsIgnored() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+
+        harness.session.toggle(task: 3)
+        harness.session.toggle(task: -1)
+        harness.session.handle(.toggle(task: 99))
+        #expect(harness.page.events(since: mark).isEmpty)
+        #expect(harness.toggles == 0)
+        #expect(try harness.bytes() == Data(tasksText.utf8))
+    }
+
+    @Test func tickThroughAPageMessage() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        harness.session.handle(.toggle(task: 2))
+        #expect(String(decoding: try harness.bytes(), as: UTF8.self).contains("- [ ] three"))
+        try harness.expectPageMatchesFile()
+    }
+
+    // MARK: Undo
+
+    @Test func undoReversesATickThroughTheCheckedWrite() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+
+        harness.session.toggle(task: 0)
+        #expect(harness.undoManager.canUndo)
+        #expect(harness.undoManager.undoActionName == "Tick")
+        harness.session.undoTick()
+
+        #expect(try harness.bytes() == Data(tasksText.utf8))
+        #expect(harness.toggles == 2)
+        #expect(harness.page.events(since: mark) == [.checked(task: 0, true), .checked(task: 0, false)])
+        #expect(harness.undoManager.redoActionName == "Tick")
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func undoOfAnUntickIsNamedUntick() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        harness.session.toggle(task: 2)
+        #expect(harness.undoManager.undoActionName == "Untick")
+        harness.session.undoTick()
+        #expect(harness.undoManager.redoActionName == "Untick")
+        #expect(try harness.bytes() == Data(tasksText.utf8))
+    }
+
+    @Test func redoReappliesIt() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+
+        harness.session.toggle(task: 0)
+        let ticked = try harness.bytes()
+        harness.session.undoTick()
+        #expect(harness.undoManager.canRedo)
+        harness.session.redoTick()
+
+        #expect(try harness.bytes() == ticked)
+        #expect(harness.toggles == 3)
+        #expect(harness.undoManager.canUndo)
+        #expect(!harness.undoManager.canRedo)
+        #expect(harness.undoManager.undoActionName == "Tick")
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func undoAfterLinesWereInsertedAboveStillFindsTheTask() async throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        harness.session.toggle(task: 1)
+
+        // A new task and lines above: the ticked task's index and line both move.
+        let ticked = String(decoding: try harness.bytes(), as: UTF8.self)
+        let moved = ticked.replacingOccurrences(of: "Some text.\n", with: "Some text.\n\n- [ ] zero\n\nMore text.\n")
+        let mark = harness.page.mark
+        try harness.write(moved)
+        #expect(await harness.page.waitForPatch(since: mark))
+        #expect(harness.session.document.tasks[2].lineText == "- [x] two")
+
+        harness.session.undoTick()
+        #expect(try harness.bytes() == Data(moved.replacingOccurrences(of: "- [x] two", with: "- [ ] two").utf8))
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func undoWithoutWaitingForTheWatcherStillFindsTheTask() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        harness.session.toggle(task: 1)
+
+        let ticked = String(decoding: try harness.bytes(), as: UTF8.self)
+        let moved = "Inserted.\n\n- [ ] new\n\n" + ticked
+        try harness.write(moved)
+        harness.session.undoTick()
+        #expect(try harness.bytes() == Data(moved.replacingOccurrences(of: "- [x] two", with: "- [ ] two").utf8))
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func undoPrefersTheStoredIndexAmongIdenticalLines() throws {
+        let harness = try Harness("- [x] same\n- [ ] same\n")
+        defer { harness.cleanUp() }
+        harness.open()
+        harness.session.toggle(task: 1)
+
+        // Text between the two moves the ticked task far from its old line, while the other
+        // identical task stays next to it.
+        let moved = "- [x] same\n\nText.\n\nMore text.\n\n- [x] same\n"
+        try harness.write(moved)
+        harness.session.undoTick()
+        #expect(try harness.bytes() == Data("- [x] same\n\nText.\n\nMore text.\n\n- [ ] same\n".utf8))
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func undoWhenTheTaskLineWasRewrittenShowsANoticeAndWritesNothing() async throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        harness.session.toggle(task: 0)
+
+        let rewritten = String(decoding: try harness.bytes(), as: UTF8.self)
+            .replacingOccurrences(of: "- [x] one", with: "- [x] one, rewritten")
+        try harness.write(rewritten)
+        let mark = harness.page.mark
+        let toggles = harness.toggles
+        harness.session.undoTick()
+
+        #expect(harness.page.notices(since: mark) == ["Could not undo: the file changed."])
+        #expect(try harness.bytes() == Data(rewritten.utf8))
+        #expect(harness.toggles == toggles)
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func undoStackEmptiesCleanly() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        #expect(!harness.undoManager.canUndo)
+
+        harness.session.toggle(task: 0)
+        #expect(harness.undoManager.canUndo)
+        harness.session.undoTick()
+        #expect(harness.undoManager.canRedo)
+        #expect(!harness.undoManager.canUndo)
+        harness.session.redoTick()
+        #expect(harness.undoManager.canUndo)
+
+        let rewritten = String(decoding: try harness.bytes(), as: UTF8.self)
+            .replacingOccurrences(of: "- [x] one", with: "- [x] uno")
+        try harness.write(rewritten)
+        harness.session.undoTick()
+        #expect(!harness.undoManager.canUndo)
+        #expect(!harness.undoManager.canRedo)
+        #expect(try harness.bytes() == Data(rewritten.utf8))
+    }
+
+    @Test func stopRemovesTheUndoEntries() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        harness.session.toggle(task: 0)
+        let ticked = try harness.bytes()
+        #expect(harness.undoManager.canUndo)
+        harness.session.stop()
+
+        // The automatic undo group is still open here (no run loop pass has closed it), so the
+        // manager may still say it can undo; undoing must reach nothing of this document.
+        harness.undoManager.undo()
+        #expect(harness.toggles == 1)
+        #expect(try harness.bytes() == ticked)
+        #expect(!harness.undoManager.canUndo)
+        #expect(!harness.undoManager.canRedo)
+    }
+
+    // MARK: Remote images, settings
+
+    @Test func remoteImagesStayBlockedUntilAllowed() throws {
+        let harness = try Harness("Look: ![pic](https://example.com/a.png)\n")
+        defer { harness.cleanUp() }
+        harness.open()
+
+        #expect(harness.page.remoteImageCounts() == [1])
+        #expect(!harness.session.allowsRemoteImages)
+        #expect(!harness.page.chunks.joined().contains("image/remote"))
+
+        let mark = harness.page.mark
+        harness.session.handle(.loadRemoteImages)
+        #expect(harness.session.allowsRemoteImages)
+        #expect(harness.page.patches(since: mark).count == 1)
+        #expect(harness.page.chunks.joined().contains("mdpreview-app://doc/image/remote?u=https%3A%2F%2Fexample.com%2Fa.png"))
+        #expect(harness.page.remoteImageCounts(since: mark) == [0])
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func alwaysLoadSettingAllowsThem() async throws {
+        let harness = try Harness("Look: ![pic](https://example.com/a.png)\n")
+        defer { harness.cleanUp() }
+        harness.open()
+        var mark = harness.page.mark
+
+        harness.settings.alwaysLoadRemoteImages = true
+        #expect(await harness.page.waitForEvent(since: mark) { $0 == .remoteImages(0) })
+        #expect(harness.session.allowsRemoteImages)
+        #expect(harness.page.chunks.joined().contains("image/remote?u="))
+        try harness.expectPageMatchesFile()
+
+        mark = harness.page.mark
+        harness.settings.themeID = "builtin:github"
+        #expect(await harness.page.waitForEvent(since: mark) { $0 == .theme("builtin:github") })
+        #expect(harness.page.patches(since: mark).isEmpty)
+    }
+
+    @Test func settingsOfAnotherInstanceAreIgnored() async throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+
+        // Another instance posts with itself as the object. This can only show that nothing
+        // arrived within 300 ms.
+        let other = AppSettings(defaults: harness.defaults)
+        other.themeID = "builtin:github"
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(harness.page.events(since: mark).isEmpty)
+    }
+
+    // MARK: Highlighting
+
+    @Test func highlightArrivalPatchesTheCodeChunk() async throws {
+        let harness = try Harness("Intro.\n\n```swift\nlet answer = 42\n```\n\nOutro.\n")
+        defer { harness.cleanUp() }
+        harness.open()
+        #expect(!harness.page.chunks[1].contains("tok-"))
+        let mark = harness.page.mark
+
+        #expect(await harness.page.waitForPatch(since: mark))
+        let patch = try #require(harness.page.patches(since: mark).first)
+        #expect(patch.keep == 1)
+        #expect(patch.remove == 1)
+        #expect(patch.insert.count == 1)
+        #expect(patch.insert.first?.contains("tok-") == true)
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func largeDocumentIsNotHighlighted() async throws {
+        let calls = HighlightCalls()
+        let highlighter = Highlighter(makePerformer: {
+            { request in
+                calls.record()
+                return [HighlightToken(kind: "keyword", text: request.code)]
+            }
+        })
+        let harness = try Harness(
+            "Intro.\n\n```swift\nlet answer = 42\n```\n", highlighter: highlighter, documentByteLimit: 10)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+
+        // This can only show that nothing was asked for within 300 ms.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(calls.total == 0)
+        #expect(harness.page.events(since: mark).isEmpty)
+        try harness.expectPageMatchesFile()
+    }
+
+    // MARK: Scrolling and positions
+
+    @Test func scrollMessagesUpdateTheCurrentHeadingAndSaveThePosition() async throws {
+        let harness = try Harness("# One\n\nText.\n\n# Two\n\nText.\n", positionSaveInterval: .milliseconds(400))
+        defer { harness.cleanUp() }
+        harness.open()
+        #expect(harness.session.currentHeading == nil)
+
+        let first = SavedPosition(line: 3, offset: 1)
+        harness.session.handle(.scroll(position: first, heading: 0))
+        #expect(harness.session.currentHeading == 0)
+        #expect(harness.changes == 1)
+        #expect(harness.positions.position(for: harness.file) == first)
+
+        // Within the interval: remembered, saved once the interval has passed.
+        let second = SavedPosition(line: 4, offset: 2)
+        harness.session.handle(.scroll(position: second, heading: 0))
+        #expect(harness.changes == 1)
+        #expect(harness.positions.position(for: harness.file) == first)
+        #expect(await harness.eventually { harness.positions.position(for: harness.file) == second })
+
+        harness.session.handle(.scroll(position: SavedPosition(line: 7, offset: 0), heading: 1))
+        #expect(harness.session.currentHeading == 1)
+        #expect(harness.changes == 2)
+    }
+
+    @Test func stopSavesThePosition() throws {
+        let harness = try Harness(tasksText, positionSaveInterval: .seconds(60))
+        defer { harness.cleanUp() }
+        harness.open()
+        harness.session.handle(.scroll(position: SavedPosition(line: 2, offset: 0), heading: nil))
+        let last = SavedPosition(line: 9, offset: 3.5)
+        harness.session.handle(.scroll(position: last, heading: 0))
+        #expect(harness.positions.position(for: harness.file) == SavedPosition(line: 2, offset: 0))
+
+        harness.session.stop()
+        #expect(harness.positions.position(for: harness.file) == last)
+    }
+
+    @Test func noPositionIsSavedBeforeTheFirstRender() throws {
+        let saved = SavedPosition(line: 6, offset: 1)
+        let harness = try Harness(tasksText, savedPosition: saved)
+        defer { harness.cleanUp() }
+        harness.session.start()
+        harness.session.handle(.scroll(position: SavedPosition(line: 1, offset: 0), heading: nil))
+        harness.session.stop()
+        #expect(harness.positions.position(for: harness.file) == saved)
+    }
+
+    @Test func scrollToHeadingGoesToThePage() throws {
+        let harness = try Harness("# One\n\n# Two\n")
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        harness.session.scrollToHeading(1)
+        harness.session.scrollToHeading(2)
+        #expect(harness.page.events(since: mark) == [.heading(1)])
+    }
+
+    // MARK: Links and copying
+
+    @Test func linkToARefusedSchemeIsNotOpened() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        harness.session.handleLink("x-apple.systempreferences:com.apple.preference.security")
+        #expect(harness.page.events(since: mark) == [.notice("That kind of link is not opened: x-apple.systempreferences")])
+        #expect(harness.opened.isEmpty)
+    }
+
+    @Test func linkToAnAnchorScrolls() throws {
+        let harness = try Harness("# Intro\n\n## Second Part\n\nText.\n")
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        harness.session.handleLink("#second-part")
+        harness.session.handleLink("#Second-Part")
+        harness.session.handleLink("#nowhere")
+        #expect(harness.page.events(since: mark) == [.heading(1), .heading(1)])
+        #expect(harness.opened.isEmpty)
+    }
+
+    @Test func linkToAMarkdownFileGoesToOpen() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        harness.session.handleLink("other.md#part")
+        harness.session.handleLink("https://example.com/")
+        let other = harness.folder.appending(path: "other.md").standardizedFileURL
+        #expect(harness.opened == [.markdownFile(other, anchor: "part"), .web(URL(string: "https://example.com/")!)])
+        #expect(harness.page.events(since: mark).isEmpty)
+    }
+
+    @Test func copyWritesTheInjectedClipboard() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        harness.session.handle(.copy("let a = 1\n"))
+        #expect(harness.clipboard == ["let a = 1\n"])
+        #expect(harness.page.events(since: mark) == [.notice("Copied.")])
+    }
+
+    // MARK: Moving and stopping
+
+    @Test func fileMovedKeepsWatchingAndKeepsThePosition() async throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let position = SavedPosition(line: 5, offset: 2)
+        harness.session.handle(.scroll(position: position, heading: 0))
+
+        let moved = harness.folder.appending(path: "renamed.md")
+        try FileManager.default.moveItem(at: harness.file, to: moved)
+        harness.session.fileMoved(to: moved)
+        #expect(harness.session.url == moved)
+        #expect(harness.positions.position(for: moved) == position)
+
+        let mark = harness.page.mark
+        try Data((tasksText + "\nAfter the move.\n").utf8).write(to: moved)
+        #expect(await harness.page.waitForPatch(since: mark))
+        #expect(!harness.session.isFileMissing)
+        #expect(harness.session.document == (try DocumentLoader.load(moved).document))
+        #expect(!harness.page.notices(since: mark).contains("The file was removed. Showing the last version."))
+
+        // Ticks go to the new path.
+        harness.session.toggle(task: 0)
+        #expect(String(decoding: try Data(contentsOf: moved), as: UTF8.self).contains("- [x] one"))
+    }
+
+    @Test func nothingArrivesAfterStop() async throws {
+        let harness = try Harness("Intro.\n\n```swift\nlet late = true\n```\n")
+        defer { harness.cleanUp() }
+        harness.open()
+        harness.session.stop()
+        let mark = harness.page.mark
+
+        try harness.write("Changed after stop.\n")
+        harness.settings.themeID = "builtin:github"
+        harness.session.handle(.ready)
+        // This can only show that nothing arrived within 500 ms.
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(harness.page.events(since: mark).isEmpty)
+    }
+}

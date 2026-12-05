@@ -1,0 +1,521 @@
+import Foundation
+import MDPreviewCore
+import os
+
+/// One open document: loads the file, watches it, renders it to chunks, sends the page only what
+/// changed, ticks through the core's checked one-byte write, and undoes ticks.
+///
+/// It has no interface of its own. The page reports through `handle(_:)` and `handleLink(_:)`, and
+/// the session answers through `PageSink`. Nothing is sent to the page before it reports ready,
+/// and nothing at all once `stop()` has been called: late watcher events, highlight arrivals and
+/// the delayed position save all check for that.
+@MainActor public final class DocumentSession {
+    /// Everything the session does to the world outside the page, so tests can stand in for it.
+    public struct Environment {
+        var load: (URL) throws(LoadError) -> LoadedDocument
+        var toggle: (TaskReference, URL) throws(ToggleError) -> ToggleResult
+        /// Makes a watcher whose events arrive on the main queue.
+        var makeWatcher: (URL, @escaping @Sendable (FileWatcher.Event) -> Void) -> FileWatcher
+        var writeClipboard: (String) -> Void
+        var open: (LinkTarget) -> Void
+
+        /// The clipboard and opening links have no defaults, so nothing (a test least of all)
+        /// reaches the real ones without saying so.
+        init(
+            load: @escaping (URL) throws(LoadError) -> LoadedDocument = DocumentLoader.load,
+            toggle: @escaping (TaskReference, URL) throws(ToggleError) -> ToggleResult = { task, url throws(ToggleError) in
+                try TaskToggler.toggle(task, at: url)
+            },
+            makeWatcher: @escaping (URL, @escaping @Sendable (FileWatcher.Event) -> Void) -> FileWatcher = { url, onEvent in
+                FileWatcher(url: url, queue: .main, onEvent: onEvent)
+            },
+            writeClipboard: @escaping (String) -> Void,
+            open: @escaping (LinkTarget) -> Void
+        ) {
+            self.load = load
+            self.toggle = toggle
+            self.makeWatcher = makeWatcher
+            self.writeClipboard = writeClipboard
+            self.open = open
+        }
+    }
+
+    /// The texts the session shows on the page.
+    enum Notice {
+        static let couldNotRead = "Could not read the file."
+        static let removed = "The file was removed. Showing the last version."
+        static let changedNothingTicked = "The file changed, so nothing was ticked. Try again."
+        static let missing = "The file is missing."
+        static let readOnly = "This file is read-only."
+        static let cannotTick = "This file cannot be ticked."
+        static let couldNotUndo = "Could not undo: the file changed."
+        static let copied = "Copied."
+        static let notUTF8 = "This file is not valid UTF-8, so ticking is turned off."
+        static func refusedLink(_ scheme: String) -> String { "That kind of link is not opened: \(scheme)" }
+    }
+
+    private static let log = Logger(subsystem: "mdpreview.app", category: "session")
+
+    public private(set) var url: URL
+    public private(set) var document: Document
+    public private(set) var currentHeading: Int?
+    public private(set) var isFileMissing = false
+    /// The reader allows remote images everywhere, or has allowed them for this document.
+    public var allowsRemoteImages: Bool { settings.alwaysLoadRemoteImages || remoteImagesAllowedHere }
+    /// Called when the document, its progress, the current heading or the missing state changed.
+    public var onChange: (() -> Void)?
+
+    /// Weak: the page's owner owns the session too.
+    private weak var page: (any PageSink)?
+    private let settings: AppSettings
+    private let positions: PositionStore
+    private let highlights: HighlightCache
+    private let undoManager: UndoManager
+    private let environment: Environment
+    private let positionSaveInterval: Duration
+
+    /// The identity of the file as last loaded or ticked: the watcher's baseline.
+    private var identity: FileIdentity
+    private var isStarted = false
+    private var isStopped = false
+
+    // What the page shows. Meaningful once `hasRendered`.
+    private var hasRendered = false
+    private var shown: [Chunk] = []
+    private var shownBlockedImages = 0
+    private var shownThemeID = ""
+    private var shownAlwaysLoad = false
+
+    private var remoteImagesAllowedHere = false
+    /// Code already asked for in this version of the document, so that each re-render does not
+    /// ask again (and collect another arrival callback) for blocks still on their way.
+    private var requestedHighlights: Set<CodeKey> = []
+
+    private var watcher: FileWatcher?
+    /// Counts watchers, so an event from one that has since been replaced or stopped is ignored.
+    private var watcherGeneration = 0
+    private var isReloadScheduled = false
+    private var settingsObserver: (any NSObjectProtocol)?
+
+    // Positions. None is saved until the first render has restored the previous one.
+    private var hasRestoredPosition = false
+    private var latestPosition: SavedPosition?
+    private var lastSavedPosition: SavedPosition?
+    private var lastSaveTime: ContinuousClock.Instant?
+    private var pendingSave: Task<Void, Never>?
+
+    /// What an undo (or redo) looks for: the task's line as the tick left it, and where it was.
+    private struct UndoEntry {
+        var lineText: String
+        var line: Int
+        var index: Int
+    }
+
+    /// `positionSaveInterval` is how often, at most, a scroll position is saved; tests shorten it.
+    init(url: URL, loaded: LoadedDocument, page: any PageSink, settings: AppSettings,
+         positions: PositionStore, highlights: HighlightCache, undoManager: UndoManager, environment: Environment,
+         positionSaveInterval: Duration = .seconds(1))
+    {
+        self.url = url
+        self.document = loaded.document
+        self.identity = loaded.identity
+        self.page = page
+        self.settings = settings
+        self.positions = positions
+        self.highlights = highlights
+        self.undoManager = undoManager
+        self.environment = environment
+        self.positionSaveInterval = positionSaveInterval
+    }
+
+    // MARK: - Lifecycle
+
+    /// Begins watching the file and the settings. The page is rendered when it reports ready.
+    public func start() {
+        guard !isStarted, !isStopped else { return }
+        isStarted = true
+        settingsObserver = NotificationCenter.default.addObserver(
+            forName: AppSettings.didChange, object: settings, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.settingsChanged() }
+        }
+        startWatcher()
+    }
+
+    /// Stops watching, saves the position and forgets this document's undo entries. Final.
+    public func stop() {
+        guard !isStopped else { return }
+        pendingSave?.cancel()
+        pendingSave = nil
+        savePosition()
+        isStopped = true
+        watcher?.stop()
+        watcher = nil
+        watcherGeneration += 1
+        if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
+        settingsObserver = nil
+        undoManager.removeAllActions(withTarget: self)
+    }
+
+    /// The file was moved or renamed (the same file, now at `newURL`).
+    public func fileMoved(to newURL: URL) {
+        guard !isStopped else { return }
+        let oldURL = url
+        url = newURL
+        if let position = latestPosition ?? positions.position(for: oldURL) {
+            positions.save(position, for: newURL)
+            lastSavedPosition = position
+        }
+        guard isStarted else { return }
+        watcher?.stop()
+        startWatcher()
+        // Settles a removal the old watcher may already have reported.
+        reload()
+    }
+
+    // MARK: - Messages from the page
+
+    public func handle(_ message: PageMessage) {
+        guard !isStopped else { return }
+        switch message {
+        case .ready:
+            firstRender()
+        case .toggle(let index):
+            toggle(task: index)
+        case .copy(let text):
+            environment.writeClipboard(text)
+            notify(Notice.copied)
+        case .scroll(let position, let heading):
+            scrolled(to: position, heading: heading)
+        case .loadRemoteImages:
+            remoteImagesAllowedHere = true
+            refreshPage()
+        }
+    }
+
+    public func handleLink(_ href: String) {
+        guard !isStopped else { return }
+        switch LinkTarget.classify(href, relativeTo: url) {
+        case .anchor(let anchor):
+            if let index = headingIndex(forAnchor: anchor) { scrollToHeading(index) }
+        case .refused(let scheme):
+            // An empty link has no scheme to name and nothing to open.
+            if !scheme.isEmpty { notify(Notice.refusedLink(scheme)) }
+        case let target:
+            environment.open(target)
+        }
+    }
+
+    public func scrollToHeading(_ index: Int) {
+        guard !isStopped, hasRendered, document.headings.indices.contains(index) else { return }
+        page?.scrollToHeading(index)
+    }
+
+    /// The heading whose anchor is `anchor`, compared exactly, then ignoring case.
+    private func headingIndex(forAnchor anchor: String) -> Int? {
+        if let exact = document.headings.first(where: { $0.anchor == anchor }) { return exact.index }
+        return document.headings.first { $0.anchor.caseInsensitiveCompare(anchor) == .orderedSame }?.index
+    }
+
+    // MARK: - Rendering
+
+    private func render(_ document: Document) -> RenderedDocument {
+        let highlights = highlights
+        return HTMLRenderer.render(document, options: RenderOptions(
+            allowRemoteImages: allowsRemoteImages,
+            tasksEnabled: !isFileMissing && document.isValidUTF8,
+            // The renderer calls this synchronously, on the caller's actor.
+            highlights: { key in MainActor.assumeIsolated { highlights.tokens(for: key) } }))
+    }
+
+    /// Renders everything and replaces whatever the page held, then restores the position and
+    /// sends the theme and the notices.
+    private func firstRender() {
+        guard let page else { return }
+        let rendered = render(document)
+        page.apply(PagePatch(
+            keep: 0, remove: 0, insert: rendered.chunks.map(\.html), lines: rendered.chunks.map(\.line),
+            firstTasks: rendered.chunks.map(\.firstTask), firstHeadings: rendered.chunks.map(\.firstHeading)))
+        shown = rendered.chunks
+        hasRendered = true
+        if let position = latestPosition ?? positions.position(for: url) { page.scroll(to: position) }
+        hasRestoredPosition = true
+        shownThemeID = settings.themeID
+        page.setTheme(id: shownThemeID)
+        shownAlwaysLoad = settings.alwaysLoadRemoteImages
+        shownBlockedImages = rendered.blockedRemoteImages
+        page.setRemoteImageNotice(count: shownBlockedImages)
+        if isFileMissing {
+            page.showNotice(Notice.removed)
+        } else if !document.isValidUTF8 {
+            page.showNotice(Notice.notUTF8)
+        }
+        requestHighlights(rendered.wantedHighlights)
+    }
+
+    /// Renders the document again and sends the page what differs.
+    private func refreshPage() {
+        guard hasRendered, !isStopped, let page else { return }
+        let rendered = render(document)
+        adoptRendered(rendered, on: page)
+    }
+
+    private func adoptRendered(_ rendered: RenderedDocument, on page: any PageSink) {
+        if let patch = PagePatch.between(shown, rendered.chunks) { page.apply(patch) }
+        shown = rendered.chunks
+        if rendered.blockedRemoteImages != shownBlockedImages {
+            shownBlockedImages = rendered.blockedRemoteImages
+            page.setRemoteImageNotice(count: shownBlockedImages)
+        }
+        requestHighlights(rendered.wantedHighlights)
+    }
+
+    private func notify(_ text: String) {
+        guard hasRendered, !isStopped else { return }
+        page?.showNotice(text)
+    }
+
+    // MARK: - Highlighting
+
+    private func requestHighlights(_ wanted: [CodeKey]) {
+        guard document.byteCount <= highlights.documentByteLimit else { return }
+        let new = wanted.filter { requestedHighlights.insert($0).inserted }
+        guard !new.isEmpty else { return }
+        highlights.request(new) { [weak self] in self?.highlightArrived() }
+    }
+
+    private func highlightArrived() {
+        guard !isStopped else { return }
+        refreshPage()
+    }
+
+    // MARK: - Watching and reloading
+
+    private func startWatcher() {
+        watcherGeneration += 1
+        let generation = watcherGeneration
+        let watcher = environment.makeWatcher(url) { [weak self] event in
+            Task { @MainActor in self?.watcherReported(event, generation: generation) }
+        }
+        if !watcher.start(baseline: identity) {
+            Self.log.error("Cannot watch \(self.url.path, privacy: .private); changes will not be shown")
+        }
+        self.watcher = watcher
+    }
+
+    private func watcherReported(_ event: FileWatcher.Event, generation: Int) {
+        guard generation == watcherGeneration, !isStopped else { return }
+        switch event {
+        case .changed: scheduleReload()
+        case .removed: fileWentMissing()
+        }
+    }
+
+    /// Events that arrive close together cause one reload, which reads the file as it is by then.
+    private func scheduleReload() {
+        guard !isReloadScheduled else { return }
+        isReloadScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            isReloadScheduled = false
+            guard !isStopped else { return }
+            reload()
+        }
+    }
+
+    /// Reads the file again and shows it. False when it could not be read: a missing file is
+    /// shown as removed; any other failure leaves the page as it is, with a notice.
+    @discardableResult
+    private func reload() -> Bool {
+        guard let loaded = loadForReload() else { return false }
+        adopt(loaded.document)
+        return true
+    }
+
+    private func loadForReload() -> LoadedDocument? {
+        let loaded: LoadedDocument
+        do {
+            loaded = try environment.load(url)
+        } catch {
+            Self.log.notice("Reload failed (\(String(describing: error), privacy: .public)) for \(self.url.path, privacy: .private)")
+            if error == .missing {
+                fileWentMissing()
+            } else {
+                notify(Notice.couldNotRead)
+            }
+            return nil
+        }
+        identity = loaded.identity
+        // What is shown now is what the watcher should compare with.
+        watcher?.markSeen(loaded.identity)
+        return loaded
+    }
+
+    /// Shows `newDocument`, which was just read from the file.
+    private func adopt(_ newDocument: Document) {
+        let wasMissing = isFileMissing
+        let wasValidUTF8 = document.isValidUTF8
+        guard newDocument != document || wasMissing else { return }
+        if newDocument != document { requestedHighlights.removeAll() }
+        isFileMissing = false
+        document = newDocument
+        refreshPage()
+        if wasValidUTF8 && !document.isValidUTF8 { notify(Notice.notUTF8) }
+        onChange?()
+    }
+
+    private func fileWentMissing() {
+        guard !isFileMissing else { return }
+        isFileMissing = true
+        refreshPage()
+        notify(Notice.removed)
+        onChange?()
+    }
+
+    // MARK: - Settings
+
+    private func settingsChanged() {
+        guard !isStopped, hasRendered else { return }
+        if settings.themeID != shownThemeID {
+            shownThemeID = settings.themeID
+            page?.setTheme(id: shownThemeID)
+        }
+        if settings.alwaysLoadRemoteImages != shownAlwaysLoad {
+            shownAlwaysLoad = settings.alwaysLoadRemoteImages
+            refreshPage()
+        }
+    }
+
+    // MARK: - Ticks
+
+    public func toggle(task index: Int) {
+        guard !isStopped, document.tasks.indices.contains(index) else { return }
+        tick(document.tasks[index])
+    }
+
+    /// Ticks `task` as the document last showed it, shows the result and registers its undo.
+    private func tick(_ task: TaskItem) {
+        let result: ToggleResult
+        do {
+            result = try environment.toggle(task.reference, url)
+        } catch {
+            Self.log.notice("Tick refused (\(String(describing: error), privacy: .public)) for \(self.url.path, privacy: .private)")
+            tickFailed(error)
+            return
+        }
+        // Seen first, then reloaded: a change by someone else in between is still reported.
+        identity = result.identity
+        watcher?.markSeen(result.identity)
+
+        guard let loaded = loadForReload() else { return }
+        let ticked = loaded.document.tasks.first {
+            $0.index == task.index && $0.line == task.line && $0.isChecked == result.isChecked
+        }
+        showTick(of: task.index, isChecked: result.isChecked, in: loaded.document)
+        if let ticked {
+            registerUndo(UndoEntry(lineText: ticked.lineText, line: ticked.line, index: ticked.index),
+                         isChecked: result.isChecked)
+        }
+    }
+
+    /// Shows the document as it is after a tick. When that differs from what the page shows only
+    /// by the ticked box, the page's box is set and nothing else is sent, so a long list is not
+    /// replaced and keyboard focus stays where it is. Anything else is patched as for a reload.
+    private func showTick(of index: Int, isChecked: Bool, in newDocument: Document) {
+        guard hasRendered, !isFileMissing, let page else {
+            adopt(newDocument)
+            return
+        }
+        var expected = document
+        expected.tasks[index].isChecked = isChecked
+        let rendered = render(newDocument)
+        guard rendered.chunks == render(expected).chunks else {
+            adopt(newDocument)
+            return
+        }
+        document = newDocument
+        shown = rendered.chunks
+        page.setChecked(task: index, isChecked)
+        onChange?()
+    }
+
+    private func tickFailed(_ error: ToggleError) {
+        switch error {
+        case .fileChanged:
+            // A failed reload has said why already.
+            if reload() { notify(Notice.changedNothingTicked) }
+        case .fileMissing: notify(Notice.missing)
+        case .notWritable: notify(Notice.readOnly)
+        case .notUTF8, .notAFile: notify(Notice.cannotTick)
+        }
+    }
+
+    // MARK: - Undo
+
+    public func undoTick() { undoManager.undo() }
+    public func redoTick() { undoManager.redo() }
+
+    /// Registers the way back from a tick that left the task `isChecked`. Registered during an
+    /// undo it lands on the redo stack, named for the action it redoes.
+    private func registerUndo(_ entry: UndoEntry, isChecked: Bool) {
+        undoManager.registerUndo(withTarget: self) { session in session.reverse(entry) }
+        let isTickAction = undoManager.isUndoing ? !isChecked : isChecked
+        undoManager.setActionName(isTickAction ? "Tick" : "Untick")
+    }
+
+    /// Finds the task the entry describes in the file as it is now and ticks it back. If it is not
+    /// there, nothing is written and the entry is dropped.
+    private func reverse(_ entry: UndoEntry) {
+        guard !isStopped else { return }
+        reload()
+        guard let task = task(matching: entry) else {
+            notify(Notice.couldNotUndo)
+            return
+        }
+        tick(task)
+    }
+
+    /// The task whose line reads exactly as the entry's, preferring its index, then its line,
+    /// then the nearest line.
+    private func task(matching entry: UndoEntry) -> TaskItem? {
+        let candidates = document.tasks.filter { $0.lineText == entry.lineText }
+        return candidates.first { $0.index == entry.index }
+            ?? candidates.first { $0.line == entry.line }
+            ?? candidates.min { abs($0.line - entry.line) < abs($1.line - entry.line) }
+    }
+
+    // MARK: - Scrolling and positions
+
+    private func scrolled(to position: SavedPosition, heading: Int?) {
+        if heading != currentHeading {
+            currentHeading = heading
+            onChange?()
+        }
+        guard hasRestoredPosition else { return }
+        latestPosition = position
+        if let last = lastSaveTime, ContinuousClock.now - last < positionSaveInterval {
+            scheduleSave(at: last + positionSaveInterval)
+        } else {
+            savePosition()
+        }
+    }
+
+    private func scheduleSave(at deadline: ContinuousClock.Instant) {
+        guard pendingSave == nil else { return }
+        pendingSave = Task { @MainActor [weak self] in
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            guard let self, !Task.isCancelled, !isStopped else { return }
+            pendingSave = nil
+            savePosition()
+        }
+    }
+
+    /// Saves the last position the page reported, if it has not been saved already.
+    private func savePosition() {
+        guard !isStopped, hasRestoredPosition, let position = latestPosition else { return }
+        lastSaveTime = .now
+        guard position != lastSavedPosition else { return }
+        positions.save(position, for: url)
+        lastSavedPosition = position
+    }
+}
