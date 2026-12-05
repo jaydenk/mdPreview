@@ -145,10 +145,12 @@ private final class HighlightCalls: Sendable {
     private(set) var loads = 0
     private(set) var toggles = 0
     var failLoads = false
+    /// Runs straight after a successful tick, before the session reads the file back.
+    var afterToggle: (() -> Void)?
     private(set) var changes = 0
 
     init(_ bytes: Data, name: String = "doc.md", highlighter: Highlighter = sharedHighlighter,
-         documentByteLimit: Int = HighlightCache.maximumDocumentBytes,
+         documentByteLimit: Int = HighlightCache.maximumDocumentBytes, highlightTimeout: Duration = .seconds(30),
          positionSaveInterval: Duration = .seconds(1), savedPosition: SavedPosition? = nil) throws
     {
         folder = FileManager.default.temporaryDirectory
@@ -160,7 +162,8 @@ private final class HighlightCalls: Sendable {
         settings = AppSettings(defaults: defaults)
         positions = PositionStore(fileURL: folder.appending(path: "support/positions.json"))
         if let savedPosition { positions.save(savedPosition, for: file) }
-        highlights = HighlightCache(highlighter: highlighter, documentByteLimit: documentByteLimit)
+        highlights = HighlightCache(
+            highlighter: highlighter, documentByteLimit: documentByteLimit, timeout: highlightTimeout)
 
         let environment = DocumentSession.Environment(
             load: { [unowned self] url throws(LoadError) -> LoadedDocument in
@@ -171,7 +174,9 @@ private final class HighlightCalls: Sendable {
             },
             toggle: { [unowned self] task, url throws(ToggleError) -> ToggleResult in
                 toggles += 1
-                return try TaskToggler.toggle(task, at: url)
+                let result = try TaskToggler.toggle(task, at: url)
+                afterToggle?()
+                return result
             },
             writeClipboard: { [unowned self] in clipboard.append($0) },
             open: { [unowned self] in opened.append($0) })
@@ -508,6 +513,46 @@ private let tasksText = """
         try harness.expectPageMatchesFile()
     }
 
+    @Test func tickWithAnOutsideEditElsewherePatchesThePage() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+
+        // The tick succeeds, then a paragraph changes before the session reads the file back.
+        harness.afterToggle = { [file = harness.file] in
+            let text = String(decoding: try! Data(contentsOf: file), as: UTF8.self)
+            try! Data(text.replacingOccurrences(of: "After.", with: "After, edited.").utf8).write(to: file)
+        }
+        harness.session.toggle(task: 0)
+
+        let text = String(decoding: try harness.bytes(), as: UTF8.self)
+        #expect(text.contains("- [x] one"))
+        #expect(text.contains("After, edited."))
+        #expect(harness.page.patches(since: mark).count == 1)
+        #expect(!harness.page.events(since: mark).contains { if case .checked = $0 { true } else { false } })
+        #expect(harness.undoManager.canUndo)
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func failedReadAfterATickShowsTheBoxAndReadsAgain() async throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        harness.afterToggle = { [unowned harness] in harness.failLoads = true }
+
+        harness.session.toggle(task: 0)
+        #expect(harness.page.events(since: mark) == [.notice("Could not read the file."), .checked(task: 0, true)])
+        #expect(!harness.undoManager.canUndo)
+
+        // The retry reads the file once it can be read again.
+        harness.failLoads = false
+        let expected = try DocumentLoader.load(harness.file).document
+        #expect(await harness.page.conditions.wait { harness.session.document == expected })
+        try harness.expectPageMatchesFile()
+    }
+
     // MARK: Undo
 
     @Test func undoReversesATickThroughTheCheckedWrite() throws {
@@ -591,18 +636,36 @@ private let tasksText = """
         try harness.expectPageMatchesFile()
     }
 
-    @Test func undoPrefersTheStoredIndexAmongIdenticalLines() throws {
+    @Test func undoWithIdenticalLinesAndNoOutsideChangeUnticksTheRightOne() throws {
+        let harness = try Harness("- [x] same\n- [ ] same\n")
+        defer { harness.cleanUp() }
+        harness.open()
+        harness.session.toggle(task: 1)
+        #expect(try harness.bytes() == Data("- [x] same\n- [x] same\n".utf8))
+
+        harness.session.undoTick()
+        #expect(try harness.bytes() == Data("- [x] same\n- [ ] same\n".utf8))
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func undoWithIdenticalLinesAfterAnOutsideChangeRefuses() throws {
         let harness = try Harness("- [x] same\n- [ ] same\n")
         defer { harness.cleanUp() }
         harness.open()
         harness.session.toggle(task: 1)
 
-        // Text between the two moves the ticked task far from its old line, while the other
-        // identical task stays next to it.
-        let moved = "- [x] same\n\nText.\n\nMore text.\n\n- [x] same\n"
-        try harness.write(moved)
+        // Two lines now read "- [x] same" in a changed document: they cannot be told apart.
+        let changed = "- [ ] new\n- [x] same\n- [x] same\n"
+        try harness.write(changed)
+        let mark = harness.page.mark
+        let toggles = harness.toggles
         harness.session.undoTick()
-        #expect(try harness.bytes() == Data("- [x] same\n\nText.\n\nMore text.\n\n- [ ] same\n".utf8))
+
+        #expect(harness.page.notices(since: mark) == ["Could not undo: the file changed."])
+        #expect(try harness.bytes() == Data(changed.utf8))
+        #expect(harness.toggles == toggles)
+        #expect(!harness.undoManager.canUndo)
+        #expect(!harness.undoManager.canRedo)
         try harness.expectPageMatchesFile()
     }
 
@@ -733,6 +796,38 @@ private let tasksText = """
         #expect(patch.remove == 1)
         #expect(patch.insert.count == 1)
         #expect(patch.insert.first?.contains("tok-") == true)
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func arrivalsInOneTurnCauseOneRerender() async throws {
+        let calls = HighlightCalls()
+        let highlighter = Highlighter(makePerformer: {
+            { request in
+                calls.record()
+                return [HighlightToken(kind: "keyword", text: request.code)]
+            }
+        })
+        let text = "```swift\nlet a = 1\n```\n\n```swift\nlet b = 2\n```\n\n```swift\nlet c = 3\n```\n"
+        // The limit stops the session asking itself, so the test decides when tokens arrive.
+        let harness = try Harness(text, highlighter: highlighter, documentByteLimit: 1)
+        defer { harness.cleanUp() }
+        harness.open()
+        let keys = ["let a = 1\n", "let b = 2\n", "let c = 3\n"].map { CodeKey(language: "swift", text: $0) }
+        var arrived = 0
+        harness.highlights.request(keys) { arrived += 1; harness.page.conditions.changed() }
+        #expect(await harness.page.conditions.wait { arrived == 3 })
+        #expect(calls.total == 3)
+
+        let mark = harness.page.mark
+        let renders = harness.session.renderCount
+        harness.session.highlightArrived()
+        harness.session.highlightArrived()
+        harness.session.highlightArrived()
+        #expect(harness.page.events(since: mark).isEmpty)
+
+        #expect(await harness.page.waitForPatch(since: mark))
+        #expect(harness.page.patches(since: mark).count == 1)
+        #expect(harness.session.renderCount == renders + 1)
         try harness.expectPageMatchesFile()
     }
 
@@ -890,12 +985,26 @@ private let tasksText = """
     }
 
     @Test func nothingArrivesAfterStop() async throws {
-        let harness = try Harness("Intro.\n\n```swift\nlet late = true\n```\n")
+        let calls = HighlightCalls()
+        let gate = EngineGate()
+        let highlighter = Highlighter(makePerformer: {
+            { request in
+                calls.record()
+                gate.wait()
+                return [HighlightToken(kind: "keyword", text: request.code)]
+            }
+        })
+        let harness = try Harness("Intro.\n\n```swift\nlet late = true\n```\n", highlighter: highlighter)
         defer { harness.cleanUp() }
         harness.open()
+        // The block is with the engine, so its arrival is pending when the session stops.
+        #expect(await eventually { calls.total == 1 })
         harness.session.stop()
         let mark = harness.page.mark
 
+        gate.open()
+        let key = CodeKey(language: "swift", text: "let late = true\n")
+        #expect(await eventually { harness.highlights.tokens(for: key) != nil })
         try harness.write("Changed after stop.\n")
         harness.settings.themeID = "builtin:github"
         harness.session.handle(.ready)

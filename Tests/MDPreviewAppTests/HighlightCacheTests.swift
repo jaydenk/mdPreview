@@ -25,6 +25,25 @@ private func standInHighlighter(_ calls: Calls) -> Highlighter {
     })
 }
 
+/// A gate a stand-in engine blocks on until the test opens it. A semaphore, because the worker
+/// thread waits synchronously.
+final class EngineGate: Sendable {
+    private let semaphore = DispatchSemaphore(value: 0)
+    func open() { semaphore.signal() }
+    func wait() { semaphore.wait() }
+}
+
+/// Polls until `condition` holds, for up to 20 seconds, for state nothing announces (the
+/// highlighter's availability changes on its own thread).
+@MainActor func eventually(_ condition: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(20)
+    while ContinuousClock.now < deadline {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return condition()
+}
+
 /// Collects `onArrival` calls and lets a test wait for a number of them.
 @MainActor private final class Arrivals {
     private(set) var count = 0
@@ -121,5 +140,41 @@ private func standInHighlighter(_ calls: Calls) -> Highlighter {
         #expect(HighlightCache.maximumDocumentBytes == 2 * 1024 * 1024)
         #expect(cache.documentByteLimit == HighlightCache.maximumDocumentBytes)
         #expect(HighlightCache(highlighter: standInHighlighter(Calls()), documentByteLimit: 10).documentByteLimit == 10)
+    }
+
+    @Test func aBlockDroppedWhileTheHighlighterWasUnavailableIsTriedAgainLater() async {
+        let calls = Calls()
+        let gate = EngineGate()
+        let highlighter = Highlighter(makePerformer: {
+            { request in
+                calls.record(request.code)
+                if request.code == "slow" { gate.wait() }
+                return [HighlightToken(kind: "keyword", text: request.code)]
+            }
+        })
+        let cache = HighlightCache(highlighter: highlighter, timeout: .milliseconds(200))
+        let ignored = Arrivals()
+
+        // "slow" overruns its deadline: it is remembered as failed and the highlighter becomes
+        // unavailable until the engine finishes it.
+        cache.request([key("slow"), key("later")]) { ignored.arrived() }
+        #expect(await eventually { calls.count("slow") == 1 && !highlighter.isAvailable })
+        let early = Arrivals()
+        cache.request([key("later")]) { early.arrived() }
+        // The queued "later" is dropped, callbacks and all, while the highlighter is unavailable.
+        #expect(await eventually { cache.pendingCallbackCount == 0 })
+
+        gate.open()
+        #expect(await eventually { highlighter.isAvailable })
+        let late = Arrivals()
+        cache.request([key("later"), key("slow")]) { late.arrived() }
+        #expect(await late.wait(for: 1))
+        #expect(cache.tokens(for: key("later")) != nil)
+        #expect(cache.tokens(for: key("slow")) == nil)
+        #expect(calls.count("slow") == 1)
+        #expect(calls.count("later") == 1)
+        #expect(early.count == 0)
+        #expect(ignored.count == 0)
+        #expect(cache.pendingCallbackCount == 0)
     }
 }

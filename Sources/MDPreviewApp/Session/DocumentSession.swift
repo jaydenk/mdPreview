@@ -104,12 +104,22 @@ import os
     private var lastSaveTime: ContinuousClock.Instant?
     private var pendingSave: Task<Void, Never>?
 
-    /// What an undo (or redo) looks for: the task's line as the tick left it, and where it was.
+    /// What an undo (or redo) looks for: the task's line as the tick left it, its index, and the
+    /// version of the document the tick left.
     private struct UndoEntry {
         var lineText: String
-        var line: Int
         var index: Int
+        var documentVersion: Int
     }
+
+    /// Increases every time `document` changes, so an undo can tell whether the document is still
+    /// the one its tick left.
+    private var documentVersion = 0
+    /// Set while a re-render for newly arrived highlighting is scheduled, so arrivals close
+    /// together cause one re-render.
+    private var isHighlightRefreshScheduled = false
+    /// Counts renders (for tests and diagnostics).
+    private(set) var renderCount = 0
 
     /// `positionSaveInterval` is how often, at most, a scroll position is saved; tests shorten it.
     init(url: URL, loaded: LoadedDocument, page: any PageSink, settings: AppSettings,
@@ -220,6 +230,7 @@ import os
     // MARK: - Rendering
 
     private func render(_ document: Document) -> RenderedDocument {
+        renderCount += 1
         let highlights = highlights
         return HTMLRenderer.render(document, options: RenderOptions(
             allowRemoteImages: allowsRemoteImages,
@@ -284,9 +295,17 @@ import os
         highlights.request(new) { [weak self] in self?.highlightArrived() }
     }
 
-    private func highlightArrived() {
-        guard !isStopped else { return }
-        refreshPage()
+    /// Tokens for one of this document's code blocks have arrived. Arrivals in the same turn of
+    /// the main actor cause one re-render.
+    func highlightArrived() {
+        guard !isStopped, !isHighlightRefreshScheduled else { return }
+        isHighlightRefreshScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            isHighlightRefreshScheduled = false
+            guard !isStopped else { return }
+            refreshPage()
+        }
     }
 
     // MARK: - Watching and reloading
@@ -356,7 +375,10 @@ import os
         let wasMissing = isFileMissing
         let wasValidUTF8 = document.isValidUTF8
         guard newDocument != document || wasMissing else { return }
-        if newDocument != document { requestedHighlights.removeAll() }
+        if newDocument != document {
+            requestedHighlights.removeAll()
+            documentVersion += 1
+        }
         isFileMissing = false
         document = newDocument
         refreshPage()
@@ -407,22 +429,30 @@ import os
         identity = result.identity
         watcher?.markSeen(result.identity)
 
-        guard let loaded = loadForReload() else { return }
+        guard let loaded = loadForReload() else {
+            // The file has changed even though it could not be read back: show the box as the
+            // tick left it, and try reading again. No undo is registered without the new line.
+            if hasRendered, !isFileMissing { page?.setChecked(task: task.index, result.isChecked) }
+            scheduleReload()
+            return
+        }
         let ticked = loaded.document.tasks.first {
             $0.index == task.index && $0.line == task.line && $0.isChecked == result.isChecked
         }
         showTick(of: task.index, isChecked: result.isChecked, in: loaded.document)
         if let ticked {
-            registerUndo(UndoEntry(lineText: ticked.lineText, line: ticked.line, index: ticked.index),
+            registerUndo(UndoEntry(lineText: ticked.lineText, index: ticked.index, documentVersion: documentVersion),
                          isChecked: result.isChecked)
         }
     }
 
     /// Shows the document as it is after a tick. When that differs from what the page shows only
     /// by the ticked box, the page's box is set and nothing else is sent, so a long list is not
-    /// replaced and keyboard focus stays where it is. Anything else is patched as for a reload.
+    /// replaced and keyboard focus stays where it is. Anything else is patched as for a reload,
+    /// including the case where the page no longer shows a render of the old model (the shared
+    /// highlight cache may have dropped tokens it was rendered with).
     private func showTick(of index: Int, isChecked: Bool, in newDocument: Document) {
-        guard hasRendered, !isFileMissing, let page else {
+        guard hasRendered, !isFileMissing, let page, render(document).chunks == shown else {
             adopt(newDocument)
             return
         }
@@ -434,6 +464,7 @@ import os
             return
         }
         document = newDocument
+        documentVersion += 1
         shown = rendered.chunks
         page.setChecked(task: index, isChecked)
         onChange?()
@@ -475,13 +506,18 @@ import os
         tick(task)
     }
 
-    /// The task whose line reads exactly as the entry's, preferring its index, then its line,
-    /// then the nearest line.
+    /// The task the entry describes. In the document the tick left, that is the task at its index,
+    /// if its line still reads the same. Once the document has changed, it is the one task whose
+    /// line reads exactly as the entry's; none, or several (identical lines cannot be told
+    /// apart), is no task.
     private func task(matching entry: UndoEntry) -> TaskItem? {
+        if documentVersion == entry.documentVersion {
+            guard document.tasks.indices.contains(entry.index) else { return nil }
+            let task = document.tasks[entry.index]
+            return task.lineText == entry.lineText ? task : nil
+        }
         let candidates = document.tasks.filter { $0.lineText == entry.lineText }
-        return candidates.first { $0.index == entry.index }
-            ?? candidates.first { $0.line == entry.line }
-            ?? candidates.min { abs($0.line - entry.line) < abs($1.line - entry.line) }
+        return candidates.count == 1 ? candidates[0] : nil
     }
 
     // MARK: - Scrolling and positions

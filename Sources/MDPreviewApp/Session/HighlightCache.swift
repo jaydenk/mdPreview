@@ -19,6 +19,7 @@ import MDPreviewCore
 
     private let highlighter: Highlighter
     private let capacity: Int
+    private let timeout: Duration
     private var entries: [CodeKey: [HighlightToken]] = [:]
     /// Keys in `entries`, oldest first.
     private var order: [CodeKey] = []
@@ -29,11 +30,17 @@ import MDPreviewCore
     private var waiting: [CodeKey: [@MainActor () -> Void]] = [:]
     private var worker: Task<Void, Never>?
 
-    init(highlighter: Highlighter, capacity: Int = 400, documentByteLimit: Int = HighlightCache.maximumDocumentBytes) {
+    /// `timeout` is how long one block may take; tests change it.
+    init(highlighter: Highlighter, capacity: Int = 400, documentByteLimit: Int = HighlightCache.maximumDocumentBytes,
+         timeout: Duration = Highlighter.defaultTimeout) {
         self.highlighter = highlighter
         self.capacity = max(capacity, 0)
         self.documentByteLimit = documentByteLimit
+        self.timeout = timeout
     }
+
+    /// The arrival callbacks not yet called (for tests).
+    var pendingCallbackCount: Int { waiting.values.reduce(0) { $0 + $1.count } }
 
     func tokens(for key: CodeKey) -> [HighlightToken]? {
         entries[key]
@@ -43,6 +50,8 @@ import MDPreviewCore
     /// each of them whose tokens arrive. A key already queued by someone else is not queued again;
     /// `onArrival` is called for it too.
     func request(_ keys: [CodeKey], onArrival: @escaping @MainActor () -> Void) {
+        // Nothing can be highlighted until the overrunning call finishes; a later request asks again.
+        guard highlighter.isAvailable else { return }
         for key in keys where entries[key] == nil && !failed.contains(key) {
             if var callbacks = waiting[key] {
                 callbacks.append(onArrival)
@@ -58,22 +67,21 @@ import MDPreviewCore
     private func startWorker() {
         guard worker == nil, !queue.isEmpty else { return }
         worker = Task { [weak self] in
-            while let key = self?.nextKey() {
-                guard let highlighter = self?.highlighter, highlighter.isAvailable else {
-                    self?.dropQueue()
+            // Availability is checked before a key is taken, so a dropped key never keeps its
+            // callbacks waiting.
+            while let self, !queue.isEmpty {
+                guard highlighter.isAvailable else {
+                    dropQueue()
                     break
                 }
-                let tokens = await highlighter.highlight(key.text, language: key.language)
-                self?.finish(key, tokens: tokens)
+                let key = queue.removeFirst()
+                let tokens = await highlighter.highlight(key.text, language: key.language, timeout: timeout)
+                finish(key, tokens: tokens)
             }
             // The loop ends only on an empty queue, with no suspension since it was found empty,
             // so no request can have queued anything in between.
             self?.worker = nil
         }
-    }
-
-    private func nextKey() -> CodeKey? {
-        queue.isEmpty ? nil : queue.removeFirst()
     }
 
     private func finish(_ key: CodeKey, tokens: [HighlightToken]?) {
