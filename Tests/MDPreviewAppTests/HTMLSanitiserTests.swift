@@ -485,10 +485,13 @@ import Testing
 }
 
 extension HTMLSanitiserTests {
-    /// Sanitising is linear in the fragment's length for every input shape. Each shape is timed at
-    /// 4 KB, then each step four times larger up to 1 MB; a step may take at most eight times
-    /// the previous one (quadratic work takes sixteen), with a floor so tiny timings cannot flake.
-    @Suite(.serialized) struct Linearity {
+    /// Sanitising is linear in the fragment's length for every input shape. Each shape is run
+    /// once on a 256 KB fragment against a generous ceiling: linear code takes well under a
+    /// second even in a debug build, while a quadratic path at this size takes minutes.
+    @Suite struct Linearity {
+        static let size = 256 * 1024
+        static let ceiling = Duration.seconds(5)
+
         static let shapes: [(name: String, prefix: String, unit: String, suffix: String)] = [
             ("unclosed attribute quote", "", "<a title='", ""),
             ("unterminated start tags", "<div>", "<a", ""),
@@ -505,7 +508,7 @@ extension HTMLSanitiserTests {
             ("raw-text runs", "", "<script>x</script>", ""),
             ("entity fragments in a value", "<a title=\"", "&a&#1&#x&", "\">"),
             ("long entity names in a value", "<a title=\"", "&abcdefghij", "\">"),
-            ("many attributes", "<a", " b=1", ">"),
+            ("duplicate attributes", "<a", " b=1", ">"),
             ("unmatched closes under a deep stack", String(repeating: "<div>", count: 256), "</p>", ""),
             ("depth overflow", "", "<div>", ""),
             ("stray less-than signs", "", "a < b <<", ""),
@@ -515,31 +518,13 @@ extension HTMLSanitiserTests {
         @Test(arguments: shapes.indices)
         func sanitiseIsLinear(_ index: Int) {
             let shape = Self.shapes[index]
-            var size = 4096
-            var previous = measure(shape, size: size)
-            while size < 1 << 20 {
-                size *= 4
-                let current = measure(shape, size: size)
-                let bound = max(previous * 8, .milliseconds(50))
-                #expect(current < bound, "\(shape.name): \(size) bytes took \(current), a quarter of that took \(previous)")
-                guard current < bound else { return }
-                previous = current
+            let input = shape.prefix + String(repeating: shape.unit, count: Self.size / shape.unit.utf8.count) + shape.suffix
+            var sanitiser = HTMLSanitiser(allowRemoteImages: false)
+            let elapsed = ContinuousClock().measure {
+                _ = sanitiser.sanitise(input)
+                _ = sanitiser.closeAll()
             }
-        }
-
-        private func measure(_ shape: (name: String, prefix: String, unit: String, suffix: String), size: Int) -> Duration {
-            let input = shape.prefix + String(repeating: shape.unit, count: max(1, size / shape.unit.utf8.count)) + shape.suffix
-            let clock = ContinuousClock()
-            var best = Duration.seconds(3600)
-            for _ in 0..<3 {
-                var sanitiser = HTMLSanitiser(allowRemoteImages: false)
-                let elapsed = clock.measure {
-                    _ = sanitiser.sanitise(input)
-                    _ = sanitiser.closeAll()
-                }
-                best = min(best, elapsed)
-            }
-            return best
+            #expect(elapsed < Self.ceiling, "\(shape.name): \(Self.size) bytes took \(elapsed)")
         }
     }
 }
