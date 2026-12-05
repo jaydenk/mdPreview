@@ -15,8 +15,8 @@ extension PageMessage {
         case "ready":
             self = .ready
         case "toggle":
-            guard let task = Self.index(fields["task"]) else { return nil }
-            self = .toggle(task: task)
+            guard let task = Self.index(fields["task"]), let revision = Self.index(fields["revision"]) else { return nil }
+            self = .toggle(task: task, revision: revision)
         case "copy":
             guard let text = fields["text"] as? String else { return nil }
             self = .copy(text)
@@ -65,6 +65,8 @@ public final class DocumentPage: NSObject, PageSink {
     var onMessage: ((PageMessage) -> Void)?
     /// The raw `href` of a clicked link.
     var onLink: ((String) -> Void)?
+    /// Called when the web content process ends; the page is blank and must be recreated.
+    var onTerminate: (() -> Void)?
 
     /// The context-menu items kept: WebKit's identifiers for Copy, Look Up and Share.
     static let keptMenuItems: Set<NSUserInterfaceItemIdentifier> = [
@@ -78,6 +80,7 @@ public final class DocumentPage: NSObject, PageSink {
 
     private let schemeHandler: SchemeHandler
     private var isReady = false
+    private var loadRequested = false
     private var hasStartedLoading = false
     private var queued: [(body: String, arguments: [String: Any])] = []
 
@@ -103,6 +106,9 @@ public final class DocumentPage: NSObject, PageSink {
 
     /// Loads the shell. Only the first call has any effect.
     func load() {
+        // A second load, even one the navigation policy refuses, would stop the first.
+        guard !loadRequested else { return }
+        loadRequested = true
         webView.load(URLRequest(url: ResourceServer.shellURL))
     }
 
@@ -131,6 +137,7 @@ public final class DocumentPage: NSObject, PageSink {
             "lines": patch.lines,
             "firstTasks": patch.firstTasks,
             "firstHeadings": patch.firstHeadings,
+            "revision": patch.revision,
         ] as [String: Any]])
     }
 
@@ -244,6 +251,7 @@ extension DocumentPage: WKNavigationDelegate, WKUIDelegate {
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         Self.log.error("The page's web content process ended")
+        onTerminate?()
     }
 }
 

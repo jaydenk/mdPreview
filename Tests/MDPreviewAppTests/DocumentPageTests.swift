@@ -49,6 +49,82 @@ import WebKit
         #expect(try await harness.jsString("return typeof window.mdp") == "object")
     }
 
+    @Test func loadTwiceBeforeReadyStartsOneNavigation() async throws {
+        let h = try await WebHarness.make(load: false)
+        defer { h.close() }
+        h.page.load()
+        h.page.load()
+        try await h.nextMessage(from: 0) { $0 == .ready }
+        try await h.render(Self.blocks(["Text"]))
+        try await h.js("await new Promise(r => setTimeout(r, 300))")
+        #expect(h.messages.filter { $0 == .ready }.count == 1)
+        #expect(try await h.jsString("return document.querySelector('#doc').textContent") == "Text")
+    }
+
+    @Test func contentProcessEndingIsReported() async throws {
+        let h = try await WebHarness.make(load: false)
+        defer { h.close() }
+        var ended = 0
+        h.page.onTerminate = { ended += 1 }
+        h.page.webViewWebContentProcessDidTerminate(h.page.webView)
+        #expect(ended == 1)
+    }
+
+    @Test func pageIsReleased() async throws {
+        weak var released: DocumentPage?
+        weak var view: WKWebView?
+        do {
+            let h = try await WebHarness.make()
+            try await h.render(Self.blocks(["# Title", "- [ ] t"]))
+            h.page.setTheme(id: "x")
+            _ = try await h.js("return 1")
+            released = h.page
+            view = h.page.webView
+            h.close()
+        }
+        // Nothing announces a release; WebKit lets go of the view once its pending work drains.
+        let clock = ContinuousClock()
+        let deadline = clock.now + WebHarness.timeout
+        while (released != nil || view != nil) && clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(released == nil)
+        #expect(view == nil)
+    }
+
+    @Test func emptyDocumentIsShown() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["# Title", "- [ ] t"]))
+            let start = h.messages.count
+            try await h.render("")
+            #expect(try await h.jsInt("return document.querySelectorAll('#doc > section').length") == 0)
+            guard case .scroll(let position, let heading) = h.messages[start] else { Issue.record("no report"); return }
+            #expect(position.line == 0)
+            #expect(heading == nil)
+            try await h.key("Tab")
+            try await h.key("Tab", option: true)
+            #expect(try await h.jsString(Self.focused) == "none")
+        }
+    }
+
+    @Test func malformedPatchIsRefusedBeforeTouchingThePage() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["One", "Two"]))
+            for bad in [
+                "{keep: 0, remove: 2, insert: ['<p>a</p>', '<p>b</p>'], lines: [3, 1], firstTasks: [0, 0], firstHeadings: [0, 0], revision: 0}",
+                "{keep: 0, remove: 2, insert: ['<p>a</p>', '<p>b</p>'], lines: [1, 3], firstTasks: [1, 0], firstHeadings: [0, 0], revision: 0}",
+                "{keep: 0, remove: 2, insert: ['<p>a</p>', '<p>b</p>'], lines: [1, 3], firstTasks: [0, 0], firstHeadings: [-1, 0], revision: 0}",
+                "{keep: 0, remove: 2, insert: ['<p>a</p>'], lines: [1, 3], firstTasks: [0, 0], firstHeadings: [0, 0], revision: 0}",
+            ] {
+                #expect(try await h.jsBool("try { mdp.apply(\(bad)); return false; } catch (e) { return e instanceof TypeError; }"), "\(bad)")
+                #expect(try await h.jsString("return document.querySelector('#doc').textContent") == "OneTwo")
+            }
+            // The same shape with sound arrays is accepted.
+            try await h.js("mdp.apply({keep: 0, remove: 2, insert: ['<p>a</p>', '<p>b</p>'], lines: [1, 3], firstTasks: [0, 0], firstHeadings: [0, 0], revision: 0})")
+            #expect(try await h.jsString("return document.querySelector('#doc').textContent") == "ab")
+        }
+    }
+
     // MARK: Patches
 
     @Test func applyBuildsOneSectionPerChunk() async throws {
@@ -103,7 +179,7 @@ import WebKit
             #expect(try await h.jsString(Self.focused) == "the task")
             let before = h.messages.count
             try await h.js("document.querySelector('input[aria-label=\"the task\"]').click()")
-            #expect(try await h.nextMessage(from: before) { if case .toggle = $0 { true } else { false } } == .toggle(task: 1))
+            #expect(try await h.nextMessage(from: before) { if case .toggle = $0 { true } else { false } } == .toggle(task: 1, revision: 0))
 
             // Removing the empty chunk.
             try await h.render(Self.blocks(["- [ ] new", "Before", "- [ ] the task", "# After"] + tail))
@@ -118,7 +194,7 @@ import WebKit
             try await h.render(Self.blocks(["- [ ] zero\n- [x] one"]))
             let start = h.messages.count
             try await h.js("document.querySelectorAll('#doc input')[1].click()")
-            #expect(try await h.nextMessage(from: start) { if case .toggle = $0 { true } else { false } } == .toggle(task: 1))
+            #expect(try await h.nextMessage(from: start) { if case .toggle = $0 { true } else { false } } == .toggle(task: 1, revision: 0))
             #expect(try await h.jsBool("return document.querySelectorAll('#doc input')[1].checked"))
             #expect(try await h.jsBool("return !document.querySelectorAll('#doc input')[0].checked"))
         }
@@ -149,7 +225,28 @@ import WebKit
             #expect(try await h.jsString("return document.querySelector('input[aria-label=\"b\"]').mdpTag") == "old")
             let start = h.messages.count
             try await h.js("document.querySelector('input[aria-label=\"b\"]').click()")
-            #expect(try await h.nextMessage(from: start) { if case .toggle = $0 { true } else { false } } == .toggle(task: 2))
+            #expect(try await h.nextMessage(from: start) { if case .toggle = $0 { true } else { false } } == .toggle(task: 2, revision: 0))
+        }
+    }
+
+    @Test func toggleCarriesTheRevisionOfTheLastApply() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["- [ ] a"]), revision: 3)
+            try await h.render(Self.blocks(["- [ ] a", "More"]), revision: 7)
+            let start = h.messages.count
+            try await h.js("document.querySelector('#doc input').click()")
+            #expect(try await h.nextMessage(from: start) { if case .toggle = $0 { true } else { false } }
+                == .toggle(task: 0, revision: 7))
+            // A refused patch leaves the revision as it was.
+            #expect(try await h.jsBool("""
+                try { mdp.apply({keep: 2, remove: 0, insert: [], lines: [1, 3], firstTasks: [0, 1], firstHeadings: [0, 0],
+                    revision: -1}); return false; } catch (e) { return e instanceof TypeError; }
+                """))
+            let again = h.messages.count
+            try await h.key("Tab")
+            try await h.key(" ")
+            #expect(try await h.nextMessage(from: again) { if case .toggle = $0 { true } else { false } }
+                == .toggle(task: 0, revision: 7))
         }
     }
 
@@ -300,11 +397,55 @@ import WebKit
             #expect(try await h.jsString(Self.focused) == "Task 1")
             var start = h.messages.count
             #expect(try await h.key(" "))
-            #expect(try await h.nextMessage(from: start) { if case .toggle = $0 { true } else { false } } == .toggle(task: 1))
+            #expect(try await h.nextMessage(from: start) { if case .toggle = $0 { true } else { false } } == .toggle(task: 1, revision: 0))
             start = h.messages.count
             #expect(try await h.key("Enter"))
-            #expect(try await h.nextMessage(from: start) { if case .toggle = $0 { true } else { false } } == .toggle(task: 1))
+            #expect(try await h.nextMessage(from: start) { if case .toggle = $0 { true } else { false } } == .toggle(task: 1, revision: 0))
             #expect(try await h.jsBool("return !document.activeElement.checked"))
+        }
+    }
+
+    @Test func heldKeyOnACheckboxPostsOneToggle() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["- [ ] Task 0"]))
+            #expect(try await h.key("Tab"))
+            let start = h.messages.count
+            #expect(try await h.key(" "))
+            // Auto-repeats are swallowed, not acted on.
+            #expect(try await h.key(" ", repeating: true))
+            #expect(try await h.key("Enter", repeating: true))
+            // A marker toggle from a click shows every earlier message has arrived.
+            try await h.js("document.querySelector('#doc input').click()")
+            try await h.nextMessage(from: start + 1) { if case .toggle = $0 { true } else { false } }
+            let toggles = h.messages.dropFirst(start).filter { if case .toggle = $0 { true } else { false } }
+            #expect(toggles.count == 2)
+        }
+    }
+
+    /// A key event as AppKit delivers it.
+    static func keyEvent(_ type: NSEvent.EventType, window: NSWindow, isARepeat: Bool = false) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
+            with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ",
+            isARepeat: isARepeat, keyCode: 49))
+    }
+
+    @Test func realSpaceKeyOnAFocusedCheckboxPostsOneToggle() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["- [ ] Task 0", "Text"]))
+            #expect(try await h.key("Tab"))
+            #expect(h.window.makeFirstResponder(h.page.webView))
+            let start = h.messages.count
+            h.page.webView.keyDown(with: try Self.keyEvent(.keyDown, window: h.window))
+            h.page.webView.keyDown(with: try Self.keyEvent(.keyDown, window: h.window, isARepeat: true))
+            h.page.webView.keyDown(with: try Self.keyEvent(.keyDown, window: h.window, isARepeat: true))
+            h.page.webView.keyUp(with: try Self.keyEvent(.keyUp, window: h.window))
+            #expect(try await h.nextMessage(from: start) { if case .toggle = $0 { true } else { false } } == .toggle(task: 0, revision: 0))
+            // Let the key up and any activation it might cause run, then count.
+            try await h.js("await new Promise(r => setTimeout(r, 300))")
+            let toggles = h.messages.dropFirst(start).filter { if case .toggle = $0 { true } else { false } }
+            #expect(toggles.count == 1)
+            #expect(try await h.jsBool("return !document.querySelector('#doc input').checked"))
         }
     }
 
@@ -417,9 +558,17 @@ import WebKit
 
     @Test func hostileDocumentRunsNothing() async throws {
         try await Self.withPage { h in
+            try await h.js("""
+                window.mdpTestViolations = [];
+                document.addEventListener('securitypolicyviolation', (e) =>
+                    window.mdpTestViolations.push(e.violatedDirective + ' ' + e.blockedURI));
+                """)
             let document = try await h.render(try WebHarness.fixture("hostile"))
             try await h.js(Self.settle)
             #expect(try await h.jsBool("return window.__pwned === undefined"))
+            // The sanitiser, not the policy, is what stops these: nothing was even attempted.
+            #expect(try await h.jsString("return window.mdpTestViolations.join('; ')") == "")
+            #expect(try await h.jsInt("return document.querySelectorAll('#doc :is(script, iframe, object, embed, style, link)').length") == 0)
             #expect(try await h.jsInt("return document.querySelectorAll('#doc script').length") == 0)
             #expect(h.network.fetched.withLock { $0 }.isEmpty)
             // The rest of the page still renders.

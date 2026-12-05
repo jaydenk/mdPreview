@@ -25,6 +25,11 @@ private struct SplitMix64: RandomNumberGenerator {
 }
 
 @Suite struct PagePatchTests {
+    @Test func revisionStartsAtZero() throws {
+        let patch = try #require(PagePatch.between([], chunks(["a"])))
+        #expect(patch.revision == 0)
+    }
+
     @Test func identicalListsGiveNil() {
         let list = chunks(["a", "b", "c"])
         #expect(PagePatch.between(list, list) == nil)

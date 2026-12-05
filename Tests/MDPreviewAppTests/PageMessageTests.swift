@@ -11,10 +11,10 @@ import Testing
     }
 
     @Test func toggleDecodes() {
-        #expect(PageMessage(body: ["type": "toggle", "task": 3]) == .toggle(task: 3))
-        #expect(PageMessage(body: ["type": "toggle", "task": 0]) == .toggle(task: 0))
+        #expect(PageMessage(body: ["type": "toggle", "task": 3, "revision": 0]) == .toggle(task: 3, revision: 0))
+        #expect(PageMessage(body: ["type": "toggle", "task": 0, "revision": 12]) == .toggle(task: 0, revision: 12))
         // JavaScript numbers arrive as doubles; a whole one is an index.
-        #expect(PageMessage(body: ["type": "toggle", "task": 7.0]) == .toggle(task: 7))
+        #expect(PageMessage(body: ["type": "toggle", "task": 7.0, "revision": 2.0]) == .toggle(task: 7, revision: 2))
     }
 
     @Test func copyDecodes() {
@@ -52,14 +52,23 @@ import Testing
         ["type": "eval"] as Any,
         // toggle: missing, wrong type, negative, fractional, huge, non-finite, boolean.
         ["type": "toggle"] as Any,
-        ["type": "toggle", "task": "1"] as Any,
-        ["type": "toggle", "task": -1] as Any,
-        ["type": "toggle", "task": 1.5] as Any,
-        ["type": "toggle", "task": 1e300] as Any,
-        ["type": "toggle", "task": Double(1 << 60)] as Any,
-        ["type": "toggle", "task": Double.infinity] as Any,
-        ["type": "toggle", "task": Double.nan] as Any,
-        ["type": "toggle", "task": true] as Any,
+        // toggle: revision missing, wrong type, negative, fractional, huge, non-finite, boolean.
+        ["type": "toggle", "task": 1] as Any,
+        ["type": "toggle", "task": 1, "revision": "1"] as Any,
+        ["type": "toggle", "task": 1, "revision": NSNull()] as Any,
+        ["type": "toggle", "task": 1, "revision": -1] as Any,
+        ["type": "toggle", "task": 1, "revision": 0.5] as Any,
+        ["type": "toggle", "task": 1, "revision": 1e300] as Any,
+        ["type": "toggle", "task": 1, "revision": Double.infinity] as Any,
+        ["type": "toggle", "task": 1, "revision": true] as Any,
+        ["type": "toggle", "task": "1", "revision": 0] as Any,
+        ["type": "toggle", "task": -1, "revision": 0] as Any,
+        ["type": "toggle", "task": 1.5, "revision": 0] as Any,
+        ["type": "toggle", "task": 1e300, "revision": 0] as Any,
+        ["type": "toggle", "task": Double(1 << 60), "revision": 0] as Any,
+        ["type": "toggle", "task": Double.infinity, "revision": 0] as Any,
+        ["type": "toggle", "task": Double.nan, "revision": 0] as Any,
+        ["type": "toggle", "task": true, "revision": 0] as Any,
         // copy: missing or not a string.
         ["type": "copy"] as Any,
         ["type": "copy", "text": 5] as Any,

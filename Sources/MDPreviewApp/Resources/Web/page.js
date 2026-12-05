@@ -36,6 +36,10 @@
     let lines = [];
     let firstTasks = [];
     let firstHeadings = [];
+    /** The revision of the last patch applied, sent back with each toggle. */
+    let revision = 0;
+
+    const postToggle = (box) => post({ type: 'toggle', task: taskOf(box), revision });
 
     const relative = (element, name) => {
         const value = Number(element.getAttribute(name));
@@ -239,8 +243,10 @@
         }
         if ((event.key === ' ' || event.key === 'Enter') && isTaskBox(event.target)) {
             event.preventDefault();
+            // Each toggle writes to the file: a held key ticks once, not once per auto-repeat.
+            if (event.repeat) return;
             if (!event.target.disabled && event.target.hasAttribute('data-t')) {
-                post({ type: 'toggle', task: taskOf(event.target) });
+                postToggle(event.target);
             }
         }
     });
@@ -258,7 +264,7 @@
         if (isTaskBox(target)) {
             // The box changes only when the app calls setChecked.
             event.preventDefault();
-            if (!target.disabled && target.hasAttribute('data-t')) post({ type: 'toggle', task: taskOf(target) });
+            if (!target.disabled && target.hasAttribute('data-t')) postToggle(target);
             return;
         }
         const copy = target.closest('.copy');
@@ -282,8 +288,10 @@
 
     // ---------- The app's functions ----------
 
+    /** An array of `length` non-negative integers, each at least the one before. */
     const isIndexArray = (value, length) =>
-        Array.isArray(value) && value.length === length && value.every(Number.isSafeInteger);
+        Array.isArray(value) && value.length === length
+        && value.every((n, i) => Number.isSafeInteger(n) && n >= 0 && (i === 0 || n >= value[i - 1]));
 
     /**
      * Keeps the first `keep` chunks, removes the next `remove` and puts `insert` in their place,
@@ -296,7 +304,8 @@
         if (!Number.isSafeInteger(keep) || !Number.isSafeInteger(remove) || keep < 0 || remove < 0
             || keep + remove > chunks.length || !Array.isArray(insert) || !insert.every((h) => typeof h === 'string')
             || !isIndexArray(patch.lines, count) || !isIndexArray(patch.firstTasks, count)
-            || !isIndexArray(patch.firstHeadings, count)) {
+            || !isIndexArray(patch.firstHeadings, count)
+            || !Number.isSafeInteger(patch.revision) || patch.revision < 0) {
             throw new TypeError('malformed patch');
         }
 
@@ -316,6 +325,7 @@
 
         chunks = chunks.slice(0, keep).concat(added, chunks.slice(keep + remove));
         chunkIndex = new Map(chunks.map((chunk, i) => [chunk, i]));
+        revision = patch.revision;
         lines = patch.lines.slice();
         firstTasks = patch.firstTasks.slice();
         firstHeadings = patch.firstHeadings.slice();

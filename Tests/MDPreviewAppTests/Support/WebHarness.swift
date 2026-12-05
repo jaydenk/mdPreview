@@ -12,12 +12,17 @@ struct HarnessTimeout: Error, CustomStringConvertible {
     var description: String { "timed out waiting for \(what)" }
 }
 
+/// A script returned something other than the type the test asked for.
+struct UnexpectedResult: Error, CustomStringConvertible {
+    var expected: String
+    var value: String
+    var description: String { "expected \(expected), got \(value)" }
+}
+
 /// What the harness's server sees from outside the main actor: the remote-image switch and every fetch.
 final class HarnessNetwork: Sendable {
     let allowRemote = Mutex(false)
     let fetched = Mutex<[URL]>([])
-    /// Called on the main actor after each fetch is recorded.
-    let onFetch = Mutex<(@Sendable (URL) -> Void)?>(nil)
 
     /// A 2 × 2 PNG, so a fetched remote image really displays.
     static let png: Data = {
@@ -30,8 +35,6 @@ final class HarnessNetwork: Sendable {
 
     func fetch(_ url: URL) async throws -> (Data, URLResponse) {
         fetched.withLock { $0.append(url) }
-        let callback = onFetch.withLock { $0 }
-        callback?(url)
         let response = HTTPURLResponse(
             url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "image/png"])!
         return (Self.png, response)
@@ -112,11 +115,12 @@ final class WebHarness {
         if let found = messages.dropFirst(from).first(where: match) { return found }
         let id = UUID()
         let result: PageMessage? = await withCheckedContinuation { continuation in
-            waiters[id] = (from, match, { continuation.resume(returning: $0) })
-            Task { @MainActor [weak self] in
+            let timeout = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: Self.timeout)
-                if let waiter = self?.waiters.removeValue(forKey: id) { waiter.resume(nil) }
+                guard !Task.isCancelled else { return }
+                self?.waiters.removeValue(forKey: id)?.resume(nil)
             }
+            waiters[id] = (from, match, { timeout.cancel(); continuation.resume(returning: $0) })
         }
         guard let result else { throw HarnessTimeout(what: "a page message") }
         return result
@@ -136,19 +140,15 @@ final class WebHarness {
         if links.count > count { return links[count] }
         let id = UUID()
         let result: String? = await withCheckedContinuation { continuation in
-            linkWaiters[id] = { continuation.resume(returning: $0) }
-            Task { @MainActor [weak self] in
+            let timeout = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: Self.timeout)
-                if let resume = self?.linkWaiters.removeValue(forKey: id) { resume(nil) }
+                guard !Task.isCancelled else { return }
+                self?.linkWaiters.removeValue(forKey: id)?(nil)
             }
+            linkWaiters[id] = { timeout.cancel(); continuation.resume(returning: $0) }
         }
         guard let result else { throw HarnessTimeout(what: "a link") }
         return result
-    }
-
-    /// The scroll reports in `messages`, in order.
-    var scrollReports: [(position: SavedPosition, heading: Int?)] {
-        messages.compactMap { if case .scroll(let p, let h) = $0 { (p, h) } else { nil } }
     }
 
     // MARK: Documents
@@ -165,19 +165,21 @@ final class WebHarness {
     /// Parses and renders `markdown`, patches the page from the previous chunks and waits for the
     /// scroll report that every `apply` sends. Returns the parsed document.
     @discardableResult
-    func render(_ markdown: String, allowRemoteImages: Bool = false, tasksEnabled: Bool = true) async throws
+    func render(_ markdown: String, allowRemoteImages: Bool = false, tasksEnabled: Bool = true, revision: Int = 0)
+        async throws
         -> Document
     {
         self.tasksEnabled = tasksEnabled
         let document = MarkdownParser.parse(Data(markdown.utf8))
         let rendered = HTMLRenderer.render(document, options: renderOptions(allowRemoteImages: allowRemoteImages))
-        try await apply(rendered.chunks)
+        try await apply(rendered.chunks, revision: revision)
         return document
     }
 
     /// Patches the page to show `newChunks` and waits for the scroll report that follows.
-    func apply(_ newChunks: [Chunk]) async throws {
-        guard let patch = PagePatch.between(chunks, newChunks) else { return }
+    func apply(_ newChunks: [Chunk], revision: Int = 0) async throws {
+        guard var patch = PagePatch.between(chunks, newChunks) else { return }
+        patch.revision = revision
         chunks = newChunks
         let start = messages.count
         page.apply(patch)
@@ -208,38 +210,17 @@ final class WebHarness {
 
     func jsBool(_ script: String) async throws -> Bool {
         let value = try await js(script)
-        let flag: Bool? = (value as? NSNumber)?.boolValue
-        guard let flag else {
-            Issue.record("not a boolean: \(String(describing: value))")
-            throw HarnessTimeout(what: "a boolean result")
-        }
+        guard let flag = value as? Bool else { throw UnexpectedResult(expected: "a boolean", value: String(describing: value)) }
         return flag
-    }
-
-    /// Waits for `fetch` to be called, up to ten seconds.
-    func nextFetch() async throws -> URL {
-        let result: URL? = await withCheckedContinuation { continuation in
-            let once = Mutex<CheckedContinuation<URL?, Never>?>(continuation)
-            network.onFetch.withLock {
-                $0 = { url in once.withLock { $0?.resume(returning: url); $0 = nil } }
-            }
-            Task { @MainActor in
-                try? await Task.sleep(for: Self.timeout)
-                once.withLock { $0?.resume(returning: nil); $0 = nil }
-            }
-        }
-        network.onFetch.withLock { $0 = nil }
-        guard let result else { throw HarnessTimeout(what: "a fetch") }
-        return result
     }
 
     /// Sends a keydown for `key` to the focused element (or the body) and returns whether the
     /// page prevented its default action.
     @discardableResult
-    func key(_ key: String, shift: Bool = false, option: Bool = false) async throws -> Bool {
+    func key(_ key: String, shift: Bool = false, option: Bool = false, repeating: Bool = false) async throws -> Bool {
         try await jsBool("""
             const event = new KeyboardEvent('keydown', {key: \(Self.quoted(key)), shiftKey: \(shift), altKey: \(option),
-                bubbles: true, cancelable: true});
+                repeat: \(repeating), bubbles: true, cancelable: true});
             (document.activeElement || document.body).dispatchEvent(event);
             return event.defaultPrevented;
             """)

@@ -2,7 +2,8 @@ import Foundation
 
 public enum PageMessage: Equatable, Sendable {
     case ready
-    case toggle(task: Int)
+    /// `revision` is that of the last patch the page applied before the click.
+    case toggle(task: Int, revision: Int)
     case copy(String)
     case scroll(position: SavedPosition, heading: Int?)
     case loadRemoteImages
