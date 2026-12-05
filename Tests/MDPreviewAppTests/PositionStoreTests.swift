@@ -193,4 +193,65 @@ import Testing
         #expect(object["version"] as? Int == 1)
         #expect((object["entries"] as? [Any])?.count == 60)   // saves from this process are serialised, none lost
     }
+
+    @Test(arguments: [
+        #"{"version": "2", "entries": []}"#,
+        #"{"version": 1e30, "entries": []}"#,
+        #"{"version": 2.5, "entries": []}"#,
+        #"{"version": true, "entries": []}"#,
+        #"{"version": null, "entries": []}"#,
+        #"{"entries": []}"#,
+    ])
+    func aVersionThatIsNotExactlyOneIsLeftAlone(text: String) {
+        let folder = Folder(); defer { folder.cleanUp() }
+        folder.write(text)
+        let store = PositionStore(fileURL: folder.file)
+        #expect(store.position(for: doc("a")) == nil)
+        store.save(SavedPosition(line: 1, offset: 0), for: doc("a"))
+        #expect(folder.read() == text)
+    }
+
+    @Test(arguments: ["[1, 2]", "\"text\"", "42", "null"])
+    func nonObjectJSONIsCorruptAndReplaceable(text: String) {
+        let folder = Folder(); defer { folder.cleanUp() }
+        folder.write(text)
+        let store = PositionStore(fileURL: folder.file)
+        store.save(SavedPosition(line: 1, offset: 0), for: doc("a"))
+        #expect(store.position(for: doc("a"))?.line == 1)
+    }
+
+    @Test func anUnreadableFileReadsEmptyAndIsNotOverwritten() throws {
+        let folder = Folder()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: folder.file.path)
+            folder.cleanUp()
+        }
+        let text = #"{"version": 1, "entries": [{"path": "/docs/a.md", "line": 7, "offset": 0, "saved": 1}]}"#
+        folder.write(text)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: folder.file.path)
+        let store = PositionStore(fileURL: folder.file)
+        #expect(store.position(for: doc("a")) == nil)
+        store.save(SavedPosition(line: 1, offset: 0), for: doc("b"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: folder.file.path)
+        #expect(folder.read() == text)
+    }
+
+    @Test func theNewestEntriesSurviveByTimestampNotArrayOrder() {
+        let folder = Folder(); defer { folder.cleanUp() }
+        // Hand-edited: the newest entries come first, the oldest last.
+        var entries: [String] = []
+        for index in 0..<(PositionStore.maximumEntries + 5) {
+            let saved = 10_000 - index
+            entries.append(#"{"path": "/docs/e\#(index).md", "line": \#(index), "offset": 0, "saved": \#(saved)}"#)
+        }
+        folder.write(#"{"version": 1, "entries": [\#(entries.joined(separator: ","))]}"#)
+        let store = PositionStore(fileURL: folder.file)
+        #expect(store.position(for: doc("e0"))?.line == 0)
+        #expect(store.position(for: doc("e\(PositionStore.maximumEntries - 1)"))?.line == PositionStore.maximumEntries - 1)
+        #expect(store.position(for: doc("e\(PositionStore.maximumEntries + 4)")) == nil)
+        // A new save evicts the oldest by timestamp, not the first in the file.
+        store.save(SavedPosition(line: 1, offset: 0), for: doc("fresh"))
+        #expect(store.position(for: doc("e0"))?.line == 0)
+        #expect(store.position(for: doc("e\(PositionStore.maximumEntries - 1)")) == nil)
+    }
 }

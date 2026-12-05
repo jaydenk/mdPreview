@@ -57,6 +57,7 @@ import Foundation
             return Self.clamp(stored)
         }
         set {
+            guard newValue.isFinite else { return }   // NaN and infinities are ignored, as when read back
             let value = Self.clamp(newValue)
             guard value != zoom else { return }
             defaults.set(value, forKey: Key.zoom)
@@ -97,7 +98,6 @@ import Foundation
     }
 
     private static func clamp(_ value: Double) -> Double {
-        guard !value.isNaN else { return zoomRange.lowerBound }
         return min(max(value, zoomRange.lowerBound), zoomRange.upperBound)
     }
 

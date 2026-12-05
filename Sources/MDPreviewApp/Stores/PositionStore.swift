@@ -39,8 +39,8 @@ public final class PositionStore: @unchecked Sendable {
             let existing: [Entry]
             switch load() {
             case .entries(let entries): existing = entries
-            case .newerVersion:
-                Self.log.error("Not saving a position: \(self.fileURL.path, privacy: .private) was written by a newer version")
+            case .untouchable:
+                Self.log.error("Not saving a position: \(self.fileURL.path, privacy: .private) cannot be read or is not version 1")
                 return
             }
             let key = Self.key(for: document)
@@ -85,7 +85,8 @@ public final class PositionStore: @unchecked Sendable {
 
     private enum Loaded {
         case entries([Entry])
-        case newerVersion
+        /// The file is valid JSON we do not understand, or exists but cannot be read: leave it alone.
+        case untouchable
     }
 
     /// Decodes one entry, tolerating bad numbers. Throws only when the path is unusable.
@@ -112,19 +113,29 @@ public final class PositionStore: @unchecked Sendable {
         }
     }
 
-    private struct Header: Decodable { let version: Int }
+    /// `version` is nil unless it is a JSON number that is exactly an integer (so `"2"`, `2.5`, `1e30`,
+    /// `true` and `null` all read as nil).
+    private struct Header: Decodable {
+        let version: Int?
+        private enum CodingKeys: String, CodingKey { case version }
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            version = try? container.decode(Int.self, forKey: .version)
+        }
+    }
     private struct Body: Decodable { let entries: [StoredEntry] }
 
     private func load() -> Loaded {
-        guard let data = try? Data(contentsOf: fileURL),
-              let header = try? JSONDecoder().decode(Header.self, from: data)
-        else { return .entries([]) }
-        if header.version > Self.formatVersion { return .newerVersion }
-        guard header.version == Self.formatVersion,
-              let body = try? JSONDecoder().decode(Body.self, from: data)
-        else { return .entries([]) }
+        // No file is an ordinary empty store; a file that exists but cannot be read is not.
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return .entries([]) }
+        guard let data = try? Data(contentsOf: fileURL) else { return .untouchable }
+        // Empty, invalid or non-object JSON is corrupt: it reads empty and may be replaced.
+        guard let header = try? JSONDecoder().decode(Header.self, from: data) else { return .entries([]) }
+        // Anything but the integer 1 (a newer number, text, a float, a boolean, null, missing) is not ours.
+        guard header.version == Self.formatVersion else { return .untouchable }
+        guard let body = try? JSONDecoder().decode(Body.self, from: data) else { return .entries([]) }
 
-        // Later duplicates win; keep only the newest `maximumEntries`.
+        // Later duplicates win.
         var seen = Set<String>()
         var entries: [Entry] = []
         for stored in body.entries.reversed() {
@@ -132,6 +143,10 @@ public final class PositionStore: @unchecked Sendable {
             entries.append(entry)
         }
         entries.reverse()
+        // Oldest first by `saved` (stable, so equal stamps keep file order), then keep the newest.
+        entries = entries.enumerated()
+            .sorted { ($0.element.saved, $0.offset) < ($1.element.saved, $1.offset) }
+            .map(\.element)
         if entries.count > Self.maximumEntries { entries.removeFirst(entries.count - Self.maximumEntries) }
         return .entries(entries)
     }
@@ -150,7 +165,7 @@ public final class PositionStore: @unchecked Sendable {
             )
             try data.write(to: fileURL, options: .atomic)
         } catch {
-            Self.log.error("Could not save positions to \(self.fileURL.path, privacy: .private): \(error.localizedDescription, privacy: .public)")
+            Self.log.error("Could not save positions to \(self.fileURL.path, privacy: .private): \(error.localizedDescription, privacy: .private)")
         }
     }
 }

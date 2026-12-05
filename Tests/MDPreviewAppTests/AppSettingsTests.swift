@@ -17,9 +17,9 @@ import Testing
     @MainActor private final class Counter {
         private(set) var count = 0
         private var token: NSObjectProtocol?
-        init() {
+        init(observing settings: AppSettings) {
             token = NotificationCenter.default.addObserver(
-                forName: AppSettings.didChange, object: nil, queue: .main
+                forName: AppSettings.didChange, object: settings, queue: .main
             ) { [weak self] _ in MainActor.assumeIsolated { self?.count += 1 } }
         }
         isolated deinit { if let token { NotificationCenter.default.removeObserver(token) } }
@@ -61,8 +61,6 @@ import Testing
         #expect(settings.zoom == 3.0)
         settings.zoom = 0.01
         #expect(settings.zoom == 0.5)
-        settings.zoom = .nan
-        #expect(settings.zoom == 0.5)
     }
 
     @Test func storedZoomOutsideTheRangeIsClampedOnRead() {
@@ -93,7 +91,7 @@ import Testing
     @Test func didChangePostsOncePerRealChange() {
         let suite = Suite(); defer { suite.cleanUp() }
         let settings = AppSettings(defaults: suite.defaults)
-        let counter = Counter()
+        let counter = Counter(observing: settings)
 
         settings.themeID = "builtin:reading"
         #expect(counter.count == 1)
@@ -125,7 +123,7 @@ import Testing
     @Test func resettingAnUnchangedDefaultPostsNothing() {
         let suite = Suite(); defer { suite.cleanUp() }
         let settings = AppSettings(defaults: suite.defaults)
-        let counter = Counter()
+        let counter = Counter(observing: settings)
         settings.themeID = AppSettings.defaultThemeID
         settings.zoom = 1.0
         settings.alwaysLoadRemoteImages = false
@@ -144,9 +142,35 @@ import Testing
     @Test func settingANonFileEditorURLIsRefused() {
         let suite = Suite(); defer { suite.cleanUp() }
         let settings = AppSettings(defaults: suite.defaults)
-        let counter = Counter()
+        let counter = Counter(observing: settings)
         settings.editorURL = URL(string: "https://example.com/editor")
         #expect(settings.editorURL == nil)
         #expect(counter.count == 0)
+    }
+}
+
+extension AppSettingsTests {
+    @Test func nonFiniteZoomIsIgnored() {
+        let suite = Suite(); defer { suite.cleanUp() }
+        let settings = AppSettings(defaults: suite.defaults)
+        settings.zoom = 2.0
+        let counter = Counter(observing: settings)
+        settings.zoom = .nan
+        settings.zoom = .infinity
+        settings.zoom = -.infinity
+        #expect(settings.zoom == 2.0)
+        #expect(counter.count == 0)
+    }
+
+    @Test func didChangeCarriesTheSettingsInstanceAsItsObject() {
+        let suite = Suite(); defer { suite.cleanUp() }
+        let settings = AppSettings(defaults: suite.defaults)
+        let other = AppSettings(defaults: suite.defaults)
+        let counter = Counter(observing: other)
+        settings.themeID = "builtin:github"
+        #expect(counter.count == 0)
+        let own = Counter(observing: settings)
+        settings.themeID = "builtin:reading"
+        #expect(own.count == 1)
     }
 }
