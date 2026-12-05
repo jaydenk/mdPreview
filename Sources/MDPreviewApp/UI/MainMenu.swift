@@ -94,7 +94,10 @@ import UniformTypeIdentifiers
         menu.addItem(item("Undo Tick", #selector(DocumentWindowController.undoTick(_:)), "z"))
         menu.addItem(item("Redo Tick", #selector(DocumentWindowController.redoTick(_:)), "z", [.command, .shift]))
         menu.addItem(.separator())
+        // The page answers Copy only; Cut and Paste are for the Find field.
+        menu.addItem(item("Cut", #selector(NSText.cut(_:)), "x"))
         menu.addItem(item("Copy", #selector(NSText.copy(_:)), "c"))
+        menu.addItem(item("Paste", #selector(NSText.paste(_:)), "v"))
         menu.addItem(item("Select All", #selector(NSText.selectAll(_:)), "a"))
         menu.addItem(.separator())
         let find = NSMenu(title: "Find")
@@ -176,17 +179,35 @@ import UniformTypeIdentifiers
 
 /// Which application "Open in Editor" uses.
 enum Editor {
-    /// The application the reader chose, or else the default for plain text; nil when that is
-    /// mdPreview itself or there is none.
-    static func resolve(chosen: URL?, plainTextDefault: () -> URL?, ownBundle: URL) -> URL? {
-        guard let url = chosen ?? plainTextDefault() else { return nil }
-        return url.standardizedFileURL.path == ownBundle.standardizedFileURL.path ? nil : url
+    /// `url` if it is an application bundle that exists now and is not mdPreview (any copy of
+    /// it, recognised by bundle identifier); otherwise nil.
+    static func usableApplication(_ url: URL?, ownBundleID: String?) -> URL? {
+        // `Bundle` caches by path and still answers for a bundle deleted since, so the folder's
+        // existence is checked first.
+        var isFolder: ObjCBool = false
+        guard let url, FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder), isFolder.boolValue,
+              let bundle = Bundle(url: url),
+              bundle.infoDictionary?["CFBundlePackageType"] as? String == "APPL",
+              let identifier = bundle.bundleIdentifier
+        else { return nil }
+        return identifier == ownBundleID ? nil : url
+    }
+
+    /// The application the reader chose, if it is still usable, or else the default for plain
+    /// text, if that is; nil when neither is.
+    static func resolve(chosen: URL?, plainTextDefault: () -> URL?, ownBundleID: String?) -> URL? {
+        usableApplication(chosen, ownBundleID: ownBundleID) ?? usableApplication(plainTextDefault(), ownBundleID: ownBundleID)
     }
 
     /// The live resolution, for `settings.editorURL`.
     @MainActor static func current(chosen: URL?) -> URL? {
         resolve(chosen: chosen, plainTextDefault: { NSWorkspace.shared.urlForApplication(toOpen: .plainText) },
-                ownBundle: Bundle.main.bundleURL)
+                ownBundleID: Bundle.main.bundleIdentifier)
+    }
+
+    /// Whether the reader's own choice is the one in use (live).
+    @MainActor static func usableChoice(_ chosen: URL?) -> URL? {
+        usableApplication(chosen, ownBundleID: Bundle.main.bundleIdentifier)
     }
 
     /// The application's name as Finder shows it, without ".app".

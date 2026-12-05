@@ -40,7 +40,7 @@ import Testing
                               "Hide Others", "Show All", "Quit mdPreview"])
         #expect(titles(1) == ["Open…", "Close", "Reveal in Finder", "Open in BBEdit", "Export as PDF…",
                               "Page Setup…", "Print…"])
-        #expect(titles(2) == ["Undo Tick", "Redo Tick", "Copy", "Select All", "Find"])
+        #expect(titles(2) == ["Undo Tick", "Redo Tick", "Cut", "Copy", "Paste", "Select All", "Find"])
         #expect(titles(3) == ["Show Sidebar", "Theme", "Actual Size", "Zoom In", "Zoom Out", "Load Remote Images",
                               "Enter Full Screen"])
         #expect(titles(4) == ["Next Heading", "Previous Heading", "Top", "Bottom"])
@@ -76,7 +76,9 @@ import Testing
         #expect(shortcut(#selector(DocumentWindowController.printDocument(_:))) == "⌘p")
         #expect(shortcut(#selector(DocumentWindowController.undoTick(_:))) == "⌘z")
         #expect(shortcut(#selector(DocumentWindowController.redoTick(_:))) == "⇧⌘z")
+        #expect(shortcut(#selector(NSText.cut(_:))) == "⌘x")
         #expect(shortcut(#selector(NSText.copy(_:))) == "⌘c")
+        #expect(shortcut(#selector(NSText.paste(_:))) == "⌘v")
         #expect(shortcut(#selector(NSText.selectAll(_:))) == "⌘a")
         #expect(shortcut(#selector(DocumentWindowController.focusSearch(_:))) == "⌘f")
         #expect(shortcut(#selector(DocumentWindowController.findNextMatch(_:))) == "⌘g")
@@ -194,16 +196,60 @@ import Testing
 
     // MARK: Editor
 
-    @Test func editorIsTheChosenAppOrThePlainTextDefaultButNeverThisApp() {
-        let own = URL(fileURLWithPath: "/Applications/mdPreview.app")
-        let bbedit = URL(fileURLWithPath: "/Applications/BBEdit.app")
-        let textEdit = URL(fileURLWithPath: "/System/Applications/TextEdit.app")
-        #expect(Editor.resolve(chosen: bbedit, plainTextDefault: { textEdit }, ownBundle: own) == bbedit)
-        #expect(Editor.resolve(chosen: nil, plainTextDefault: { textEdit }, ownBundle: own) == textEdit)
-        #expect(Editor.resolve(chosen: nil, plainTextDefault: { own }, ownBundle: own) == nil)
-        #expect(Editor.resolve(chosen: own, plainTextDefault: { textEdit }, ownBundle: own) == nil)
-        #expect(Editor.resolve(chosen: nil, plainTextDefault: { nil }, ownBundle: own) == nil)
+    @Test func editorIsTheChosenAppOrThePlainTextDefaultButNeverThisApp() throws {
+        let apps = try FakeApps()
+        defer { apps.cleanUp() }
+        let bbedit = try apps.app("BBEdit", id: "com.barebones.bbedit")
+        let textEdit = try apps.app("TextEdit", id: "com.apple.TextEdit")
+        let own = try apps.app("mdPreview", id: "io.github.jaydenk.mdPreview")
+        let ownCopy = try apps.app("mdPreview copy", id: "io.github.jaydenk.mdPreview")
+        func resolve(_ chosen: URL?, _ fallback: URL?) -> URL? {
+            Editor.resolve(chosen: chosen, plainTextDefault: { fallback }, ownBundleID: "io.github.jaydenk.mdPreview")
+        }
+        #expect(resolve(bbedit, textEdit) == bbedit)
+        #expect(resolve(nil, textEdit) == textEdit)
+        #expect(resolve(nil, own) == nil)
+        #expect(resolve(nil, ownCopy) == nil, "another copy of mdPreview is mdPreview too")
+        #expect(resolve(own, textEdit) == textEdit)
+        #expect(resolve(nil, nil) == nil)
         #expect(Editor.displayName(of: bbedit) == "BBEdit")
+    }
+
+    @Test func aChosenEditorThatIsNoLongerAnApplicationIsIgnored() throws {
+        let apps = try FakeApps()
+        defer { apps.cleanUp() }
+        let textEdit = try apps.app("TextEdit", id: "com.apple.TextEdit")
+        let missing = apps.folder.appending(path: "Gone.app", directoryHint: .isDirectory)
+        let plainFolder = apps.folder.appending(path: "Folder", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: plainFolder, withIntermediateDirectories: true)
+        let plainFile = apps.folder.appending(path: "notes.txt")
+        try Data("x".utf8).write(to: plainFile)
+        for chosen in [missing, plainFolder, plainFile] {
+            #expect(Editor.usableApplication(chosen, ownBundleID: "own") == nil, "\(chosen.lastPathComponent)")
+            #expect(Editor.resolve(chosen: chosen, plainTextDefault: { textEdit }, ownBundleID: "own") == textEdit)
+            #expect(Editor.resolve(chosen: chosen, plainTextDefault: { nil }, ownBundleID: "own") == nil)
+        }
+    }
+
+    @Test func settingsShowTheFallbackEditorWhenTheChosenOneIsGone() throws {
+        let apps = try FakeApps()
+        defer { apps.cleanUp() }
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let textEdit = try apps.app("TextEdit", id: "com.apple.TextEdit")
+        let bbedit = try apps.app("BBEdit", id: "com.barebones.bbedit")
+        let model = SettingsModel(settings: fixture.services.settings, catalog: fixture.services.themes,
+                                  resolveEditor: { chosen in
+                                      Editor.resolve(chosen: chosen, plainTextDefault: { textEdit }, ownBundleID: "own")
+                                  }, usableChoice: { Editor.usableApplication($0, ownBundleID: "own") })
+        model.chooseEditor(bbedit)
+        #expect(model.editorName == "BBEdit")
+        #expect(model.isUsingChosenEditor)
+        try FileManager.default.removeItem(at: bbedit)
+        model.refresh()
+        #expect(model.editorName == "TextEdit")
+        #expect(!model.isUsingChosenEditor)
+        #expect(model.hasStoredChoice, "Use Default stays available to clear the stale choice")
     }
 }
 
@@ -290,10 +336,9 @@ import Testing
         #expect(!delegate.validateMenuItem(actual))
     }
 
-    @Test func acknowledgementsAreDisabledWhenTheNoticesAreNotBundled() {
-        let fixture = try? WindowFixture()
-        defer { fixture?.cleanUp() }
-        guard let fixture else { return }
+    @Test func acknowledgementsAreDisabledWhenTheNoticesAreNotBundled() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
         let item = NSMenuItem(title: "Acknowledgements", action: #selector(AppDelegate.showAcknowledgements(_:)),
                               keyEquivalent: "")
         #expect(!AppDelegate(services: fixture.services, acknowledgementsURL: nil).validateMenuItem(item))
@@ -453,5 +498,69 @@ extension MenuCommandTests {
         #expect(controller.supplementalTarget(forAction: action, sender: nil) as? MarkdownDocument === document)
         let item = NSMenuItem(title: "Page Setup…", action: action, keyEquivalent: "p")
         #expect(document.validateUserInterfaceItem(item))
+    }
+}
+
+/// Application bundles made in a temporary folder: just enough Info.plist for `Bundle` to read.
+private final class FakeApps {
+    let folder: URL
+
+    init() throws {
+        folder = FileManager.default.temporaryDirectory
+            .appending(path: "mdpreview-apps-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    func app(_ name: String, id: String) throws -> URL {
+        let app = folder.appending(path: "\(name).app", directoryHint: .isDirectory)
+        let contents = app.appending(path: "Contents", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let info: [String: Any] = ["CFBundleIdentifier": id, "CFBundlePackageType": "APPL", "CFBundleName": name]
+        let data = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        try data.write(to: contents.appending(path: "Info.plist"))
+        return app
+    }
+
+    func cleanUp() {
+        try? FileManager.default.removeItem(at: folder)
+    }
+}
+
+extension MenuCommandTests {
+    @Test func loadRemoteImagesIsDisabledWithoutRemoteImages() async throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        let item = NSMenuItem(title: "Load Remote Images",
+                              action: #selector(DocumentWindowController.loadRemoteImages(_:)), keyEquivalent: "")
+        #expect(!controller.validateMenuItem(item))
+    }
+
+    @Test func revealAndEditorAreDisabledWhenTheFileIsMissing() async throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        let reveal = NSMenuItem(title: "Reveal in Finder",
+                                action: #selector(DocumentWindowController.revealInFinder(_:)), keyEquivalent: "")
+        let editor = NSMenuItem(title: "Open in Editor",
+                                action: #selector(DocumentWindowController.openInEditor(_:)), keyEquivalent: "")
+        #expect(controller.validateMenuItem(reveal))
+        try FileManager.default.removeItem(at: fixture.file)
+        #expect(await eventually { controller.session.isFileMissing })
+        #expect(!controller.validateMenuItem(reveal))
+        #expect(!controller.validateMenuItem(editor))
+    }
+
+    /// The notices inside the app bundle never join Open Recent; every other file does.
+    @Test func filesInsideTheAppBundleAreNotRecent() {
+        let bundle = URL(fileURLWithPath: "/Applications/mdPreview.app", isDirectory: true)
+        let notices = bundle.appending(path: "Contents/Resources/THIRD-PARTY-NOTICES.md")
+        #expect(!DocumentController.isRecent(notices, appBundle: bundle))
+        #expect(DocumentController.isRecent(URL(fileURLWithPath: "/Users/u/plan.md"), appBundle: bundle))
+        #expect(DocumentController.isRecent(URL(fileURLWithPath: "/Applications/mdPreview.app.md"), appBundle: bundle))
     }
 }

@@ -451,10 +451,20 @@ extension DocumentWindowController {
         NSWorkspace.shared.activateFileViewerSelecting([session.url])
     }
 
-    /// Opens the file in the reader's editor, or the default application for plain text.
+    /// Opens the file in the reader's editor, or the default application for plain text. A
+    /// failure (the application would not open, say) is shown as a sheet on the window.
     @objc func openInEditor(_ sender: Any?) {
         guard let editor = Editor.current(chosen: services.settings.editorURL) else { return }
-        NSWorkspace.shared.open([session.url], withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration())
+        NSWorkspace.shared.open([session.url], withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration()) {
+            [weak self] _, error in
+            guard let error else { return }
+            Task { @MainActor in self?.presentOnWindow(error) }
+        }
+    }
+
+    func presentOnWindow(_ error: any Error) {
+        guard let window else { return }
+        presentError(error, modalFor: window, delegate: nil, didPresent: nil, contextInfo: nil)
     }
 
     @objc func toggleSidebar(_ sender: Any?) {
@@ -525,15 +535,14 @@ extension DocumentWindowController {
         runPrintOperation(with: info, showPanels: false, completion: completion)
     }
 
-    /// WebKit's operation draws through a view that needs a frame, and must run modally for the
-    /// window (not `run()`), so the page can be drawn while it waits.
+    /// WebKit's operation must run modally for the window (not `run()`), so the page can be drawn
+    /// while it waits.
     private func runPrintOperation(with info: NSPrintInfo, showPanels: Bool, completion: ((Bool) -> Void)? = nil) {
         guard let window, printCompletion == nil else {
             completion?(false)
             return
         }
         let operation = page.webView.printOperation(with: info)
-        operation.view?.frame = page.webView.bounds
         operation.showsPrintPanel = showPanels
         operation.showsProgressPanel = showPanels
         operation.jobTitle = session.url.deletingPathExtension().lastPathComponent

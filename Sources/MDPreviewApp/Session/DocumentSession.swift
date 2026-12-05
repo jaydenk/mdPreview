@@ -18,6 +18,9 @@ import os
         var makeWatcher: (URL, @escaping @Sendable (FileWatcher.Event) -> Void) -> FileWatcher
         var writeClipboard: (String) -> Void
         var open: (LinkTarget) -> Void
+        /// Whether a file lies inside the app's own bundle (the bundled notices). Such a file is
+        /// shown with its boxes disabled and never written, so nothing inside a signed bundle changes.
+        var isInsideAppBundle: (URL) -> Bool
 
         /// The clipboard and opening links have no defaults, so nothing (a test least of all)
         /// reaches the real ones without saying so.
@@ -30,13 +33,22 @@ import os
                 FileWatcher(url: url, queue: .main, onEvent: onEvent)
             },
             writeClipboard: @escaping (String) -> Void,
-            open: @escaping (LinkTarget) -> Void
+            open: @escaping (LinkTarget) -> Void,
+            isInsideAppBundle: @escaping (URL) -> Bool = Environment.isInsideAppBundle
         ) {
             self.load = load
             self.toggle = toggle
             self.makeWatcher = makeWatcher
             self.writeClipboard = writeClipboard
             self.open = open
+            self.isInsideAppBundle = isInsideAppBundle
+        }
+
+        /// Whether `url`, symbolic links resolved, is inside `Bundle.main`'s bundle.
+        static func isInsideAppBundle(_ url: URL) -> Bool {
+            let bundle = Bundle.main.bundleURL.resolvingSymlinksInPath().standardizedFileURL.path
+            let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+            return path.hasPrefix(bundle.hasSuffix("/") ? bundle : bundle + "/")
         }
     }
 
@@ -264,7 +276,7 @@ import os
         let highlights = highlights
         return HTMLRenderer.render(document, options: RenderOptions(
             allowRemoteImages: allowsRemoteImages,
-            tasksEnabled: !isFileMissing && document.isValidUTF8,
+            tasksEnabled: !isFileMissing && document.isValidUTF8 && !environment.isInsideAppBundle(url),
             // The renderer calls this synchronously, on the caller's actor.
             highlights: { key in MainActor.assumeIsolated { highlights.tokens(for: key) } }))
     }
@@ -461,6 +473,7 @@ import os
 
     /// Ticks `task` as the document last showed it, shows the result and registers its undo.
     private func tick(_ task: TaskItem) {
+        guard !environment.isInsideAppBundle(url) else { return }
         let result: ToggleResult
         do {
             result = try environment.toggle(task.reference, url)

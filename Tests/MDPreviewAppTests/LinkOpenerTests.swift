@@ -114,10 +114,41 @@ import Testing
     }
 }
 
+extension LinkOpenerTests {
+    /// A document inside the app bundle (the notices) is shown with its boxes disabled and is never written.
+    @Test func documentsInsideTheAppBundleCannotBeTicked() throws {
+        let fixture = try SessionFixture("- [ ] one\n", insideAppBundle: true)
+        defer { fixture.cleanUp() }
+        fixture.session.start()
+        fixture.session.handle(.ready)
+        let before = try Data(contentsOf: fixture.session.url)
+        #expect(fixture.page.lastPatch?.insert.joined().contains("disabled") == true)
+        fixture.session.handle(.toggle(task: 0, revision: fixture.page.lastPatch?.revision ?? 0))
+        #expect(try Data(contentsOf: fixture.session.url) == before)
+    }
+
+    @Test func otherDocumentsCanBeTicked() throws {
+        let fixture = try SessionFixture("- [ ] one\n")
+        defer { fixture.cleanUp() }
+        fixture.session.start()
+        fixture.session.handle(.ready)
+        #expect(fixture.page.lastPatch?.insert.joined().contains("disabled") == false)
+        fixture.session.handle(.toggle(task: 0, revision: fixture.page.lastPatch?.revision ?? 0))
+        #expect(try String(contentsOf: fixture.session.url, encoding: .utf8) == "- [x] one\n")
+    }
+
+    @Test func theLiveCheckKnowsTheAppBundle() {
+        let inside = Bundle.main.bundleURL.appending(path: "Contents/Resources/x.md")
+        #expect(DocumentSession.Environment.isInsideAppBundle(inside))
+        #expect(!DocumentSession.Environment.isInsideAppBundle(URL(fileURLWithPath: "/tmp/x.md")))
+    }
+}
+
 /// Collects the headings a session scrolls to.
 @MainActor private final class HeadingPage: PageSink {
     private(set) var headings: [Int] = []
-    func apply(_ patch: PagePatch) {}
+    private(set) var lastPatch: PagePatch?
+    func apply(_ patch: PagePatch) { lastPatch = patch }
     func setChecked(task: Int, _ isChecked: Bool) {}
     func scroll(to position: SavedPosition) {}
     func scrollToHeading(_ index: Int) { headings.append(index) }
@@ -133,7 +164,7 @@ import Testing
     let page = HeadingPage()
     let session: DocumentSession
 
-    init(_ text: String) throws {
+    init(_ text: String, insideAppBundle: Bool = false) throws {
         folder = FileManager.default.temporaryDirectory
             .appending(path: "mdpreview-opener-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -144,7 +175,8 @@ import Testing
             url: file, loaded: try DocumentLoader.load(file), page: page, settings: AppSettings(defaults: defaults),
             positions: PositionStore(fileURL: folder.appending(path: "positions.json")),
             highlights: HighlightCache(highlighter: Highlighter()), undoManager: UndoManager(),
-            environment: DocumentSession.Environment(writeClipboard: { _ in }, open: { _ in }))
+            environment: DocumentSession.Environment(
+                writeClipboard: { _ in }, open: { _ in }, isInsideAppBundle: { _ in insideAppBundle }))
     }
 
     func cleanUp() {

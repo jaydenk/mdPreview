@@ -60,12 +60,6 @@ import os
         return menu
     }
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        #if DEBUG
-        logMenuBar()
-        #endif
-    }
-
     /// AppKit asks this only when nothing was opened or restored at launch, or when the Dock icon
     /// is clicked with no window open. A viewer has nothing to show untitled, so the Open panel is
     /// shown instead (on the next turn, once AppKit has finished asking).
@@ -155,40 +149,28 @@ import os
     private static func submenus(of menu: NSMenu) -> [NSMenu] {
         items(of: menu).compactMap(\.submenu)
     }
+}
 
-    #if DEBUG
-    /// Logs the menu bar as the system left it, once it has added its own items, so a launch can be
-    /// checked without reading the menu bar through Accessibility. Debug builds only.
-    private func logMenuBar() {
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2))
-            guard let menu = NSApp.mainMenu else { return }
-            for top in menu.items {
-                guard let submenu = top.submenu else { continue }
-                submenu.delegate?.menuNeedsUpdate?(submenu)
-                submenu.update()
-                Self.log.notice("Menu \(top.title, privacy: .public): \(Self.describe(submenu), privacy: .public)")
-            }
-        }
+/// The app's document controller: the standard one, except that files inside the app's own bundle
+/// (the notices Acknowledgements opens) are never added to Open Recent.
+@MainActor final class DocumentController: NSDocumentController {
+    static func isRecent(_ url: URL, appBundle: URL) -> Bool {
+        let bundle = appBundle.standardizedFileURL.path
+        return !url.standardizedFileURL.path.hasPrefix(bundle.hasSuffix("/") ? bundle : bundle + "/")
     }
 
-    private static func describe(_ menu: NSMenu) -> String {
-        menu.items.filter { !$0.isSeparatorItem && !$0.isHidden }.map { item in
-            var text = item.isEnabled ? item.title : "(\(item.title))"
-            if let submenu = item.submenu {
-                submenu.delegate?.menuNeedsUpdate?(submenu)
-                submenu.update()
-                text += " [" + describe(submenu) + "]"
-            }
-            return text
-        }.joined(separator: " | ")
+    override func noteNewRecentDocumentURL(_ url: URL) {
+        guard Self.isRecent(url, appBundle: Bundle.main.bundleURL) else { return }
+        super.noteNewRecentDocumentURL(url)
     }
-    #endif
 }
 
 @MainActor public enum MDPreviewApplication {
     public static func run() -> Never {
         let application = NSApplication.shared
+        // The first document controller made becomes the shared one, so this must come before
+        // anything asks for `NSDocumentController.shared`.
+        _ = DocumentController()
         let services = AppServices(
             supportFolder: AppPaths.supportFolder(environment: ProcessInfo.processInfo.environment),
             defaults: .standard)

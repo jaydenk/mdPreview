@@ -284,4 +284,28 @@ private let longDocument = (0..<6).map { section in
         #expect(calls.map(\.0) == ["task", "task"])
         #expect(calls.map(\.1) == [false, true])
     }
+
+    /// A document left at the very top reopens at the very top, its top padding intact.
+    @Test func aDocumentLeftAtTheTopReopensAtTheTop() async throws {
+        let fixture = try WindowFixture(longDocument)
+        defer { fixture.cleanUp() }
+        let file = fixture.file
+        do {
+            let controller = try fixture.makeController()
+            defer { controller.stop(); controller.window?.orderOut(nil) }
+            #expect(await showOffScreen(controller))
+            _ = try await controller.page.evaluateForTesting("scrollTo(0, 2000); return scrollY")
+            #expect(await eventually { (fixture.services.positions.position(for: file)?.line ?? 0) > 1 })
+            _ = try await controller.page.evaluateForTesting("scrollTo(0, 0); return scrollY")
+            #expect(await eventually { fixture.services.positions.position(for: file)?.line == 1 })
+        }
+        let saved = fixture.services.positions.position(for: file)
+        #expect((saved?.offset ?? 0) < 0, "saved \(String(describing: saved))")
+
+        let reopened = try fixture.makeController()
+        defer { reopened.stop(); reopened.window?.orderOut(nil) }
+        #expect(await showOffScreen(reopened))
+        let scrolled = try await reopened.page.evaluateForTesting("return scrollY") as? Double
+        #expect(scrolled == 0)
+    }
 }

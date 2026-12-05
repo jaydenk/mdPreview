@@ -12,7 +12,8 @@ import os
 ///
 /// Failures never surface. A missing, empty, corrupt or newer-version file reads as empty; a file
 /// with a higher `version` than this code understands is never overwritten; a save that cannot
-/// complete is logged and does nothing. Values read from the file are untrusted and are clamped.
+/// complete is logged and does nothing. Values read from the file are untrusted and are clamped:
+/// `line` to `0...Int32.max`, `offset` to `offsetRange` (it may be negative).
 public final class PositionStore: @unchecked Sendable {
     public static let maximumEntries = 500
 
@@ -69,10 +70,15 @@ public final class PositionStore: @unchecked Sendable {
         return Int(min(max(value, 0), Double(Int32.max)))
     }
 
-    /// A finite value of at least 0; anything else becomes 0.
+    /// The range an offset is kept in. An offset is how far the element at the top of the view
+    /// is scrolled past the top; it is negative when the element sits below the top, as the first
+    /// one does at the top of the document (below the page's padding).
+    static let offsetRange: ClosedRange<Double> = -100_000...1e9
+
+    /// Clamped to `offsetRange`; anything not a finite number becomes 0.
     private static func clampOffset(_ value: Double) -> Double {
-        guard value.isFinite, value > 0 else { return 0 }
-        return value
+        guard value.isFinite else { return 0 }
+        return min(max(value, offsetRange.lowerBound), offsetRange.upperBound)
     }
 
     // MARK: File format

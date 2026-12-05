@@ -116,6 +116,7 @@ import Testing
           {"path": "/docs/huge.md", "line": 9e18, "offset": 3, "saved": 2},
           {"path": "/docs/vast.md", "line": 1e300, "offset": 3, "saved": 2},
           {"path": "/docs/negoffset.md", "line": 4, "offset": -1, "saved": 3},
+          {"path": "/docs/farup.md", "line": 4, "offset": -1e12, "saved": 3},
           {"path": "/docs/nan.md", "line": 4, "offset": "NaN", "saved": 4},
           {"path": "/docs/big.md", "line": 4, "offset": 1e999, "saved": 4},
           {"path": "/docs/text.md", "line": "x", "offset": 1, "saved": 5},
@@ -128,7 +129,8 @@ import Testing
         #expect(store.position(for: doc("neg")) == SavedPosition(line: 0, offset: 3))
         #expect(store.position(for: doc("huge")) == SavedPosition(line: Int(Int32.max), offset: 3))
         #expect(store.position(for: doc("vast")) == SavedPosition(line: Int(Int32.max), offset: 3))
-        #expect(store.position(for: doc("negoffset")) == SavedPosition(line: 4, offset: 0))
+        #expect(store.position(for: doc("negoffset")) == SavedPosition(line: 4, offset: -1))
+        #expect(store.position(for: doc("farup")) == SavedPosition(line: 4, offset: -100_000))
         #expect(store.position(for: doc("nan")) == SavedPosition(line: 4, offset: 0))
         #expect(store.position(for: doc("big")) == SavedPosition(line: 4, offset: 0))
         #expect(store.position(for: doc("text")) == nil)
@@ -140,8 +142,21 @@ import Testing
         let store = PositionStore(fileURL: folder.file)
         store.save(SavedPosition(line: Int.max, offset: .infinity), for: doc("a"))
         store.save(SavedPosition(line: -3, offset: .nan), for: doc("b"))
+        store.save(SavedPosition(line: 1, offset: -.infinity), for: doc("c"))
+        store.save(SavedPosition(line: 1, offset: -1e12), for: doc("d"))
+        store.save(SavedPosition(line: 1, offset: 1e12), for: doc("e"))
         #expect(store.position(for: doc("a")) == SavedPosition(line: Int(Int32.max), offset: 0))
         #expect(store.position(for: doc("b")) == SavedPosition(line: 0, offset: 0))
+        #expect(store.position(for: doc("c")) == SavedPosition(line: 1, offset: 0))
+        #expect(store.position(for: doc("d")) == SavedPosition(line: 1, offset: -100_000))
+        #expect(store.position(for: doc("e")) == SavedPosition(line: 1, offset: 1e9))
+    }
+
+    /// The page's top padding puts the first element below the top of the view: a negative offset.
+    @Test func aNegativeOffsetRoundTrips() {
+        let folder = Folder(); defer { folder.cleanUp() }
+        PositionStore(fileURL: folder.file).save(SavedPosition(line: 1, offset: -45), for: doc("a"))
+        #expect(PositionStore(fileURL: folder.file).position(for: doc("a")) == SavedPosition(line: 1, offset: -45))
     }
 
     @Test func createsItsFolderOnFirstWrite() {
