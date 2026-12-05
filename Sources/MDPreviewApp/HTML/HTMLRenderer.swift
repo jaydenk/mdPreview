@@ -1,5 +1,6 @@
 import Foundation
 import MDPreviewCore
+import os
 
 struct RenderOptions {
     var allowRemoteImages: Bool
@@ -15,7 +16,10 @@ struct RenderOptions {
 /// open (an unclosed `<details>`) takes the following top-level blocks until they close; at the
 /// end of the document whatever is still open is closed. Positions inside a chunk are relative
 /// to the chunk's `line`, `firstTask` and `firstHeading`, so a chunk's HTML does not change when
-/// lines, tasks or headings are added above it.
+/// lines, tasks or headings are added above it. For the same reason headings carry no `id`: the
+/// core's anchors are de-duplicated with suffixes (`a`, `a-1`), so a heading with the same text
+/// added above would change a later one's anchor. Document ids could also collide with the page
+/// shell's own. Anchor links are resolved in Swift to a heading index (`data-h`).
 ///
 /// Raw HTML goes through `HTMLSanitiser`, everything else through `HTMLEscape`. Each sanitiser
 /// has a deliberately limited reach:
@@ -49,6 +53,7 @@ enum HTMLRenderer {
 
 private struct ChunkWriter {
     static let taskLabelLimit = 200
+    static let log = Logger(subsystem: "mdpreview.app", category: "renderer")
 
     let document: Document
     let options: RenderOptions
@@ -157,11 +162,7 @@ private struct ChunkWriter {
         switch block.kind {
         case .heading(let level, let content, let headingIndex):
             let name = "h\(min(max(level, 1), 6))"
-            html += "<" + name
-            if document.headings.indices.contains(headingIndex) {
-                html += " id=\"" + HTMLEscape.attribute(document.headings[headingIndex].anchor) + "\""
-            }
-            html += " data-h=\"\(headingIndex - firstHeading)\" data-stop tabindex=\"-1\"" + position(block.line) + ">"
+            html += "<" + name + " data-h=\"\(headingIndex - firstHeading)\" data-stop tabindex=\"-1\"" + position(block.line) + ">"
             writeInlines(content)
             html += "</" + name + ">"
         case .paragraph(let content):
@@ -202,11 +203,11 @@ private struct ChunkWriter {
                 html += "</tbody>"
             }
             html += "</table></div>"
-        case .tableRow:
-            // Only found inside a table, which writes its rows itself.
-            writeRow(block, alignments: [])
-        case .tableCell(let content):
-            writeInlines(content)
+        case .tableRow, .tableCell:
+            // The core puts rows only in a table and cells only in a row, and the table writes
+            // both itself. Anywhere else a `<tr>` or `<td>` would be misplaced markup, so nothing
+            // is written.
+            assertionFailure("table row or cell outside a table")
         case .thematicBreak:
             html += "<hr" + position(block.line) + ">"
         case .html(let raw):
@@ -300,6 +301,7 @@ private struct ChunkWriter {
     /// (`==` on String is canonical equivalence, which would accept a different spelling).
     private mutating func writeTokens(_ tokens: [HighlightToken], text: String) {
         guard tokens.map(\.text).joined().unicodeScalars.elementsEqual(text.unicodeScalars) else {
+            ChunkWriter.log.debug("Ignored highlight tokens that do not spell their code block")
             html += HTMLEscape.text(text)
             return
         }

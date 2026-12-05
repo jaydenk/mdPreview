@@ -36,13 +36,13 @@ import Testing
 
     // MARK: Headings and tasks
 
-    @Test func headingCarriesAnchorAndRelativeIndex() {
+    @Test func headingCarriesRelativeIndexAndNoID() {
         let r = Self.render("# One\n\npara\n\n## Two Words\n")
         #expect(r.chunks.count == 3)
-        #expect(r.chunks[0].html == "<h1 id=\"one\" data-h=\"0\" data-stop tabindex=\"-1\" data-l=\"0\">One</h1>")
+        #expect(r.chunks[0].html == "<h1 data-h=\"0\" data-stop tabindex=\"-1\" data-l=\"0\">One</h1>")
         #expect(r.chunks[1].html == "<p data-l=\"0\">para</p>")
         #expect(r.chunks[2].html
-            == "<h2 id=\"two-words\" data-h=\"0\" data-stop tabindex=\"-1\" data-l=\"0\">Two Words</h2>")
+            == "<h2 data-h=\"0\" data-stop tabindex=\"-1\" data-l=\"0\">Two Words</h2>")
         #expect(r.chunks.map(\.line) == [1, 3, 5])
         #expect(r.chunks.map(\.firstHeading) == [0, 1, 1])
     }
@@ -130,6 +130,14 @@ import Testing
         #expect(more.chunks.suffix(2).map(\.html) == before.chunks.suffix(2).map(\.html))
         #expect(more.chunks.suffix(2).map(\.firstTask) == [1, 2])
         #expect(more.chunks.suffix(2).map(\.firstHeading) == [1, 1])
+
+        // A heading with the same text added above would change a de-duplicated anchor; the
+        // HTML carries none, so the later chunk is identical.
+        let same = Self.render("# A\n\ntext\n\n# A\n")
+        let sameMore = Self.render("# A\n\n# A\n\ntext\n\n# A\n")
+        #expect(sameMore.chunks.last?.html == same.chunks.last?.html)
+        #expect(sameMore.chunks.last?.firstHeading == 2)
+        #expect(same.chunks.last?.firstHeading == 1)
     }
 
     // MARK: Code
@@ -358,6 +366,7 @@ import Testing
                     #expect(document.blocks.isEmpty || !r.chunks.isEmpty, "\(name)")
                     for chunk in r.chunks {
                         #expect(!chunk.html.isEmpty, "\(folder)/\(name) chunk at line \(chunk.line)")
+                        #expect(!chunk.html.contains(" id="), "\(folder)/\(name) chunk at line \(chunk.line)")
                     }
                     Self.expectNoActiveMarkup(Self.joined(r))
                 }

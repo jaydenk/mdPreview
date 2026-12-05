@@ -233,6 +233,27 @@ import Testing
         #expect(sanitiser.closeAll() == "")
     }
 
+    @Test func endRawTextReadsTheNextFragmentAsMarkupAndKeepsElementsOpen() {
+        var sanitiser = HTMLSanitiser(allowRemoteImages: false)
+        #expect(sanitiser.sanitise("<details><svg>") == "<details>&lt;svg&gt;")
+        #expect(sanitiser.sanitise("<b>x</b>") == "&lt;b&gt;x&lt;/b&gt;")
+        sanitiser.endRawText()
+        #expect(sanitiser.openElements == ["details"])
+        #expect(sanitiser.sanitise("<b>x</b></details>") == "<b>x</b></details>")
+        #expect(sanitiser.openElements.isEmpty)
+        sanitiser.endRawText()
+        #expect(sanitiser.sanitise("<i>y</i>") == "<i>y</i>")
+    }
+
+    @Test func blockedImageEscapesSourceAndAlt() {
+        #expect(HTMLSanitiser.blockedImage(source: "https://e/a\"b<.png", alt: "a <b> & \"c\"")
+            == "<span class=\"mdp-blocked-image\" title=\"https://e/a&quot;b&lt;.png\">a &lt;b&gt; &amp; \"c\"</span>")
+        var sanitiser = HTMLSanitiser(allowRemoteImages: false)
+        #expect(sanitiser.sanitise("<img src=\"https://e/x.png\" alt=\"pic\">")
+            == HTMLSanitiser.blockedImage(source: "https://e/x.png", alt: "pic"))
+        #expect(sanitiser.blockedRemoteImages == 1)
+    }
+
     @Test func closeInlineLeavesDetailsOpen() {
         var sanitiser = HTMLSanitiser(allowRemoteImages: false)
         _ = sanitiser.sanitise("<details><summary><kbd>")
