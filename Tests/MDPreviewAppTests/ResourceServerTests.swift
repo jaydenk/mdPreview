@@ -1,0 +1,260 @@
+import Foundation
+import Testing
+@testable import MDPreviewApp
+
+/// Counts calls to the injected fetch so tests can prove it was (not) used.
+private final class FetchLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var urls: [URL] = []
+    func record(_ url: URL) { lock.lock(); urls.append(url); lock.unlock() }
+    var calls: [URL] { lock.lock(); defer { lock.unlock() }; return urls }
+}
+
+private let pngBytes = Data(base64Encoded:
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")!
+
+private struct Fixture {
+    let root: URL
+    let folder: URL
+    let log = FetchLog()
+
+    init() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("rs-\(UUID().uuidString)")
+        folder = root.appendingPathComponent("docs")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: root) }
+
+    func write(_ name: String, _ data: Data = Data("x".utf8)) throws {
+        let url = root.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url)
+    }
+
+    func server(
+        allowRemote: Bool = true,
+        localLimit: Int = ResourceServer.maximumLocalImageBytes,
+        remoteLimit: Int = ResourceServer.maximumRemoteImageBytes,
+        fetch: (@Sendable (URL) async throws -> (Data, URLResponse))? = nil
+    ) -> ResourceServer {
+        let folder = folder
+        let log = log
+        return ResourceServer(
+            documentFolder: { folder },
+            themeCSS: { $0 == "dark" ? Data("body{}".utf8) : nil },
+            allowRemoteImages: { allowRemote },
+            fetch: { url in
+                log.record(url)
+                if let fetch { return try await fetch(url) }
+                throw URLError(.notConnectedToInternet)
+            },
+            maximumLocalImageBytes: localLimit,
+            maximumRemoteImageBytes: remoteLimit
+        )
+    }
+}
+
+private func page(_ path: String, host: String = "doc") -> URL {
+    URL(string: "mdpreview-app://\(host)\(path)")!
+}
+
+private func localImageURL(_ p: String) -> URL {
+    var c = URLComponents(string: "mdpreview-app://doc/image/local")!
+    c.queryItems = [URLQueryItem(name: "p", value: p)]
+    return c.url!
+}
+
+private func remoteImageURL(_ u: String) -> URL {
+    var c = URLComponents(string: "mdpreview-app://doc/image/remote")!
+    c.queryItems = [URLQueryItem(name: "u", value: u)]
+    return c.url!
+}
+
+private func httpResponse(_ url: URL, status: Int = 200, mime: String?) -> URLResponse {
+    HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
+                    headerFields: mime.map { ["Content-Type": $0] } ?? [:])!
+}
+
+@Suite struct ResourceServerTests {
+    @Test func shellCarriesThePolicy() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        let r = await f.server().respond(to: ResourceServer.shellURL)
+        #expect(r.status == 200)
+        #expect(r.mimeType == "text/html")
+        #expect(r.headers["Content-Security-Policy"] == ResourceServer.contentSecurityPolicy)
+        let html = String(decoding: r.body, as: UTF8.self)
+        #expect(html.contains("<main id=\"doc\">"))
+        #expect(html.contains("href=\"base.css\""))
+        #expect(html.contains("src=\"page.js\""))
+    }
+
+    @Test func baseStylesheetAndScriptAreServed() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        let css = await f.server().respond(to: page("/base.css"))
+        let js = await f.server().respond(to: page("/page.js"))
+        #expect(css.status == 200 && css.mimeType == "text/css" && !css.body.isEmpty)
+        #expect(js.status == 200 && js.mimeType == "text/javascript" && !js.body.isEmpty)
+        #expect(css.headers["Content-Security-Policy"] == nil)
+    }
+
+    @Test func unknownPathAndForeignHostAre404() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        let s = f.server()
+        #expect(await s.respond(to: page("/nope")).status == 404)
+        #expect(await s.respond(to: page("/shell.html/")).status == 404)
+        #expect(await s.respond(to: page("/shell.html", host: "evil")).status == 404)
+        #expect(await s.respond(to: URL(string: "https://doc/shell.html")!).status == 404)
+        #expect(await s.respond(to: page("/image/local")).status == 404)
+        #expect(await s.respond(to: page("/image/remote")).status == 404)
+    }
+
+    @Test func themeRouteServesAndMisses() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        let s = f.server()
+        let hit = await s.respond(to: page("/theme.css?id=dark"))
+        #expect(hit.status == 200 && hit.mimeType == "text/css" && hit.body == Data("body{}".utf8))
+        #expect(await s.respond(to: page("/theme.css?id=missing")).status == 404)
+        #expect(await s.respond(to: page("/theme.css")).status == 404)
+    }
+
+    @Test func localImageIsServedWithItsType() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        try f.write("docs/pics/a b.png", pngBytes)
+        let r = await f.server().respond(to: localImageURL("pics/a b.png"))
+        #expect(r.status == 200)
+        #expect(r.mimeType == "image/png")
+        #expect(r.body == pngBytes)
+    }
+
+    @Test func localNonImageIsRefused() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        for name in ["secret.txt", "id_rsa", "x.html", "x.js", "x.pdf"] {
+            try f.write("docs/\(name)")
+            #expect(await f.server().respond(to: localImageURL(name)).status == 404, "\(name)")
+        }
+    }
+
+    @Test func localImageOutsideTheFolderIsServedOnlyIfAnImage() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        try f.write("a.png", pngBytes)
+        try f.write(".ssh/id_rsa")
+        #expect(await f.server().respond(to: localImageURL("../a.png")).status == 200)
+        #expect(await f.server().respond(to: localImageURL("../.ssh/id_rsa")).status == 404)
+        #expect(await f.server().respond(to: localImageURL("../../.ssh/id_rsa")).status == 404)
+    }
+
+    @Test func symlinkedImageNameToNonImageIsRefused() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        try f.write("secret.txt")
+        try FileManager.default.createSymbolicLink(
+            at: f.folder.appendingPathComponent("pic.png"),
+            withDestinationURL: f.root.appendingPathComponent("secret.txt"))
+        #expect(await f.server().respond(to: localImageURL("pic.png")).status == 404)
+    }
+
+    @Test func directoryNamedLikeAnImageIsRefused() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        try FileManager.default.createDirectory(
+            at: f.folder.appendingPathComponent("dir.png"), withIntermediateDirectories: true)
+        #expect(await f.server().respond(to: localImageURL("dir.png")).status == 404)
+    }
+
+    @Test func oversizeLocalImageIsRefused() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        try f.write("docs/big.png", Data(count: 101))
+        try f.write("docs/ok.png", Data(count: 100))
+        let s = f.server(localLimit: 100)
+        #expect(await s.respond(to: localImageURL("big.png")).status == 404)
+        #expect(await s.respond(to: localImageURL("ok.png")).status == 200)
+    }
+
+    @Test func missingFileIs404() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        #expect(await f.server().respond(to: localImageURL("gone.png")).status == 404)
+    }
+
+    @Test func noDocumentFolderIs404() async throws {
+        let server = ResourceServer(
+            documentFolder: { nil }, themeCSS: { _ in nil }, allowRemoteImages: { false },
+            fetch: { _ in throw URLError(.badURL) })
+        #expect(await server.respond(to: localImageURL("a.png")).status == 404)
+    }
+
+    @Test func remoteRefusedWhenNotAllowed() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        let r = await f.server(allowRemote: false).respond(to: remoteImageURL("https://example.com/a.png"))
+        #expect(r.status == 403)
+        #expect(f.log.calls.isEmpty)
+    }
+
+    @Test func remoteServedWhenAllowed() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        let s = f.server { url in (pngBytes, httpResponse(url, mime: "image/png")) }
+        let r = await s.respond(to: remoteImageURL("https://example.com/a.png"))
+        #expect(r.status == 200 && r.mimeType == "image/png" && r.body == pngBytes)
+        #expect(f.log.calls == [URL(string: "https://example.com/a.png")!])
+    }
+
+    @Test func remoteNonImageIs502() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        let s = f.server { url in (Data("<html>".utf8), httpResponse(url, mime: "text/html")) }
+        #expect(await s.respond(to: remoteImageURL("https://example.com/a.png")).status == 502)
+    }
+
+    @Test func remoteWithoutAMimeTypeIs502() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        let s = f.server { url in (pngBytes, httpResponse(url, mime: nil)) }
+        #expect(await s.respond(to: remoteImageURL("https://example.com/a.png")).status == 502)
+    }
+
+    @Test func remoteOversizeIs502() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        let s = f.server(remoteLimit: 100) { url in (Data(count: 101), httpResponse(url, mime: "image/png")) }
+        #expect(await s.respond(to: remoteImageURL("https://example.com/a.png")).status == 502)
+        let ok = f.server(remoteLimit: 100) { url in (Data(count: 100), httpResponse(url, mime: "image/png")) }
+        #expect(await ok.respond(to: remoteImageURL("https://example.com/a.png")).status == 200)
+    }
+
+    @Test func remoteNon200Is502() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        let s = f.server { url in (pngBytes, httpResponse(url, status: 404, mime: "image/png")) }
+        #expect(await s.respond(to: remoteImageURL("https://example.com/a.png")).status == 502)
+    }
+
+    @Test func remoteFetchErrorIs502() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        let r = await f.server().respond(to: remoteImageURL("https://example.com/a.png"))
+        #expect(r.status == 502)
+        #expect(f.log.calls.count == 1)
+    }
+
+    @Test func remoteWithFileOrDataSchemeIs502WithoutFetching() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        for u in ["file:///etc/passwd", "data:image/png;base64,AAAA", "ftp://example.com/a.png",
+                  "mdpreview-app://doc/shell.html", "not a url", "https:///a.png"] {
+            #expect(await f.server().respond(to: remoteImageURL(u)).status == 502, "\(u)")
+        }
+        #expect(f.log.calls.isEmpty)
+    }
+
+    @Test func everyResponseHasNosniff() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        try f.write("docs/a.png", pngBytes)
+        let s = f.server { url in (pngBytes, httpResponse(url, mime: "image/png")) }
+        let urls = [
+            ResourceServer.shellURL, page("/base.css"), page("/page.js"),
+            page("/theme.css?id=dark"), page("/theme.css?id=nope"), page("/nope"),
+            page("/shell.html", host: "evil"),
+            localImageURL("a.png"), localImageURL("gone.png"),
+            remoteImageURL("https://example.com/a.png"), remoteImageURL("file:///x"),
+        ]
+        for url in urls {
+            let r = await s.respond(to: url)
+            #expect(r.headers["X-Content-Type-Options"] == "nosniff", "\(url)")
+            #expect(r.headers["Cache-Control"] == "no-store", "\(url)")
+        }
+        let refused = await f.server(allowRemote: false).respond(to: remoteImageURL("https://example.com/a.png"))
+        #expect(refused.headers["X-Content-Type-Options"] == "nosniff")
+    }
+}
