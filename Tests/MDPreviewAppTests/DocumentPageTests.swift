@@ -1,0 +1,801 @@
+import AppKit
+import Foundation
+import MDPreviewCore
+import Testing
+import WebKit
+
+@testable import MDPreviewApp
+
+/// Drives a real `WKWebView` through `DocumentPage`. Each test has its own page in an off-screen window.
+@Suite(.serialized) @MainActor struct DocumentPageTests {
+    // MARK: Helpers
+
+    /// Blocks joined by blank lines: block `k` starts on line `2k + 1`.
+    static func blocks(_ items: [String]) -> String {
+        items.joined(separator: "\n\n") + "\n"
+    }
+
+    static func paragraphs(_ count: Int, _ prefix: String = "Paragraph") -> [String] {
+        (0..<count).map { "\(prefix) \($0) " + String(repeating: "words ", count: 12) }
+    }
+
+    /// Runs `body` with a ready page and closes it afterwards.
+    static func withPage(_ body: (WebHarness) async throws -> Void) async throws {
+        let harness = try await WebHarness.make()
+        defer { harness.close() }
+        try await body(harness)
+    }
+
+    /// The element the test cares about, found by its text, as a JavaScript expression.
+    static func paragraph(_ text: String) -> String {
+        "Array.from(document.querySelectorAll('#doc p')).find(p => p.textContent.startsWith(\(WebHarness.quoted(text) + " ")))"
+    }
+
+    /// A description of the focused element: a task's label or the element's text.
+    static let focused = """
+        const a = document.activeElement;
+        if (!a || a === document.body) return 'none';
+        return a.getAttribute('aria-label') || a.textContent.trim();
+        """
+
+    // MARK: Loading
+
+    @Test func shellLoadsAndReportsReady() async throws {
+        let harness = try await WebHarness.make()
+        defer { harness.close() }
+        #expect(harness.messages.first == .ready)
+        #expect(harness.messages.filter { $0 == .ready }.count == 1)
+        #expect(try await harness.jsString("return location.href") == ResourceServer.shellURL.absoluteString)
+        #expect(try await harness.jsString("return typeof window.mdp") == "object")
+    }
+
+    @Test func loadTwiceBeforeReadyStartsOneNavigation() async throws {
+        let h = try await WebHarness.make(load: false)
+        defer { h.close() }
+        h.page.load()
+        h.page.load()
+        try await h.nextMessage(from: 0) { $0 == .ready }
+        try await h.render(Self.blocks(["Text"]))
+        try await h.js("await new Promise(r => setTimeout(r, 300))")
+        #expect(h.messages.filter { $0 == .ready }.count == 1)
+        #expect(try await h.jsString("return document.querySelector('#doc').textContent") == "Text")
+    }
+
+    @Test func contentProcessEndingIsReported() async throws {
+        let h = try await WebHarness.make(load: false)
+        defer { h.close() }
+        var ended = 0
+        h.page.onTerminate = { ended += 1 }
+        h.page.webViewWebContentProcessDidTerminate(h.page.webView)
+        #expect(ended == 1)
+    }
+
+    @Test func pageIsReleased() async throws {
+        weak var released: DocumentPage?
+        weak var view: WKWebView?
+        do {
+            let h = try await WebHarness.make()
+            try await h.render(Self.blocks(["# Title", "- [ ] t"]))
+            h.page.setTheme(id: "x")
+            _ = try await h.js("return 1")
+            released = h.page
+            view = h.page.webView
+            h.close()
+        }
+        // Nothing announces a release; WebKit lets go of the view once its pending work drains.
+        let clock = ContinuousClock()
+        let deadline = clock.now + WebHarness.timeout
+        while (released != nil || view != nil) && clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(released == nil)
+        #expect(view == nil)
+    }
+
+    @Test func emptyDocumentIsShown() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["# Title", "- [ ] t"]))
+            let start = h.messages.count
+            try await h.render("")
+            #expect(try await h.jsInt("return document.querySelectorAll('#doc > section').length") == 0)
+            guard case .scroll(let position, let heading) = h.messages[start] else { Issue.record("no report"); return }
+            #expect(position.line == 0)
+            #expect(heading == nil)
+            try await h.key("Tab")
+            try await h.key("Tab", option: true)
+            #expect(try await h.jsString(Self.focused) == "none")
+        }
+    }
+
+    @Test func malformedPatchIsRefusedBeforeTouchingThePage() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["One", "Two"]))
+            for bad in [
+                "{keep: 0, remove: 2, insert: ['<p>a</p>', '<p>b</p>'], lines: [3, 1], firstTasks: [0, 0], firstHeadings: [0, 0], revision: 0}",
+                "{keep: 0, remove: 2, insert: ['<p>a</p>', '<p>b</p>'], lines: [1, 3], firstTasks: [1, 0], firstHeadings: [0, 0], revision: 0}",
+                "{keep: 0, remove: 2, insert: ['<p>a</p>', '<p>b</p>'], lines: [1, 3], firstTasks: [0, 0], firstHeadings: [-1, 0], revision: 0}",
+                "{keep: 0, remove: 2, insert: ['<p>a</p>'], lines: [1, 3], firstTasks: [0, 0], firstHeadings: [0, 0], revision: 0}",
+            ] {
+                #expect(try await h.jsBool("try { mdp.apply(\(bad)); return false; } catch (e) { return e instanceof TypeError; }"), "\(bad)")
+                #expect(try await h.jsString("return document.querySelector('#doc').textContent") == "OneTwo")
+            }
+            // The same shape with sound arrays is accepted.
+            try await h.js("mdp.apply({keep: 0, remove: 2, insert: ['<p>a</p>', '<p>b</p>'], lines: [1, 3], firstTasks: [0, 0], firstHeadings: [0, 0], revision: 0})")
+            #expect(try await h.jsString("return document.querySelector('#doc').textContent") == "ab")
+        }
+    }
+
+    // MARK: Patches
+
+    @Test func applyBuildsOneSectionPerChunk() async throws {
+        try await Self.withPage { h in
+            let document = try await h.render(Self.blocks(["# Title", "Some text.", "- [ ] one\n- [x] two", "```\ncode\n```"]))
+            let rendered = HTMLRenderer.render(document, options: h.renderOptions())
+            #expect(try await h.jsInt("return document.querySelectorAll('#doc > section.chunk').length")
+                == rendered.chunks.count)
+            #expect(try await h.jsInt("return document.getElementById('doc').children.length") == rendered.chunks.count)
+            // Positions in the DOM stay relative.
+            #expect(try await h.jsString("return document.querySelector('#doc > section:nth-child(3) li').getAttribute('data-l')") == "0")
+        }
+    }
+
+    @Test func patchReplacesOnlyTheChangedSection() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["First", "Second", "Third", "Fourth"]))
+            try await h.js("""
+                const s = document.querySelectorAll('#doc > section');
+                s[0].mdpTag = 'first'; s[3].mdpTag = 'fourth';
+                """)
+            try await h.render(Self.blocks(["First", "Second", "Third changed", "Fourth"]))
+            #expect(try await h.jsString("return document.querySelectorAll('#doc > section')[0].mdpTag") == "first")
+            #expect(try await h.jsString("return document.querySelectorAll('#doc > section')[3].mdpTag") == "fourth")
+            #expect(try await h.jsString("return document.querySelectorAll('#doc > section')[2].textContent") == "Third changed")
+            #expect(try await h.jsBool("return document.querySelectorAll('#doc > section')[2].mdpTag === undefined"))
+        }
+    }
+
+    @Test func whitespaceOnlyChunksAreHandled() async throws {
+        try await Self.withPage { h in
+            let tail = Self.paragraphs(30)
+            let markdown = Self.blocks(["Before", "<!-- a comment -->", "- [ ] the task", "# After"] + tail)
+            let document = try await h.render(markdown)
+            let rendered = HTMLRenderer.render(document, options: h.renderOptions())
+            // The comment's chunk has no element at all.
+            let empty = try #require(rendered.chunks.firstIndex { !$0.html.contains("<") })
+            #expect(rendered.chunks[empty].line == 3)
+            #expect(try await h.jsInt("return document.querySelectorAll('#doc > section').length") == rendered.chunks.count)
+
+            // Scrolling to it, and reporting from it, still works.
+            let start = h.messages.count
+            h.page.scroll(to: SavedPosition(line: 3, offset: 0))
+            let report = try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
+            guard case .scroll(let position, _) = report else { Issue.record("no scroll"); return }
+            #expect([3, 5].contains(position.line))
+
+            // Task numbers and focus still work around it.
+            #expect(try await h.key("Tab"))
+            #expect(try await h.jsString(Self.focused) == "the task")
+            try await h.render(Self.blocks(["- [ ] new", "Before", "<!-- a comment -->", "- [ ] the task", "# After"] + tail))
+            #expect(try await h.jsString(Self.focused) == "the task")
+            let before = h.messages.count
+            try await h.js("document.querySelector('input[aria-label=\"the task\"]').click()")
+            #expect(try await h.nextMessage(from: before) { if case .toggle = $0 { true } else { false } } == .toggle(task: 1, revision: 0))
+
+            // Removing the empty chunk.
+            try await h.render(Self.blocks(["- [ ] new", "Before", "- [ ] the task", "# After"] + tail))
+            #expect(try await h.jsInt("return document.querySelectorAll('#doc > section').length") == 4 + tail.count)
+        }
+    }
+
+    // MARK: Tasks
+
+    @Test func clickingACheckboxPostsToggleAndDoesNotChangeIt() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["- [ ] zero\n- [x] one"]))
+            let start = h.messages.count
+            try await h.js("document.querySelectorAll('#doc input')[1].click()")
+            #expect(try await h.nextMessage(from: start) { if case .toggle = $0 { true } else { false } } == .toggle(task: 1, revision: 0))
+            #expect(try await h.jsBool("return document.querySelectorAll('#doc input')[1].checked"))
+            #expect(try await h.jsBool("return !document.querySelectorAll('#doc input')[0].checked"))
+        }
+    }
+
+    @Test func setCheckedChangesIt() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["- [ ] zero", "Text", "- [ ] one\n- [ ] two"]))
+            h.page.setChecked(task: 2, true)
+            #expect(try await h.jsBool("return document.querySelector('input[aria-label=\"two\"]').checked"))
+            #expect(try await h.jsBool("return !document.querySelector('input[aria-label=\"one\"]').checked"))
+            h.page.setChecked(task: 2, false)
+            h.page.setChecked(task: 0, true)
+            #expect(try await h.jsBool("return !document.querySelector('input[aria-label=\"two\"]').checked"))
+            #expect(try await h.jsBool("return document.querySelector('input[aria-label=\"zero\"]').checked"))
+            // An index with no box changes nothing and does not fail the page.
+            h.page.setChecked(task: 99, true)
+            #expect(try await h.jsInt("return document.querySelectorAll('#doc input:checked').length") == 1)
+        }
+    }
+
+    @Test func taskNumbersFollowInsertedTasksAbove() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["- [ ] a", "Middle", "- [ ] b"]))
+            try await h.js("document.querySelector('input[aria-label=\"b\"]').mdpTag = 'old'")
+            try await h.render(Self.blocks(["- [ ] new", "Top", "- [ ] a", "Middle", "- [ ] b"]))
+            // The same box, now with a new index.
+            #expect(try await h.jsString("return document.querySelector('input[aria-label=\"b\"]').mdpTag") == "old")
+            let start = h.messages.count
+            try await h.js("document.querySelector('input[aria-label=\"b\"]').click()")
+            #expect(try await h.nextMessage(from: start) { if case .toggle = $0 { true } else { false } } == .toggle(task: 2, revision: 0))
+        }
+    }
+
+    @Test func toggleCarriesTheRevisionOfTheLastApply() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["- [ ] a"]), revision: 3)
+            try await h.render(Self.blocks(["- [ ] a", "More"]), revision: 7)
+            let start = h.messages.count
+            try await h.js("document.querySelector('#doc input').click()")
+            #expect(try await h.nextMessage(from: start) { if case .toggle = $0 { true } else { false } }
+                == .toggle(task: 0, revision: 7))
+            // A refused patch leaves the revision as it was.
+            #expect(try await h.jsBool("""
+                try { mdp.apply({keep: 2, remove: 0, insert: [], lines: [1, 3], firstTasks: [0, 1], firstHeadings: [0, 0],
+                    revision: -1}); return false; } catch (e) { return e instanceof TypeError; }
+                """))
+            let again = h.messages.count
+            try await h.key("Tab")
+            try await h.key(" ")
+            #expect(try await h.nextMessage(from: again) { if case .toggle = $0 { true } else { false } }
+                == .toggle(task: 0, revision: 7))
+        }
+    }
+
+    @Test func disabledCheckboxPostsNothing() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["- [ ] off"]), tasksEnabled: false)
+            #expect(try await h.jsBool("return document.querySelector('#doc input').disabled"))
+            let start = h.messages.count
+            try await h.js("document.querySelector('#doc input').click()")
+            // An enabled box clicked afterwards is the first toggle to arrive.
+            try await h.render(Self.blocks(["- [ ] off", "- [ ] on"]), tasksEnabled: false)
+            try await h.js("""
+                const box = document.createElement('input');
+                box.type = 'checkbox';
+                document.querySelectorAll('#doc > section')[0].append(box);
+                box.click();
+                """)
+            try await h.render(Self.blocks(["# Done"]))
+            #expect(!h.messages.dropFirst(start).contains { if case .toggle = $0 { true } else { false } })
+        }
+    }
+
+    // MARK: Keys
+
+    static let stopsDocument = blocks([
+        "# H0", "Text one.", "- [ ] Task 0\n- [ ] Task 1", "## H1", "A [link](https://example.com/) here.",
+        "```\ncode\n```", "- [ ] Task 2", "### H2", "<details><summary>More</summary>\n\nInside\n\n</details>",
+        "- [ ] Task 3",
+    ])
+
+    /// The labels of the document's stops, in order.
+    static func expectedStops(_ document: Document) -> [String] {
+        document.stops.map {
+            switch $0 {
+            case .heading(let i): document.headings[i].text
+            case .task(let i): "Task \(i)"
+            }
+        }
+    }
+
+    func walk(_ h: WebHarness, count: Int, shift: Bool = false, option: Bool = false) async throws -> [String] {
+        var visited: [String] = []
+        for _ in 0..<count {
+            #expect(try await h.key("Tab", shift: shift, option: option))
+            visited.append(try await h.jsString(Self.focused))
+        }
+        return visited
+    }
+
+    @Test func tabWalksHeadingsAndTasksInOrder() async throws {
+        try await Self.withPage { h in
+            let document = try await h.render(Self.stopsDocument)
+            let expected = Self.expectedStops(document)
+            #expect(expected.count == 7)
+            #expect(try await walk(h, count: expected.count) == expected)
+        }
+    }
+
+    @Test func shiftTabWalksBack() async throws {
+        try await Self.withPage { h in
+            let document = try await h.render(Self.stopsDocument)
+            let expected = Self.expectedStops(document)
+            _ = try await walk(h, count: expected.count)
+            #expect(try await walk(h, count: expected.count - 1, shift: true) == Array(expected.reversed().dropFirst()))
+        }
+    }
+
+    @Test func tabStopsAtTheEnds() async throws {
+        try await Self.withPage { h in
+            let document = try await h.render(Self.stopsDocument)
+            let expected = Self.expectedStops(document)
+            _ = try await walk(h, count: expected.count)
+            #expect(try await walk(h, count: 2) == [expected.last!, expected.last!])
+            _ = try await walk(h, count: expected.count, shift: true)
+            #expect(try await walk(h, count: 1, shift: true) == [expected.first!])
+        }
+    }
+
+    @Test func tabWithNothingFocusedStartsFromTheView() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["# H0"] + Self.paragraphs(40) + ["# H1"] + Self.paragraphs(40) + ["# H2"]))
+            let place = "const h = Array.from(document.querySelectorAll('#doc h1'))[1]; scrollTo(0, h.getBoundingClientRect().top + scrollY + "
+            // H1 just below the top: Tab goes to it.
+            try await h.js(place + "-2)")
+            #expect(try await h.key("Tab"))
+            #expect(try await h.jsString(Self.focused) == "H1")
+            // H1 just above the top: Tab goes to the next, Shift-Tab to H1.
+            try await h.js("document.activeElement.blur()")
+            try await h.js(place + "5)")
+            #expect(try await h.key("Tab"))
+            #expect(try await h.jsString(Self.focused) == "H2")
+            try await h.js("document.activeElement.blur()")
+            try await h.js(place + "5)")
+            #expect(try await h.key("Tab", shift: true))
+            #expect(try await h.jsString(Self.focused) == "H1")
+        }
+    }
+
+    @Test func optionTabAlsoVisitsLinksAndCopyButtons() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.stopsDocument)
+            h.page.setRemoteImageNotice(count: 1)
+            let visited = try await walk(h, count: 12, option: true)
+            #expect(visited == [
+                "Load Remote Images", "H0", "Task 0", "Task 1", "H1", "link", "Copy", "Task 2", "H2", "More", "Task 3",
+                "Task 3",
+            ])
+        }
+    }
+
+    @Test func otherKeysAreNotIntercepted() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.stopsDocument)
+            #expect(try await h.key("Tab"))
+            for key in ["ArrowDown", "a", " ", "Enter", "Escape"] {
+                #expect(try await !h.key(key), "\(key) on a heading")
+            }
+            // Control-Tab and Command-Tab belong to the app.
+            #expect(try await !h.jsBool("""
+                const e = new KeyboardEvent('keydown', {key: 'Tab', ctrlKey: true, bubbles: true, cancelable: true});
+                document.activeElement.dispatchEvent(e); return e.defaultPrevented;
+                """))
+        }
+    }
+
+    @Test func focusMovesToTheSameStopWhenItsChunkIsReplaced() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["# H", "- [ ] Task 0\n- [ ] Task 1", "## Next"]))
+            _ = try await walk(h, count: 3)
+            #expect(try await h.jsString(Self.focused) == "Task 1")
+            // The list is rewritten: task 1 is a new element with a new label.
+            try await h.render(Self.blocks(["# H", "- [ ] Task 0\n- [ ] Task 1 renamed", "## Next"]))
+            #expect(try await h.jsString(Self.focused) == "Task 1 renamed")
+            // A heading too.
+            _ = try await walk(h, count: 1)
+            try await h.render(Self.blocks(["# H", "- [ ] Task 0\n- [ ] Task 1 renamed", "## Next one"]))
+            #expect(try await h.jsString(Self.focused) == "Next one")
+            // When no stop of that kind and index is left, nothing is focused.
+            try await h.render(Self.blocks(["# H", "- [ ] Task 0\n- [ ] Task 1 renamed"]))
+            #expect(try await h.jsString(Self.focused) == "none")
+        }
+    }
+
+    @Test func spaceOnAFocusedCheckboxPostsToggle() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["# H", "- [ ] Task 0\n- [ ] Task 1"]))
+            _ = try await walk(h, count: 3)
+            #expect(try await h.jsString(Self.focused) == "Task 1")
+            var start = h.messages.count
+            #expect(try await h.key(" "))
+            #expect(try await h.nextMessage(from: start) { if case .toggle = $0 { true } else { false } } == .toggle(task: 1, revision: 0))
+            start = h.messages.count
+            #expect(try await h.key("Enter"))
+            #expect(try await h.nextMessage(from: start) { if case .toggle = $0 { true } else { false } } == .toggle(task: 1, revision: 0))
+            #expect(try await h.jsBool("return !document.activeElement.checked"))
+        }
+    }
+
+    @Test func heldKeyOnACheckboxPostsOneToggle() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["- [ ] Task 0"]))
+            #expect(try await h.key("Tab"))
+            let start = h.messages.count
+            #expect(try await h.key(" "))
+            // Auto-repeats are swallowed, not acted on.
+            #expect(try await h.key(" ", repeating: true))
+            #expect(try await h.key("Enter", repeating: true))
+            // A marker toggle from a click shows every earlier message has arrived.
+            try await h.js("document.querySelector('#doc input').click()")
+            try await h.nextMessage(from: start + 1) { if case .toggle = $0 { true } else { false } }
+            let toggles = h.messages.dropFirst(start).filter { if case .toggle = $0 { true } else { false } }
+            #expect(toggles.count == 2)
+        }
+    }
+
+    /// A key event as AppKit delivers it.
+    static func keyEvent(_ type: NSEvent.EventType, window: NSWindow, isARepeat: Bool = false) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
+            with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ",
+            isARepeat: isARepeat, keyCode: 49))
+    }
+
+    @Test func realSpaceKeyOnAFocusedCheckboxPostsOneToggle() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["- [ ] Task 0", "Text"]))
+            #expect(try await h.key("Tab"))
+            #expect(h.window.makeFirstResponder(h.page.webView))
+            let start = h.messages.count
+            h.page.webView.keyDown(with: try Self.keyEvent(.keyDown, window: h.window))
+            h.page.webView.keyDown(with: try Self.keyEvent(.keyDown, window: h.window, isARepeat: true))
+            h.page.webView.keyDown(with: try Self.keyEvent(.keyDown, window: h.window, isARepeat: true))
+            h.page.webView.keyUp(with: try Self.keyEvent(.keyUp, window: h.window))
+            #expect(try await h.nextMessage(from: start) { if case .toggle = $0 { true } else { false } } == .toggle(task: 0, revision: 0))
+            // Let the key up and any activation it might cause run, then count.
+            try await h.js("await new Promise(r => setTimeout(r, 300))")
+            let toggles = h.messages.dropFirst(start).filter { if case .toggle = $0 { true } else { false } }
+            #expect(toggles.count == 1)
+            #expect(try await h.jsBool("return !document.querySelector('#doc input').checked"))
+        }
+    }
+
+    // MARK: Copy
+
+    @Test func copyButtonPostsTheCodeText() async throws {
+        try await Self.withPage { h in
+            let document = try await h.render(Self.blocks(["Intro", "```swift\nlet x = 1 < 2\nprint(x)\n```"]))
+            guard case .codeBlock(_, let text) = document.blocks[1].kind else { Issue.record("no code"); return }
+            let start = h.messages.count
+            try await h.js("document.querySelector('#doc .copy').click()")
+            #expect(try await h.nextMessage(from: start) { if case .copy = $0 { true } else { false } } == .copy(text))
+        }
+    }
+
+    // MARK: Scrolling
+
+    static let scrollDocument = blocks(["# A"] + paragraphs(60) + ["## B"] + paragraphs(60, "Later"))
+
+    @Test func scrollIsReportedWithLineAndHeading() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.scrollDocument)
+            // "Later 10" is block 62 + 10 = 72, on line 145.
+            let start = h.messages.count
+            try await h.js("const p = \(Self.paragraph("Later 10")); scrollTo(0, p.getBoundingClientRect().top + scrollY + 5)")
+            let report = try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
+            guard case .scroll(let position, let heading) = report else { return }
+            #expect(position.line == 145)
+            #expect(abs(position.offset - 5) <= 1)
+            #expect(heading == 1)
+
+            // Above the second heading, the first is reported.
+            let again = h.messages.count
+            try await h.js("const p = \(Self.paragraph("Paragraph 3")); scrollTo(0, p.getBoundingClientRect().top + scrollY)")
+            let earlier = try await h.nextMessage(from: again) { if case .scroll = $0 { true } else { false } }
+            guard case .scroll(let position2, let heading2) = earlier else { return }
+            #expect(position2.line == 9)
+            #expect(heading2 == 0)
+        }
+    }
+
+    @Test func headingScrolledToIsReportedAsCurrent() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.scrollDocument)
+            let start = h.messages.count
+            h.page.scrollToHeading(1)
+            let report = try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
+            guard case .scroll(let position, let heading) = report else { return }
+            #expect(heading == 1)
+            // The heading, or the end of the paragraph above it if that still shows.
+            #expect((121...123).contains(position.line))
+            #expect(try await h.jsDouble("return Array.from(document.querySelectorAll('#doc h2'))[0].getBoundingClientRect().top") > 0)
+        }
+    }
+
+    @Test func scrollToRestoresAPosition() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.scrollDocument)
+            let start = h.messages.count
+            h.page.scroll(to: SavedPosition(line: 101, offset: 7))  // "Paragraph 49"
+            let report = try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
+            guard case .scroll(let position, _) = report else { return }
+            #expect(position.line == 101)
+            #expect(abs(position.offset - 7) <= 1)
+            #expect(abs(try await h.jsDouble("return \(Self.paragraph("Paragraph 49")).getBoundingClientRect().top") + 7) <= 1)
+
+            // A line between blocks goes to the block before it.
+            h.page.scroll(to: SavedPosition(line: 102, offset: 0))
+            #expect(abs(try await h.jsDouble("return \(Self.paragraph("Paragraph 49")).getBoundingClientRect().top")) <= 1)
+        }
+    }
+
+    @Test func positionHoldsWhenLinesAreInsertedAbove() async throws {
+        try await Self.withPage { h in
+            let original = Self.paragraphs(400)
+            try await h.render(Self.blocks(original))
+            try await h.js("const p = \(Self.paragraph("Paragraph 200")); scrollTo(0, p.getBoundingClientRect().top + scrollY + 3)")
+            let before = try await h.jsDouble("return \(Self.paragraph("Paragraph 200")).getBoundingClientRect().top")
+            try await h.render(Self.blocks(Self.paragraphs(50, "New") + original))
+            let after = try await h.jsDouble("return \(Self.paragraph("Paragraph 200")).getBoundingClientRect().top")
+            #expect(abs(after - before) <= 1)
+            // The report sent after the patch names the paragraph's new line.
+            try await h.nextMessage(from: 0) {
+                if case .scroll(let position, _) = $0 { position.line == 2 * 250 + 1 } else { false }
+            }
+        }
+    }
+
+    @Test func positionHoldsWhenTheTopChunkItselfChanges() async throws {
+        try await Self.withPage { h in
+            var items = Self.paragraphs(400)
+            try await h.render(Self.blocks(items))
+            try await h.js("const p = \(Self.paragraph("Paragraph 200")); scrollTo(0, p.getBoundingClientRect().top + scrollY + 3)")
+            items[200] = "Paragraph 200 rewritten " + String(repeating: "longer ", count: 40)
+            try await h.render(Self.blocks(items))
+            let top = try await h.jsDouble("return \(Self.paragraph("Paragraph 200")).getBoundingClientRect().top")
+            #expect(abs(top + 3) <= 1)
+        }
+    }
+
+    // MARK: Hostile content
+
+    /// Waits until every image under the document has loaded or failed, then two timer turns.
+    static let settle = """
+        await Promise.all(Array.from(document.querySelectorAll('#doc img')).map(img => img.complete ? null :
+            new Promise(r => { img.addEventListener('load', r); img.addEventListener('error', r); })));
+        await new Promise(r => setTimeout(r, 100));
+        await new Promise(r => setTimeout(r, 100));
+        """
+
+    @Test func hostileDocumentRunsNothing() async throws {
+        try await Self.withPage { h in
+            try await h.js("""
+                window.mdpTestViolations = [];
+                document.addEventListener('securitypolicyviolation', (e) =>
+                    window.mdpTestViolations.push(e.violatedDirective + ' ' + e.blockedURI));
+                """)
+            let document = try await h.render(try WebHarness.fixture("hostile"))
+            try await h.js(Self.settle)
+            #expect(try await h.jsBool("return window.__pwned === undefined"))
+            // The sanitiser, not the policy, is what stops these: nothing was even attempted.
+            #expect(try await h.jsString("return window.mdpTestViolations.join('; ')") == "")
+            #expect(try await h.jsInt("return document.querySelectorAll('#doc :is(script, iframe, object, embed, style, link)').length") == 0)
+            #expect(try await h.jsInt("return document.querySelectorAll('#doc script').length") == 0)
+            #expect(h.network.fetched.withLock { $0 }.isEmpty)
+            // The rest of the page still renders.
+            let rendered = HTMLRenderer.render(document, options: h.renderOptions())
+            #expect(try await h.jsInt("return document.querySelectorAll('#doc > section').length") == rendered.chunks.count)
+        }
+    }
+
+    @Test func documentCannotShadowTheShell() async throws {
+        try await Self.withPage { h in
+            try await h.render(try WebHarness.fixture("hostile"))
+            // Raw HTML is sanitised of ids and headings carry none, so nothing under the container has one.
+            #expect(try await h.jsInt("return document.querySelectorAll('#mdp-doc [id], #doc [id]').length") == 0)
+            // Even forced in, a document element named like the shell's parts changes nothing.
+            try await h.js("""
+                for (const id of ['doc', 'mdp-notice', 'mdp-theme', 'mdp-remote-images', 'mdp', 'webkit']) {
+                    const div = document.createElement('div'); div.id = id; div.setAttribute('name', id);
+                    document.querySelector('#doc > section').prepend(div);
+                }
+                """)
+            h.page.showNotice("Still works")
+            h.page.setTheme(id: "after")
+            #expect(try await h.jsString("return document.querySelector('body > #mdp-notice').textContent") == "Still works")
+            #expect(try await h.jsString("return document.querySelector('head > #mdp-theme').getAttribute('href')") == "theme.css?id=after")
+            try await h.render(Self.blocks(["# Replaced"]))
+            #expect(try await h.jsString("return document.querySelector('body > #doc').textContent") == "Replaced")
+        }
+    }
+
+    @Test func inlineScriptIsBlockedByThePolicy() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["Text"]))
+            let violations = try await h.jsInt("""
+                let violations = 0;
+                document.addEventListener('securitypolicyviolation', () => violations++);
+                const section = document.querySelector('#doc > section');
+                const script = document.createElement('script');
+                script.textContent = 'window.__pwned = 1';
+                section.append(script);
+                const img = document.createElement('img');
+                const failed = new Promise(r => img.addEventListener('error', r));
+                img.setAttribute('onerror', 'window.__pwned = 2');
+                img.src = 'missing.png';
+                section.append(img);
+                section.insertAdjacentHTML('beforeend', '<img src="x" onerror="window.__pwned = 3">');
+                await failed;
+                await new Promise(r => setTimeout(r, 100));
+                return violations;
+                """)
+            #expect(try await h.jsBool("return window.__pwned === undefined"))
+            #expect(violations >= 2)
+            // The app's own calls still run.
+            #expect(try await h.jsInt("return 40 + 2") == 42)
+        }
+    }
+
+    // MARK: Images
+
+    @Test func localSVGAndPNGDisplay() async throws {
+        try await Self.withPage { h in
+            let svg = #"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8"><rect width="12" height="8" fill="red"/></svg>"#
+            try Data(svg.utf8).write(to: h.folder.appendingPathComponent("pic.svg"))
+            try HarnessNetwork.png.write(to: h.folder.appendingPathComponent("pic.png"))
+            try await h.render(Self.blocks(["![s](pic.svg) ![p](pic.png)"]))
+            try await h.js(Self.settle)
+            #expect(try await h.jsInt("return document.querySelectorAll('#doc img').length") == 2)
+            #expect(try await h.jsInt("return document.querySelector('#doc img[alt=s]').naturalWidth") == 12)
+            #expect(try await h.jsInt("return document.querySelector('#doc img[alt=p]').naturalWidth") == 2)
+        }
+    }
+
+    @Test func remoteImageIsNotRequestedWhenOff() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["![remote](https://images.example/a.png)"]))
+            #expect(try await h.jsInt("return document.querySelectorAll('#doc img').length") == 0)
+            #expect(try await h.jsInt("return document.querySelectorAll('#doc .mdp-blocked-image').length") == 1)
+            // Even an image forced in is refused by the server without fetching.
+            try await h.js("""
+                const img = document.createElement('img');
+                img.src = 'mdpreview-app://doc/image/remote?u=' + encodeURIComponent('https://images.example/a.png');
+                document.querySelector('#doc > section').append(img);
+                """)
+            try await h.js(Self.settle)
+            #expect(try await h.jsInt("return document.querySelector('#doc img').naturalWidth") == 0)
+            #expect(h.network.fetched.withLock { $0 }.isEmpty)
+        }
+    }
+
+    @Test func remoteImageIsRequestedThroughTheServerWhenOn() async throws {
+        try await Self.withPage { h in
+            h.network.allowRemote.withLock { $0 = true }
+            try await h.render(Self.blocks(["![remote](https://images.example/a.png)"]), allowRemoteImages: true)
+            try await h.js(Self.settle)
+            #expect(h.network.fetched.withLock { $0 } == [URL(string: "https://images.example/a.png")!])
+            #expect(try await h.jsString("return document.querySelector('#doc img').getAttribute('src')")
+                .hasPrefix("mdpreview-app://doc/image/remote?u="))
+            #expect(try await h.jsInt("return document.querySelector('#doc img').naturalWidth") == 2)
+        }
+    }
+
+    // MARK: Links and navigation
+
+    @Test(arguments: ["https://example.com/", "other.md", "#x", "../up/one.md"])
+    func linkClickReachesOnLinkAndDoesNotNavigate(_ href: String) async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["# x", "[the link](\(href))"]))
+            let count = h.links.count
+            try await h.js("document.querySelector('#doc a').click()")
+            #expect(try await h.nextLink(after: count) == href)
+            try await h.js("await new Promise(r => setTimeout(r, 200))")
+            #expect(try await h.jsString("return location.href") == ResourceServer.shellURL.absoluteString)
+            #expect(try await h.jsInt("return document.querySelectorAll('#doc > section').length") == 2)
+            #expect(h.links.count == count + 1)
+        }
+    }
+
+    @Test func otherNavigationIsRefused() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["Text"]))
+            try await h.js("location.href = 'mdpreview-app://doc/base.css'")
+            try await h.js("await new Promise(r => setTimeout(r, 300))")
+            #expect(try await h.jsString("return location.href") == ResourceServer.shellURL.absoluteString)
+            #expect(try await h.jsBool("return window.open('https://example.com/') === null"))
+            #expect(h.links.isEmpty)
+            // Loading again does not replace the page.
+            h.page.load()
+            try await h.js("await new Promise(r => setTimeout(r, 300))")
+            #expect(try await h.jsString("return document.querySelector('#doc').textContent") == "Text")
+        }
+    }
+
+    // MARK: Shell parts
+
+    @Test func setThemeSwapsTheStylesheet() async throws {
+        try await Self.withPage { h in
+            h.page.setTheme(id: "my theme&co")
+            #expect(try await h.jsString("return document.getElementById('mdp-theme').getAttribute('href')")
+                == "theme.css?id=my%20theme%26co")
+            let value = try await h.jsString("""
+                const link = document.getElementById('mdp-theme');
+                if (!link.sheet) await new Promise(r => { link.addEventListener('load', r); link.addEventListener('error', r); });
+                return getComputedStyle(document.documentElement).getPropertyValue('--mdp-test-theme');
+                """)
+            #expect(value.contains("my theme&co"))
+        }
+    }
+
+    @Test func noticeShowsThenHides() async throws {
+        try await Self.withPage { h in
+            h.page.showNotice("<b>Saved</b> elsewhere")
+            #expect(try await h.jsBool("return !document.getElementById('mdp-notice').hidden"))
+            #expect(try await h.jsString("return document.getElementById('mdp-notice').textContent") == "<b>Saved</b> elsewhere")
+            #expect(try await h.jsInt("return document.querySelectorAll('#mdp-notice b').length") == 0)
+            // The delay is injected so the test need not wait four seconds.
+            try await h.js("mdp.notice('Brief', 50); await new Promise(r => setTimeout(r, 400))")
+            #expect(try await h.jsBool("return document.getElementById('mdp-notice').hidden"))
+            #expect(try await h.jsInt("return mdp.noticeDuration") == 4000)
+        }
+    }
+
+    @Test func remoteImageNoticeButtonPosts() async throws {
+        try await Self.withPage { h in
+            #expect(try await h.jsBool("return document.getElementById('mdp-remote-images').hidden"))
+            h.page.setRemoteImageNotice(count: 3)
+            #expect(try await h.jsBool("return !document.getElementById('mdp-remote-images').hidden"))
+            #expect(try await h.jsString("return document.querySelector('#mdp-remote-images span').textContent")
+                == "This document has 3 remote image(s). Loading them tells their hosts you opened it.")
+            #expect(try await h.jsString("return document.querySelector('#mdp-remote-images button').textContent")
+                == "Load Remote Images")
+            let start = h.messages.count
+            try await h.js("document.querySelector('#mdp-remote-images button').click()")
+            #expect(try await h.nextMessage(from: start) { $0 == .loadRemoteImages } == .loadRemoteImages)
+            h.page.setRemoteImageNotice(count: 0)
+            #expect(try await h.jsBool("return document.getElementById('mdp-remote-images').hidden"))
+        }
+    }
+
+    @Test func callsBeforeReadyAreDeliveredInOrder() async throws {
+        let h = try await WebHarness.make(load: false)
+        defer { h.close() }
+        let document = MarkdownParser.parse(Data(Self.blocks(["# One", "- [ ] t"]).utf8))
+        let chunks = HTMLRenderer.render(document, options: h.renderOptions()).chunks
+        h.page.setTheme(id: "first")
+        h.page.apply(try #require(PagePatch.between([], chunks)))
+        h.page.setChecked(task: 0, true)
+        h.page.showNotice("first")
+        h.page.setTheme(id: "second")
+        h.page.showNotice("second")
+        h.page.load()
+        try await h.nextMessage(from: 0) { $0 == .ready }
+        #expect(try await h.jsString("return document.getElementById('mdp-theme').getAttribute('href')") == "theme.css?id=second")
+        #expect(try await h.jsString("return document.getElementById('mdp-notice').textContent") == "second")
+        #expect(try await h.jsBool("return document.querySelector('#doc input').checked"))
+        #expect(try await h.jsInt("return document.querySelectorAll('#doc > section').length") == 2)
+    }
+
+    // MARK: Find and menu
+
+    @Test func findLocatesText() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["alpha beta gamma", "beta again"]))
+            #expect(await h.page.find("beta", backwards: false))
+            #expect(await h.page.find("BETA", backwards: true))
+            #expect(await !h.page.find("zzzz", backwards: false))
+        }
+    }
+
+    @Test func contextMenuKeepsOnlyCopyLookUpAndShare() throws {
+        // The identifiers are WebKit's own constants.
+        for name in ["_WKMenuItemIdentifierCopy", "_WKMenuItemIdentifierLookUp", "_WKMenuItemIdentifierShareMenu"] {
+            let symbol = try #require(dlsym(UnsafeMutableRawPointer(bitPattern: -2), name), "\(name) missing")
+            let value = symbol.assumingMemoryBound(to: NSString.self).pointee as String
+            #expect(DocumentPage.keptMenuItems.contains(NSUserInterfaceItemIdentifier(value)))
+        }
+        #expect(DocumentPage.keptMenuItems.count == 3)
+
+        let menu = NSMenu()
+        for id in ["WKMenuItemIdentifierReload", "WKMenuItemIdentifierCopy", "", "WKMenuItemIdentifierOpenLink",
+                   "WKMenuItemIdentifierLookUp", "WKMenuItemIdentifierInspectElement", "", "",
+                   "WKMenuItemIdentifierShareMenu", "", "WKMenuItemIdentifierSpeechMenu"] {
+            let item = id.isEmpty ? NSMenuItem.separator() : NSMenuItem(title: id, action: nil, keyEquivalent: "")
+            if !id.isEmpty { item.identifier = NSUserInterfaceItemIdentifier(id) }
+            menu.addItem(item)
+        }
+        DocumentPage.trimContextMenu(menu)
+        #expect(menu.items.map { $0.isSeparatorItem ? "-" : $0.title } == [
+            "WKMenuItemIdentifierCopy", "-", "WKMenuItemIdentifierLookUp", "-", "WKMenuItemIdentifierShareMenu",
+        ])
+    }
+}

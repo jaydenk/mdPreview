@@ -1,1 +1,404 @@
-// placeholder
+// mdPreview page script.
+//
+// The page is a fixed shell; the app fills #doc with chunks through window.mdp and this script
+// reports clicks, keys and the scroll position back through the `mdp` message handler. Document
+// content is untrusted: it never runs script (the Content Security Policy allows only the app's
+// own files) and it cannot shadow anything used here, because every shell element and the message
+// handler are captured once, now, before any content exists, and every query for content is made
+// under the document container.
+//
+// Positions in the DOM are relative to their chunk: `data-l` (line), `data-t` (task) and `data-h`
+// (heading). Absolute numbers are the chunk's metadata plus the relative value and are never
+// written into the DOM. A chunk element itself stands at its chunk's line.
+(() => {
+    'use strict';
+
+    const docElement = document.getElementById('doc');
+    const themeLink = document.getElementById('mdp-theme');
+    const noticeElement = document.getElementById('mdp-notice');
+    const remoteBar = document.getElementById('mdp-remote-images');
+    const handler = window.webkit.messageHandlers.mdp;
+
+    const remoteText = document.createElement('span');
+    const remoteButton = document.createElement('button');
+    remoteButton.type = 'button';
+    remoteButton.textContent = 'Load Remote Images';
+    remoteBar.append(remoteText, remoteButton);
+
+    const post = (message) => handler.postMessage(message);
+
+    // ---------- Chunks and positions ----------
+
+    /** The chunk elements, in order, and each one's index. */
+    let chunks = [];
+    let chunkIndex = new Map();
+    /** Per chunk: its source line, first task index and first heading index. */
+    let lines = [];
+    let firstTasks = [];
+    let firstHeadings = [];
+    /** The revision of the last patch applied, sent back with each toggle. */
+    let revision = 0;
+
+    const postToggle = (box) => post({ type: 'toggle', task: taskOf(box), revision });
+
+    const relative = (element, name) => {
+        const value = Number(element.getAttribute(name));
+        return Number.isSafeInteger(value) ? value : 0;
+    };
+
+    /** The chunk element containing `node`, or null if it is not document content. */
+    const chunkOf = (node) => {
+        let element = node instanceof Element ? node : node && node.parentElement;
+        while (element && element.parentElement !== docElement) element = element.parentElement;
+        return element && chunkIndex.has(element) ? element : null;
+    };
+
+    const indexOfChunk = (node) => {
+        const chunk = chunkOf(node);
+        return chunk ? chunkIndex.get(chunk) : -1;
+    };
+
+    const lineOf = (element) => {
+        const i = indexOfChunk(element);
+        if (i < 0) return null;
+        return element === chunks[i] ? lines[i] : lines[i] + relative(element, 'data-l');
+    };
+
+    const taskOf = (box) => {
+        const i = indexOfChunk(box);
+        return i < 0 ? null : firstTasks[i] + relative(box, 'data-t');
+    };
+
+    const headingOf = (element) => {
+        const i = indexOfChunk(element);
+        return i < 0 ? null : firstHeadings[i] + relative(element, 'data-h');
+    };
+
+    /** The last index `i` with `values[i] <= target` in a non-decreasing array, or -1. */
+    const lastAtOrBelow = (values, target) => {
+        let low = 0;
+        let high = values.length;
+        while (low < high) {
+            const mid = (low + high) >> 1;
+            if (values[mid] <= target) low = mid + 1; else high = mid;
+        }
+        return low - 1;
+    };
+
+    const isRendered = (element) => element.getClientRects().length > 0;
+
+    /** The top of an element, or of its nearest rendered ancestor when it is not rendered. */
+    const topOf = (element) => {
+        let current = element;
+        while (current && current !== docElement && !isRendered(current)) current = current.parentElement;
+        return (current || element).getBoundingClientRect().top;
+    };
+
+    /**
+     * The element at the top of the view: within the first chunk whose bottom is below the top,
+     * the last rendered positioned element (by document order) whose top is at or above it, or the
+     * chunk itself when nothing in it has reached the top yet. Offset is how far it is scrolled past.
+     */
+    const anchorAtTop = () => {
+        if (chunks.length === 0) return null;
+        let low = 0;
+        let high = chunks.length;
+        while (low < high) {
+            const mid = (low + high) >> 1;
+            if (chunks[mid].getBoundingClientRect().bottom > 0) high = mid; else low = mid + 1;
+        }
+        const chunk = chunks[Math.min(low, chunks.length - 1)];
+        let best = chunk;
+        let bestTop = chunk.getBoundingClientRect().top;
+        for (const element of chunk.querySelectorAll('[data-l]')) {
+            if (!isRendered(element)) continue;
+            const top = element.getBoundingClientRect().top;
+            if (top <= 0) { best = element; bestTop = top; }
+        }
+        return { element: best, line: lineOf(best), offset: -bestTop };
+    };
+
+    /** The element with the greatest line not above `line` (the first chunk when none is). */
+    const elementForLine = (line) => {
+        if (chunks.length === 0) return null;
+        const i = Math.max(0, lastAtOrBelow(lines, line));
+        const chunk = chunks[i];
+        let best = chunk;
+        let bestLine = lines[i];
+        for (const element of chunk.querySelectorAll('[data-l]')) {
+            if (!isRendered(element)) continue;
+            const elementLine = lines[i] + relative(element, 'data-l');
+            if (elementLine <= line && elementLine >= bestLine) { best = element; bestLine = elementLine; }
+        }
+        return best;
+    };
+
+    /** Scrolls so `element`'s top sits `offset` points above the top of the view. */
+    const placeAt = (element, offset) => {
+        const delta = element.getBoundingClientRect().top + offset;
+        if (delta !== 0) window.scrollTo({ left: window.scrollX, top: window.scrollY + delta, behavior: 'instant' });
+    };
+
+    let headingElements = [];
+
+    /** The index of the last heading at or above the top of the view, or null. */
+    const headingAtTop = () => {
+        // A heading scrolled to sits the page's scroll padding plus its own scroll margin below the
+        // top, give or take the rounding of the scroll position; that still counts as at the top.
+        const padding = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+        let low = 0;
+        let high = headingElements.length;
+        while (low < high) {
+            const mid = (low + high) >> 1;
+            const heading = headingElements[mid];
+            const margin = parseFloat(getComputedStyle(heading).scrollMarginTop) || 0;
+            if (topOf(heading) <= padding + margin + 2) low = mid + 1; else high = mid;
+        }
+        return low === 0 ? null : headingOf(headingElements[low - 1]);
+    };
+
+    const reportScroll = () => {
+        const anchor = anchorAtTop();
+        post({
+            type: 'scroll',
+            line: anchor ? anchor.line : 0,
+            offset: anchor ? anchor.offset : 0,
+            heading: headingAtTop(),
+        });
+    };
+
+    // Scroll events are dispatched at most once per rendering update, so a report per event is at
+    // most one per frame; no frame callback is needed, which also keeps reports flowing while the
+    // page is not on screen and frames are not produced.
+    window.addEventListener('scroll', reportScroll, { passive: true });
+
+    // ---------- Stops and focus ----------
+
+    const isTaskBox = (element) =>
+        element instanceof HTMLInputElement && element.type === 'checkbox' && chunkOf(element) !== null;
+
+    const focusable = (element) => isRendered(element) && !element.disabled;
+
+    const stopList = (wide) => {
+        const selector = wide ? '[data-stop], a[href], .copy, summary' : '[data-stop]';
+        const list = Array.from(docElement.querySelectorAll(selector)).filter(focusable);
+        if (wide && !remoteBar.hidden) list.unshift(remoteButton);
+        return list;
+    };
+
+    /** What a focused stop is, so the same stop can be found after a patch. */
+    const stopIdentity = (element) => {
+        if (!element || !element.hasAttribute('data-stop') || chunkOf(element) === null) return null;
+        if (element.hasAttribute('data-h')) return { kind: 'h', index: headingOf(element) };
+        if (element.hasAttribute('data-t')) return { kind: 't', index: taskOf(element) };
+        return null;
+    };
+
+    const findInChunks = (starts, attribute, index) => {
+        const i = lastAtOrBelow(starts, index);
+        if (i < 0) return null;
+        const wanted = String(index - starts[i]);
+        for (const element of chunks[i].querySelectorAll('[' + attribute + ']')) {
+            if (element.getAttribute(attribute) === wanted) return element;
+        }
+        return null;
+    };
+
+    const findStop = (identity) => identity.kind === 'h'
+        ? findInChunks(firstHeadings, 'data-h', identity.index)
+        : findInChunks(firstTasks, 'data-t', identity.index);
+
+    const focusElement = (element) => {
+        element.focus({ preventScroll: true });
+        element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    };
+
+    const moveFocus = (backwards, wide) => {
+        const list = stopList(wide);
+        if (list.length === 0) return;
+        const current = document.activeElement;
+        let target = null;
+        if (current && list.includes(current)) {
+            const i = list.indexOf(current);
+            target = list[backwards ? Math.max(0, i - 1) : Math.min(list.length - 1, i + 1)];
+        } else if (current && current !== document.body && (docElement.contains(current) || remoteBar.contains(current))) {
+            // Focus on something outside this list: move to its neighbour in document order.
+            const following = (element) => current.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING;
+            target = backwards
+                ? list.filter((element) => !following(element)).pop() || null
+                : list.find(following) || null;
+        } else if (backwards) {
+            target = list.filter((element) => element.getBoundingClientRect().top < 0).pop() || null;
+        } else {
+            target = list.find((element) => element.getBoundingClientRect().top >= 0) || null;
+        }
+        if (target) focusElement(target);
+    };
+
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Tab' && !event.metaKey && !event.ctrlKey) {
+            event.preventDefault();
+            moveFocus(event.shiftKey, event.altKey);
+            return;
+        }
+        if ((event.key === ' ' || event.key === 'Enter') && isTaskBox(event.target)) {
+            event.preventDefault();
+            // Each toggle writes to the file: a held key ticks once, not once per auto-repeat.
+            if (event.repeat) return;
+            if (!event.target.disabled && event.target.hasAttribute('data-t')) {
+                postToggle(event.target);
+            }
+        }
+    });
+
+    // Space activates a checkbox on key up; it was already handled on key down.
+    document.addEventListener('keyup', (event) => {
+        if (event.key === ' ' && isTaskBox(event.target)) event.preventDefault();
+    });
+
+    // ---------- Clicks ----------
+
+    docElement.addEventListener('click', (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target) return;
+        if (isTaskBox(target)) {
+            // The box changes only when the app calls setChecked.
+            event.preventDefault();
+            if (!target.disabled && target.hasAttribute('data-t')) postToggle(target);
+            return;
+        }
+        const copy = target.closest('.copy');
+        if (copy && docElement.contains(copy)) {
+            const block = copy.parentElement;
+            const code = block && (block.querySelector('pre code') || block.querySelector('pre'));
+            post({ type: 'copy', text: code ? code.textContent : '' });
+            return;
+        }
+        const link = target.closest('a[href]');
+        if (link && docElement.contains(link)) {
+            // WebKit resolves an href against the shell's URL, losing what it said (`../x.md`), and
+            // does not let the app cancel a same-document `#x` navigation; so the raw href is sent
+            // and the navigation prevented here. The app refuses any navigation that still starts.
+            event.preventDefault();
+            post({ type: 'link', href: link.getAttribute('href') });
+        }
+    });
+
+    remoteButton.addEventListener('click', () => post({ type: 'loadRemoteImages' }));
+
+    // ---------- The app's functions ----------
+
+    /** An array of `length` non-negative integers, each at least the one before. */
+    const isIndexArray = (value, length) =>
+        Array.isArray(value) && value.length === length
+        && value.every((n, i) => Number.isSafeInteger(n) && n >= 0 && (i === 0 || n >= value[i - 1]));
+
+    /**
+     * Keeps the first `keep` chunks, removes the next `remove` and puts `insert` in their place,
+     * keeping the element at the top of the view where it was and the focused stop focused. All in
+     * one turn, so no frame shows an intermediate state.
+     */
+    const apply = (patch) => {
+        const { keep, remove, insert } = patch;
+        const count = chunks.length - remove + (Array.isArray(insert) ? insert.length : 0);
+        if (!Number.isSafeInteger(keep) || !Number.isSafeInteger(remove) || keep < 0 || remove < 0
+            || keep + remove > chunks.length || !Array.isArray(insert) || !insert.every((h) => typeof h === 'string')
+            || !isIndexArray(patch.lines, count) || !isIndexArray(patch.firstTasks, count)
+            || !isIndexArray(patch.firstHeadings, count)
+            || !Number.isSafeInteger(patch.revision) || patch.revision < 0) {
+            throw new TypeError('malformed patch');
+        }
+
+        const anchor = anchorAtTop();
+        const focused = stopIdentity(document.activeElement);
+
+        for (const chunk of chunks.slice(keep, keep + remove)) chunk.remove();
+        const fragment = document.createDocumentFragment();
+        const added = insert.map((html) => {
+            const chunk = document.createElement('section');
+            chunk.className = 'chunk';
+            chunk.innerHTML = html;
+            fragment.append(chunk);
+            return chunk;
+        });
+        docElement.insertBefore(fragment, chunks[keep + remove] || null);
+
+        chunks = chunks.slice(0, keep).concat(added, chunks.slice(keep + remove));
+        chunkIndex = new Map(chunks.map((chunk, i) => [chunk, i]));
+        revision = patch.revision;
+        lines = patch.lines.slice();
+        firstTasks = patch.firstTasks.slice();
+        firstHeadings = patch.firstHeadings.slice();
+        headingElements = Array.from(docElement.querySelectorAll('[data-h]'));
+
+        if (anchor) {
+            // An element in a kept chunk is the same element, whatever its line is now; one in a
+            // removed chunk is replaced by what now stands at its line, since the chunks before the
+            // change, and so the lines up to it, are the same as before.
+            const element = anchor.element.isConnected ? anchor.element : elementForLine(anchor.line);
+            if (element) placeAt(element, anchor.offset);
+        }
+        if (focused && !(document.activeElement && document.activeElement.isConnected
+            && stopIdentity(document.activeElement))) {
+            const stop = findStop(focused);
+            if (stop && focusable(stop)) stop.focus({ preventScroll: true });
+        }
+        reportScroll();
+    };
+
+    const setChecked = (task, checked) => {
+        if (!Number.isSafeInteger(task)) return;
+        const box = findInChunks(firstTasks, 'data-t', task);
+        if (box && isTaskBox(box)) box.checked = Boolean(checked);
+    };
+
+    const scrollTo = (position) => {
+        if (!position || !Number.isSafeInteger(position.line) || !Number.isFinite(position.offset)) return;
+        const element = elementForLine(position.line);
+        if (element) placeAt(element, position.offset);
+        reportScroll();
+    };
+
+    const scrollToHeading = (index) => {
+        if (!Number.isSafeInteger(index)) return;
+        const heading = findInChunks(firstHeadings, 'data-h', index);
+        if (heading) heading.scrollIntoView({ block: 'start', behavior: 'instant' });
+        reportScroll();
+    };
+
+    const setTheme = (id) => {
+        themeLink.setAttribute('href', 'theme.css?id=' + encodeURIComponent(String(id)));
+    };
+
+    let noticeTimer = null;
+
+    const api = {
+        apply,
+        setChecked,
+        scrollTo,
+        scrollToHeading,
+        setTheme,
+        /** How long a notice shows, in milliseconds. */
+        noticeDuration: 4000,
+        /** Shows `text` for `duration` milliseconds (the standard duration unless a test says otherwise). */
+        notice(text, duration) {
+            noticeElement.textContent = String(text);
+            noticeElement.hidden = false;
+            clearTimeout(noticeTimer);
+            noticeTimer = setTimeout(() => {
+                noticeElement.hidden = true;
+                noticeElement.textContent = '';
+            }, Number.isFinite(duration) ? duration : api.noticeDuration);
+        },
+        setRemoteImageNotice(count) {
+            const n = Number.isSafeInteger(count) ? count : 0;
+            remoteText.textContent = 'This document has ' + n
+                + ' remote image(s). Loading them tells their hosts you opened it.';
+            remoteBar.hidden = n <= 0;
+        },
+    };
+    Object.freeze(api);
+    Object.defineProperty(window, 'mdp', { value: api, writable: false, configurable: false, enumerable: false });
+
+    post({ type: 'ready' });
+})();

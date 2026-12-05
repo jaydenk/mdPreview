@@ -16,6 +16,9 @@ public struct PagePatch: Equatable, Sendable, Encodable {
     public var firstTasks: [Int]
     /// For every chunk of the new page: its first heading index.
     public var firstHeadings: [Int]
+    /// Which page this patch makes. The page sends it back with each toggle, so a click on
+    /// content that has since been replaced can be recognised. Set by the sender; 0 from `between`.
+    public var revision: Int = 0
 
     /// Trims the longest common prefix, then the longest common suffix of what
     /// is left, comparing chunks by `html` only. Returns nil when the two lists
