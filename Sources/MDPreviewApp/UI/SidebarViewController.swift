@@ -9,8 +9,12 @@ struct SidebarRow: Equatable {
     var depth: Int
     /// "done/total" of the tasks under the heading and its subheadings; nil when there are none.
     var progress: String?
+
     /// What VoiceOver reads: "TITLE, 2 of 5 done", or the title alone.
-    var accessibilityLabel: String
+    var accessibilityLabel: String {
+        guard let counts = progress.flatMap(SidebarModel.counts(inProgressLabel:)) else { return title }
+        return "\(title), \(counts.done) of \(counts.total) done"
+    }
 }
 
 /// The sidebar and toolbar texts, worked out from a document. No AppKit.
@@ -27,14 +31,20 @@ enum SidebarModel {
                 headingIndex: heading.index,
                 title: title,
                 depth: heading.level - shallowest,
-                progress: progressLabel(done: done, total: total),
-                accessibilityLabel: total == 0 ? title : "\(title), \(done) of \(total) done")
+                progress: progressLabel(done: done, total: total))
         }
     }
 
     /// "2/5"; nil when there are no tasks.
     static func progressLabel(done: Int, total: Int) -> String? {
         total == 0 ? nil : "\(done)/\(total)"
+    }
+
+    /// The numbers in a label made by `progressLabel`; nil for anything else.
+    static func counts(inProgressLabel label: String) -> (done: Int, total: Int)? {
+        let parts = label.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, let done = Int(parts[0]), let total = Int(parts[1]) else { return nil }
+        return (done, total)
     }
 
     /// "3 / 12 ✓"; nil when the document has no tasks.

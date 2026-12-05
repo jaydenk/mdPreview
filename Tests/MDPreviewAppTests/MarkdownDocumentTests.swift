@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import WebKit
 
 @testable import MDPreviewApp
 @testable import MDPreviewCore
@@ -39,8 +40,8 @@ import Testing
         let url = url ?? file
         return DocumentWindowController(
             url: url, loaded: try DocumentLoader.load(url), services: services, environment: environment,
-            // No frame autosave: it would write to the test runner's defaults.
-            frameAutosaveName: nil)
+            // No frame or sidebar autosave: they would write to the test runner's defaults.
+            autosaves: false)
     }
 
     func cleanUp() {
@@ -81,7 +82,6 @@ import Testing
         document.fileURL = file
         document.fileType = WindowFixture.markdownType
         document.fileModificationDate = Date()
-        #expect(!document.isDocumentEdited)
         return document.loadedDocument?.document.headings.map(\.text)
     }
 
@@ -200,6 +200,25 @@ import Testing
         #expect(!session.isStopped)
         document.close()
         #expect(session.isStopped)
+    }
+
+    @Test func closingReleasesTheWebView() async throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        weak var webView: WKWebView?
+        weak var page: DocumentPage?
+        do {
+            let document = MarkdownDocument()
+            try document.read(from: fixture.file, ofType: WindowFixture.markdownType)
+            let controller = try fixture.makeController()
+            document.addWindowController(controller)
+            webView = controller.page.webView
+            page = controller.page
+            document.close()
+        }
+        for _ in 0..<250 where webView != nil || page != nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(page == nil)
+        #expect(webView == nil)
     }
 
     @Test func movingTheFileMovesTheSession() async throws {

@@ -25,6 +25,9 @@ final class PageInputs: Sendable {
     NSSearchFieldDelegate
 {
     static let frameAutosaveName = "MarkdownDocument"
+    static let sidebarAutosaveName = "MarkdownDocument.sidebar"
+    /// The sidebar's width until the reader changes it (then the split view remembers theirs).
+    static let initialSidebarWidth: CGFloat = 220
     static let tabbingIdentifier = "mdPreview.document"
     static let toolbarIdentifier = "mdPreview.document"
     static let progressItem = NSToolbarItem.Identifier("mdPreview.progress")
@@ -34,7 +37,7 @@ final class PageInputs: Sendable {
 
     /// How many times the page may be rebuilt after its web content process ends, within
     /// `rebuildWindow`, before the window stops trying.
-    private static let rebuildLimit = 3
+    static let rebuildLimit = 3
     private static let rebuildWindow: Duration = .seconds(60)
     private static let log = Logger(subsystem: "mdpreview.app", category: "window")
 
@@ -45,31 +48,44 @@ final class PageInputs: Sendable {
 
     private let services: AppServices
     private let environment: DocumentSession.Environment
-    private let inputs: PageInputs
+    /// What the server reads off the main actor; kept in step by `syncInputs()`.
+    let inputs: PageInputs
+    /// Answers the page's requests. One per window: a rebuilt page is served by the same one.
+    let server: ResourceServer
+    /// Finds text in the page; tests replace it.
+    var findInPage: @MainActor (DocumentPage, String, Bool) async -> Bool = { page, text, backwards in
+        await page.find(text, backwards: backwards)
+    }
     private let ticksUndoManager = UndoManager()
     /// The file as first opened: what a rebuilt session starts from if the file cannot be read then.
     private let openedDocument: LoadedDocument
 
     private let splitViewController = NSSplitViewController()
-    private let sidebar = SidebarViewController()
+    let sidebar = SidebarViewController()
     private let content = PageContainerViewController()
     private let progressLabel = NSTextField(labelWithString: "")
     private var searchToolbarItem: NSSearchToolbarItem?
     private var settingsObserver: (any NSObjectProtocol)?
     private var rebuilds: [ContinuousClock.Instant] = []
+    /// Whether the reader allowed remote images for this document only (not everywhere, as the
+    /// setting does), kept from a page that ended for the page that replaces it.
+    private var remoteImagesAllowedHere = false
     private var isStopped = false
 
-    /// `frameAutosaveName` is nil only in tests, which must not write the frame to any defaults.
+    /// `autosaves` is false only in tests, which must not write the window frame or the sidebar
+    /// width to any defaults.
     init(url: URL, loaded: LoadedDocument, services: AppServices,
          environment: DocumentSession.Environment = DocumentWindowController.liveEnvironment,
-         frameAutosaveName: NSWindow.FrameAutosaveName? = DocumentWindowController.frameAutosaveName)
+         autosaves: Bool = true)
     {
         self.services = services
         self.environment = environment
         self.openedDocument = loaded
         let inputs = PageInputs(documentFolder: url.deletingLastPathComponent())
         self.inputs = inputs
-        let page = Self.makePage(inputs: inputs, themes: services.themes)
+        let server = Self.makeServer(inputs: inputs, themes: services.themes)
+        self.server = server
+        let page = Self.makePage(server: server)
         self.page = page
         self.session = DocumentSession(
             url: url, loaded: loaded, page: page, settings: services.settings, positions: services.positions,
@@ -87,12 +103,18 @@ final class PageInputs: Sendable {
         super.init(window: window)
         window.delegate = self
 
-        buildSplitView()
+        buildSplitView(autosaves: autosaves)
         window.contentViewController = splitViewController
         window.setContentSize(Self.defaultContentSize)
         window.toolbar = makeToolbar()
-        // Set once the window has its content, so a saved frame is applied to the finished window.
-        if let frameAutosaveName { windowFrameAutosaveName = frameAutosaveName }
+        if !(autosaves && Self.hasSavedSidebarWidth) {
+            window.layoutIfNeeded()
+            splitViewController.splitView.setPosition(Self.initialSidebarWidth, ofDividerAt: 0)
+        }
+        // Centred for a first launch; then, once the window has its content, a saved frame (if
+        // any) replaces that.
+        window.center()
+        if autosaves { windowFrameAutosaveName = Self.frameAutosaveName }
 
         sidebar.onSelectHeading = { [weak self] index, byClick in self?.headingPicked(index, byClick: byClick) }
         settingsObserver = NotificationCenter.default.addObserver(
@@ -124,13 +146,16 @@ final class PageInputs: Sendable {
 
     // MARK: - Page and session
 
-    private static func makePage(inputs: PageInputs, themes: ThemeCatalog) -> DocumentPage {
-        let server = ResourceServer(
+    private static func makeServer(inputs: PageInputs, themes: ThemeCatalog) -> ResourceServer {
+        ResourceServer(
             documentFolder: { inputs.documentFolder.withLock { $0 } },
             // An unknown, deleted or broken theme still gets the default stylesheet.
             themeCSS: { id in themes.css(for: themes.resolve(id: id).theme) },
             allowRemoteImages: { inputs.allowsRemoteImages.withLock { $0 } },
             fetch: ResourceServer.liveFetch)
+    }
+
+    private static func makePage(server: ResourceServer) -> DocumentPage {
         let page = DocumentPage(server: server)
         // Shown once it has drawn its first content, so no empty white page flashes in dark mode.
         page.webView.alphaValue = 0
@@ -181,30 +206,37 @@ final class PageInputs: Sendable {
         }
     }
 
-    /// The web content process ended, leaving the page blank: build a new page and session for
-    /// the same file. The old session saves the position as it stops and the new one restores it.
+    /// The web content process ended, leaving the page blank: retire the page and its session (which
+    /// saves the position as it stops) and build new ones for the same file, which restore it. After
+    /// `rebuildLimit` rebuilds in `rebuildWindow`, the window shows a failure with Try Again instead.
     private func pageEnded() {
         guard !isStopped else { return }
+        let wasFocused = window?.firstResponder === page.webView
+        retirePage()
         let now = ContinuousClock.now
         rebuilds = rebuilds.filter { now - $0 < Self.rebuildWindow } + [now]
         guard rebuilds.count <= Self.rebuildLimit else {
-            Self.log.fault("The page ended \(Self.rebuildLimit + 1, privacy: .public) times in a minute; not rebuilding it again")
+            Self.log.fault("The page ended \(Self.rebuildLimit + 1, privacy: .public) times in a minute; showing the failure")
+            content.showFailure { [weak self] in self?.rebuildPage(focus: true) }
             return
         }
         Self.log.error("Rebuilding the page after its web content process ended")
+        rebuildPage(focus: wasFocused)
+    }
 
-        let oldPage = page
-        let oldSession = session
-        let wasFocused = window?.firstResponder === oldPage.webView
-        // Allowed for this document only, as opposed to everywhere by the setting.
-        let remoteImagesAllowedHere = oldSession.allowsRemoteImages && !services.settings.alwaysLoadRemoteImages
-        oldSession.onChange = nil
-        oldSession.stop()
-        oldPage.onMessage = nil
-        oldPage.onLink = nil
-        oldPage.onTerminate = nil
+    private func retirePage() {
+        remoteImagesAllowedHere = session.allowsRemoteImages && !services.settings.alwaysLoadRemoteImages
+        session.onChange = nil
+        session.stop()
+        page.onMessage = nil
+        page.onLink = nil
+        page.onTerminate = nil
+    }
 
-        let url = oldSession.url
+    /// Builds a page and session for the file the retired session last showed.
+    private func rebuildPage(focus: Bool) {
+        guard !isStopped else { return }
+        let url = session.url
         let loaded: LoadedDocument
         do {
             loaded = try DocumentLoader.load(url)
@@ -212,15 +244,16 @@ final class PageInputs: Sendable {
             // The new session notices the difference from the file and says what happened.
             loaded = openedDocument
         }
-        let newPage = Self.makePage(inputs: inputs, themes: services.themes)
+        let newPage = Self.makePage(server: server)
         let newSession = DocumentSession(
             url: url, loaded: loaded, page: newPage, settings: services.settings, positions: services.positions,
             highlights: services.highlights, undoManager: ticksUndoManager, environment: environment)
+        // Before the page is ready this only sets the allowance; the first render uses it.
         if remoteImagesAllowedHere { newSession.handle(.loadRemoteImages) }
         page = newPage
         session = newSession
         attach(page: newPage, session: newSession)
-        if wasFocused { window?.makeFirstResponder(newPage.webView) }
+        if focus { window?.makeFirstResponder(newPage.webView) }
     }
 
     /// The file was moved or renamed while open.
@@ -244,6 +277,11 @@ final class PageInputs: Sendable {
 
     // MARK: - Keeping the window in step
 
+    /// Copies the session's state into what the server reads. Called when it can change: after
+    /// every page message (a remote-image allowance arrives as one), on every settings change and
+    /// when a page is attached; a moved file updates the folder in `fileMoved(to:)`. Each call runs
+    /// in the same main-actor turn as the patch it concerns, so it lands before the page can ask
+    /// for what the patch shows.
     private func syncInputs() {
         let allows = session.allowsRemoteImages
         inputs.allowsRemoteImages.withLock { $0 = allows }
@@ -253,6 +291,8 @@ final class PageInputs: Sendable {
         sidebar.update(rows: SidebarModel.rows(for: session.document), selectedHeading: session.currentHeading)
         let progress = SidebarModel.toolbarProgress(for: session.document)
         progressLabel.stringValue = progress ?? ""
+        // Hidden, not just empty, so VoiceOver finds no blank element.
+        progressLabel.isHidden = progress == nil
         progressLabel.setAccessibilityLabel(progress.map { _ in
             let (done, total) = session.document.progress
             return "\(done) of \(total) tasks done"
@@ -274,7 +314,7 @@ final class PageInputs: Sendable {
         }
     }
 
-    private func headingPicked(_ index: Int, byClick: Bool) {
+    func headingPicked(_ index: Int, byClick: Bool) {
         session.scrollToHeading(index)
         // A click hands the keyboard back to the document; arrow keys stay in the sidebar.
         if byClick { window?.makeFirstResponder(page.webView) }
@@ -282,7 +322,14 @@ final class PageInputs: Sendable {
 
     // MARK: - Window
 
-    private func buildSplitView() {
+    /// Whether the split view has a sidebar width saved from an earlier launch.
+    private static var hasSavedSidebarWidth: Bool {
+        UserDefaults.standard.object(forKey: "NSSplitView Subview Frames \(sidebarAutosaveName)") != nil
+    }
+
+    private func buildSplitView(autosaves: Bool) {
+        // Named before the items are added, so a saved width is what they start from.
+        if autosaves { splitViewController.splitView.autosaveName = Self.sidebarAutosaveName }
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         sidebarItem.minimumThickness = 160
         sidebarItem.maximumThickness = 360
@@ -348,17 +395,23 @@ final class PageInputs: Sendable {
 
     /// Return finds the next match, Shift-Return the previous one.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        guard commandSelector == #selector(NSResponder.insertNewline(_:)) else { return false }
-        let backwards = NSApp.currentEvent?.modifierFlags.contains(.shift) ?? false
-        find(control.stringValue, backwards: backwards)
+        searchCommand(commandSelector, text: control.stringValue, modifiers: NSApp.currentEvent?.modifierFlags ?? [])
+    }
+
+    /// Handles a command from the search field: Return finds forwards, Shift-Return backwards.
+    /// True when the command was handled.
+    func searchCommand(_ command: Selector, text: String, modifiers: NSEvent.ModifierFlags) -> Bool {
+        guard command == #selector(NSResponder.insertNewline(_:)) else { return false }
+        find(text, backwards: modifiers.contains(.shift))
         return true
     }
 
     private func find(_ text: String, backwards: Bool) {
         guard !text.isEmpty else { return }
         let page = page
+        let findInPage = findInPage
         Task { @MainActor in
-            if await !page.find(text, backwards: backwards) { NSSound.beep() }
+            if await !findInPage(page, text, backwards) { NSSound.beep() }
         }
     }
 }
@@ -369,7 +422,10 @@ final class PageInputs: Sendable {
         view = NSView()
     }
 
+    private var onRetry: (() -> Void)?
+
     func show(_ webView: WKWebView) {
+        onRetry = nil
         view.subviews.forEach { $0.removeFromSuperview() }
         webView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(webView)
@@ -379,5 +435,33 @@ final class PageInputs: Sendable {
             webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
+    }
+
+    /// Shows that the page could not be displayed, with a button that calls `onRetry`.
+    func showFailure(onRetry: @escaping () -> Void) {
+        self.onRetry = onRetry
+        view.subviews.forEach { $0.removeFromSuperview() }
+        let label = NSTextField(labelWithString: "This document could not be displayed.")
+        label.font = .preferredFont(forTextStyle: .title3)
+        label.textColor = .secondaryLabelColor
+        label.alignment = .center
+        let button = NSButton(title: "Try Again", target: self, action: #selector(retry(_:)))
+        button.bezelStyle = .push
+        let stack = NSStackView(views: [label, button])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -20),
+        ])
+    }
+
+    @objc private func retry(_ sender: Any?) {
+        onRetry?()
     }
 }

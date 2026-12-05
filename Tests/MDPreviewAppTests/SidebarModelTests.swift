@@ -62,4 +62,12 @@ private func parse(_ markdown: String) -> Document {
         let rows = SidebarModel.rows(for: parse("# Plan\n\n- [x] a\n- [ ] b\n\n# Notes\n"))
         #expect(rows.map(\.accessibilityLabel) == ["Plan, 1 of 2 done", "Notes"])
     }
+
+    /// Later tasks build rows with the memberwise initialiser: exactly the four stored fields.
+    @Test func rowHasTheFourStoredFields() {
+        let row = SidebarRow(headingIndex: 3, title: "Plan", depth: 1, progress: "2/5")
+        #expect(row.accessibilityLabel == "Plan, 2 of 5 done")
+        #expect(Mirror(reflecting: row).children.map(\.label) == ["headingIndex", "title", "depth", "progress"])
+        #expect(SidebarRow(headingIndex: 0, title: "Notes", depth: 0, progress: nil).accessibilityLabel == "Notes")
+    }
 }

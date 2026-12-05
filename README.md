@@ -105,7 +105,7 @@ To keep the app out of your real settings while developing, set `MDPREVIEW_APP_S
 MDPREVIEW_APP_SUPPORT_DIR="$(mktemp -d)" .build/app/Build/Products/Debug/mdPreview.app/Contents/MacOS/mdPreview path/to/file.md
 ```
 
-The `MDPDocumentBase` target is a few lines of Objective-C. It exists only to tell Swift that some `NSDocument` members run off the main thread when documents are read concurrently, which the SDK does not declare.
+The `MDPDocumentBase` target is a few lines of Objective-C. It exists only to tell Swift that `NSDocument`'s `-init` runs off the main thread when documents are read concurrently, which the SDK does not declare.
 
 ## Build
 

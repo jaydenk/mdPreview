@@ -16,12 +16,12 @@ import os
 /// methods are not (the SDK marks them `NS_SWIFT_NONISOLATED`), because AppKit calls them off the
 /// main thread. With `canConcurrentlyReadDocuments` true, the document controller makes the whole
 /// document on a background thread, `-init` included, although the SDK declares `-init`
-/// main-actor isolated: an initialiser Swift emitted for this class would check for the main actor
-/// there and trap, and the same goes for `+preservesVersions` and the other settings AppKit reads
-/// while setting the file URL. `MDPDocumentBase` declares those members as they really are
-/// (non-isolated), so their overrides here are non-isolated too, and each is safe on any thread:
-/// they return constants or do nothing. The loaded file is kept behind a lock and handed to the main actor as
-/// a `Sendable` value.
+/// main-actor isolated: the initialiser Swift emits for this class would check for the main actor
+/// there and trap. `MDPDocumentBase` declares `-init` non-isolated, so `init()` here is too.
+/// Nothing else is overridden on that path: `preservesVersions` keeps NSDocument's default (it
+/// follows `autosavesInPlace`, false here) because AppKit reads it off the main thread while
+/// setting the file URL. The loaded file is kept behind a lock and handed to the main actor as a
+/// `Sendable` value.
 @objc(MDPMarkdownDocument)
 public final class MarkdownDocument: MDPDocumentBase {
     private nonisolated static let log = Logger(subsystem: "mdpreview.app", category: "document")
@@ -58,7 +58,7 @@ public final class MarkdownDocument: MDPDocumentBase {
 
     // MARK: - Reading
 
-    override public nonisolated class func canConcurrentlyReadDocuments(ofType typeName: String) -> Bool { true }
+    override public class func canConcurrentlyReadDocuments(ofType typeName: String) -> Bool { true }
 
     override public nonisolated func read(from url: URL, ofType typeName: String) throws {
         let document: LoadedDocument
@@ -118,30 +118,28 @@ public final class MarkdownDocument: MDPDocumentBase {
 
     // MARK: - Never edited
 
-    override public nonisolated var isDocumentEdited: Bool { false }
-    override public nonisolated var hasUnautosavedChanges: Bool { false }
+    override public var isDocumentEdited: Bool { false }
+    override public var hasUnautosavedChanges: Bool { false }
     /// Ticks are counted by no one: the change count never moves, so nothing is ever marked
     /// edited and no autosave is scheduled.
-    override public nonisolated func updateChangeCount(_ change: NSDocument.ChangeType) {}
-    override public nonisolated func updateChangeCount(withToken changeCountToken: Any, for saveOperation: NSDocument.SaveOperationType) {}
-    override public nonisolated func scheduleAutosaving() {}
+    override public func updateChangeCount(_ change: NSDocument.ChangeType) {}
+    override public func updateChangeCount(withToken changeCountToken: Any, for saveOperation: NSDocument.SaveOperationType) {}
+    override public func scheduleAutosaving() {}
 
     /// The window controller owns the undo manager the ticks use; the document has none, so
     /// nothing ties undo to the change count.
-    override public nonisolated var hasUndoManager: Bool {
+    override public var hasUndoManager: Bool {
         get { false }
         set {}
     }
 
-    override public nonisolated var undoManager: UndoManager? {
+    override public var undoManager: UndoManager? {
         get { nil }
         set {}
     }
 
     override public nonisolated class var autosavesInPlace: Bool { false }
-    override public nonisolated class var preservesVersions: Bool { false }
-    override public nonisolated class var autosavesDrafts: Bool { false }
-    override public nonisolated class var usesUbiquitousStorage: Bool { false }
+    override public class var autosavesDrafts: Bool { false }
 
     override public func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         if let action = item.action, Self.refusedActions.contains(action) { return false }

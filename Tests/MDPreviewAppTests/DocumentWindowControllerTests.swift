@@ -115,3 +115,173 @@ import WebKit
         #expect(window.initialFirstResponder === controller.page.webView)
     }
 }
+
+// MARK: - Layout, failure and the page behind the window
+
+/// Polls `condition` every 20 ms for up to `timeout`; for state WebKit changes without telling us.
+@MainActor func eventually(timeout: Duration = .seconds(15), _ condition: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while !condition() {
+        guard ContinuousClock.now < deadline else { return false }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return true
+}
+
+/// Puts the window on screen far away, so WebKit lays the page out and draws it, and waits until
+/// the page has been revealed.
+@MainActor func showOffScreen(_ controller: DocumentWindowController) async -> Bool {
+    guard let window = controller.window else { return false }
+    window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+    window.orderFrontRegardless()
+    let page = controller.page
+    return await eventually { controller.page === page && page.webView.alphaValue == 1 }
+}
+
+@MainActor func subviews(of view: NSView) -> [NSView] {
+    view.subviews + view.subviews.flatMap { subviews(of: $0) }
+}
+
+/// Paragraphs enough to scroll, under several headings.
+private let longDocument = (0..<6).map { section in
+    "# Section \(section)\n\n" + (0..<40).map { "Paragraph \(section).\($0) with enough words to fill a line or so." }
+        .joined(separator: "\n\n")
+}.joined(separator: "\n\n") + "\n"
+
+@MainActor @Suite struct DocumentWindowBehaviourTests {
+    @Test func firstLaunchCentresTheWindowAndWidensTheSidebar() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let window = try #require(controller.window)
+        if let screen = window.screen ?? NSScreen.main {
+            #expect(abs(window.frame.midX - screen.visibleFrame.midX) <= 1)
+        }
+        window.layoutIfNeeded()
+        let split = try #require(window.contentViewController as? NSSplitViewController)
+        #expect(split.splitViewItems[0].viewController.view.frame.width == DocumentWindowController.initialSidebarWidth)
+        #expect(DocumentWindowController.initialSidebarWidth == 220)
+        #expect(DocumentWindowController.sidebarAutosaveName == "MarkdownDocument.sidebar")
+    }
+
+    @Test func progressIsHiddenWithoutTasks() throws {
+        let fixture = try WindowFixture("# Notes\n\nNo tasks here.\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let item = try #require(controller.window?.toolbar?.items.first { $0.itemIdentifier == DocumentWindowController.progressItem })
+        #expect(item.view?.isHidden == true)
+
+        let withTasks = try WindowFixture()
+        defer { withTasks.cleanUp() }
+        let other = try withTasks.makeController()
+        defer { other.stop() }
+        let shown = try #require(other.window?.toolbar?.items.first { $0.itemIdentifier == DocumentWindowController.progressItem })
+        #expect(shown.view?.isHidden == false)
+    }
+
+    @Test func showsAFailureAfterTheRebuildLimitAndCanTryAgain() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let window = try #require(controller.window)
+        let contentView = try #require(window.contentView)
+
+        for _ in 0...DocumentWindowController.rebuildLimit { controller.page.onTerminate?() }
+
+        let labels = subviews(of: contentView).compactMap { $0 as? NSTextField }.map(\.stringValue)
+        #expect(labels.contains("This document could not be displayed."))
+        let button = try #require(subviews(of: contentView).compactMap { $0 as? NSButton }.first { $0.title == "Try Again" })
+        #expect(!controller.page.webView.isDescendant(of: contentView))
+
+        let failedPage = controller.page
+        button.performClick(nil)
+        #expect(controller.page !== failedPage)
+        #expect(controller.page.webView.isDescendant(of: contentView))
+        #expect(!subviews(of: contentView).contains { ($0 as? NSButton)?.title == "Try Again" })
+    }
+
+    @Test func serverFollowsAMovedFile() async throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let elsewhere = fixture.folder.appending(path: "elsewhere", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try Data("not really a picture".utf8).write(to: elsewhere.appending(path: "pic.png"))
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let image = try #require(URL(string: "mdpreview-app://doc/image/local?p=pic.png"))
+
+        #expect(await controller.server.respond(to: image).status == 404)
+        let moved = elsewhere.appending(path: "doc.md")
+        try FileManager.default.moveItem(at: fixture.file, to: moved)
+        controller.fileMoved(to: moved)
+        #expect(controller.session.url == moved)
+        #expect(await controller.server.respond(to: image).status == 200)
+    }
+
+    @Test func rebuildKeepsTheRemoteImageAllowanceAndThePosition() async throws {
+        let fixture = try WindowFixture(longDocument)
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+
+        _ = try await controller.page.evaluateForTesting("scrollTo(0, 3000); return scrollY")
+        let file = fixture.file
+        #expect(await eventually { (fixture.services.positions.position(for: file)?.line ?? 0) > 1 })
+        controller.page.onMessage?(.loadRemoteImages)
+        #expect(controller.inputs.allowsRemoteImages.withLock { $0 })
+
+        let oldPage = controller.page
+        oldPage.onTerminate?()
+        #expect(controller.session.allowsRemoteImages)
+        #expect(controller.inputs.allowsRemoteImages.withLock { $0 })
+        #expect(controller.page !== oldPage)
+        #expect(await eventually { controller.page.webView.alphaValue == 1 })
+        let scrolled = try await controller.page.evaluateForTesting("return scrollY") as? Double
+        #expect((scrolled ?? 0) > 2000, "restored to \(String(describing: scrolled))")
+    }
+
+    @Test func pickingAHeadingScrollsToItAndFocusesThePage() async throws {
+        let fixture = try WindowFixture(longDocument)
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        let window = try #require(controller.window)
+        window.makeFirstResponder(nil)
+
+        controller.sidebar.onSelectHeading?(3, true)
+        #expect(window.firstResponder === controller.page.webView)
+        #expect(await eventually { controller.session.currentHeading == 3 })
+
+        // From the keyboard, the sidebar keeps the focus.
+        window.makeFirstResponder(nil)
+        controller.sidebar.onSelectHeading?(1, false)
+        #expect(window.firstResponder !== controller.page.webView)
+        #expect(await eventually { controller.session.currentHeading == 1 })
+    }
+
+    @Test func returnAndShiftReturnFindForwardsAndBackwards() async throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        var calls: [(String, Bool)] = []
+        controller.findInPage = { _, text, backwards in
+            calls.append((text, backwards))
+            return true
+        }
+        let newline = #selector(NSResponder.insertNewline(_:))
+        #expect(controller.searchCommand(newline, text: "task", modifiers: []))
+        #expect(controller.searchCommand(newline, text: "task", modifiers: [.shift]))
+        #expect(!controller.searchCommand(#selector(NSResponder.insertTab(_:)), text: "task", modifiers: []))
+        #expect(controller.searchCommand(newline, text: "", modifiers: []))
+        #expect(await eventually { calls.count >= 2 })
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(calls.map(\.0) == ["task", "task"])
+        #expect(calls.map(\.1) == [false, true])
+    }
+}
