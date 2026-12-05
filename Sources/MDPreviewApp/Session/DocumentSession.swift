@@ -92,6 +92,8 @@ import os
     private var pageRevision = 0
 
     private var remoteImagesAllowedHere = false
+    /// A heading anchor to scroll to once the page has rendered (a link from another document).
+    private var pendingAnchor: String?
     /// Code already asked for in this version of the document, so that each re-render does not
     /// ask again (and collect another arrival callback) for blocks still on their way.
     private var requestedHighlights: Set<CodeKey> = []
@@ -223,6 +225,27 @@ import os
         }
     }
 
+    /// Scrolls to the heading whose anchor is `anchor`: now if the page has rendered, otherwise
+    /// straight after the first render (so it wins over the restored position).
+    public func scrollToAnchor(_ anchor: String) {
+        guard !isStopped else { return }
+        guard hasRendered else {
+            pendingAnchor = anchor
+            return
+        }
+        if let index = headingIndex(forAnchor: anchor) { scrollToHeading(index) }
+    }
+
+    /// The heading after (or before) `currentHeading`; nil when there is none. Above the first
+    /// heading, the next one is the first.
+    public func adjacentHeading(forward: Bool) -> Int? {
+        let target = forward ? (currentHeading ?? -1) + 1 : (currentHeading ?? 0) - 1
+        return document.headings.indices.contains(target) ? target : nil
+    }
+
+    /// How many remote images the page shows as blocked.
+    public var blockedRemoteImages: Int { hasRendered ? shownBlockedImages : 0 }
+
     public func scrollToHeading(_ index: Int) {
         guard !isStopped, hasRendered, document.headings.indices.contains(index) else { return }
         page?.scrollToHeading(index)
@@ -270,6 +293,10 @@ import os
             page.showNotice(Notice.notUTF8)
         }
         requestHighlights(rendered.wantedHighlights)
+        if let anchor = pendingAnchor {
+            pendingAnchor = nil
+            scrollToAnchor(anchor)
+        }
     }
 
     /// Renders the document again and sends the page what differs.

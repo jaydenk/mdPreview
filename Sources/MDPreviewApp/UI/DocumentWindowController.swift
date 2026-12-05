@@ -22,7 +22,7 @@ final class PageInputs: Sendable {
 /// It owns the window's undo manager, which the session registers ticks with; it is not the
 /// document's, so a tick never touches the document's change count.
 @MainActor final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate,
-    NSSearchFieldDelegate
+    NSSearchFieldDelegate, NSMenuItemValidation
 {
     static let frameAutosaveName = "MarkdownDocument"
     static let sidebarAutosaveName = "MarkdownDocument.sidebar"
@@ -34,6 +34,7 @@ final class PageInputs: Sendable {
     static let searchItem = NSToolbarItem.Identifier("mdPreview.search")
     static let defaultContentSize = NSSize(width: 900, height: 700)
     static let minimumContentSize = NSSize(width: 480, height: 320)
+    static let themeFallbackNotice = "That theme could not be loaded, so the default is in use."
 
     /// How many times the page may be rebuilt after its web content process ends, within
     /// `rebuildWindow`, before the window stops trying.
@@ -46,7 +47,7 @@ final class PageInputs: Sendable {
     /// The text the toolbar's progress item shows; empty when the document has no tasks.
     var progressText: String { progressLabel.stringValue }
 
-    private let services: AppServices
+    fileprivate let services: AppServices
     private let environment: DocumentSession.Environment
     /// What the server reads off the main actor; kept in step by `syncInputs()`.
     let inputs: PageInputs
@@ -56,11 +57,16 @@ final class PageInputs: Sendable {
     var findInPage: @MainActor (DocumentPage, String, Bool) async -> Bool = { page, text, backwards in
         await page.find(text, backwards: backwards)
     }
-    private let ticksUndoManager = UndoManager()
+    /// How many times this window has shown the theme fallback notice.
+    private(set) var themeFallbackNotices = 0
+    /// The chosen theme that could not be loaded and has been reported, while that lasts.
+    private var reportedThemeFallback: String?
+    fileprivate var printCompletion: ((Bool) -> Void)?
+    fileprivate let ticksUndoManager = UndoManager()
     /// The file as first opened: what a rebuilt session starts from if the file cannot be read then.
     private let openedDocument: LoadedDocument
 
-    private let splitViewController = NSSplitViewController()
+    fileprivate let splitViewController = NSSplitViewController()
     let sidebar = SidebarViewController()
     private let content = PageContainerViewController()
     private let progressLabel = NSTextField(labelWithString: "")
@@ -129,17 +135,16 @@ final class PageInputs: Sendable {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// Writes to the real clipboard; opening links is Task 11's and only logged for now.
+    /// Writes to the real clipboard and opens links through `LinkOpener`.
     static var liveEnvironment: DocumentSession.Environment {
-        DocumentSession.Environment(
+        let opener = LinkOpener.live
+        return DocumentSession.Environment(
             writeClipboard: { text in
                 let pasteboard = NSPasteboard.general
                 pasteboard.clearContents()
                 pasteboard.setString(text, forType: .string)
             },
-            open: { target in
-                log.notice("Opening links is not wired up yet: \(String(describing: target), privacy: .private)")
-            })
+            open: { target in opener.open(target) })
     }
 
     override var undoManager: UndoManager? { ticksUndoManager }
@@ -183,6 +188,7 @@ final class PageInputs: Sendable {
             guard let self, let session, session === self.session else { return }
             self.refresh()
         }
+        page.webView.pageZoom = services.settings.zoom
         content.show(page.webView)
         window?.initialFirstResponder = page.webView
         syncInputs()
@@ -282,7 +288,7 @@ final class PageInputs: Sendable {
     /// when a page is attached; a moved file updates the folder in `fileMoved(to:)`. Each call runs
     /// in the same main-actor turn as the patch it concerns, so it lands before the page can ask
     /// for what the patch shows.
-    private func syncInputs() {
+    fileprivate func syncInputs() {
         let allows = session.allowsRemoteImages
         inputs.allowsRemoteImages.withLock { $0 = allows }
     }
@@ -301,17 +307,32 @@ final class PageInputs: Sendable {
 
     private func settingsChanged() {
         applyAppearance()
+        page.webView.pageZoom = services.settings.zoom
         syncInputs()
     }
 
-    /// The window wears the theme's appearance, so the title bar and sidebar match the page.
+    /// The window wears the theme's appearance, so the title bar and sidebar match the page. When
+    /// the chosen theme cannot be loaded, the page shows the default (the server falls back) and
+    /// says so, once for each time that happens; the setting keeps the reader's choice, so the theme
+    /// returns if its file does.
     private func applyAppearance() {
-        let theme = services.themes.resolve(id: services.settings.themeID).theme
+        let themeID = services.settings.themeID
+        let (theme, fellBack) = services.themes.resolve(id: themeID)
         window?.appearance = switch theme.appearance {
         case .light: NSAppearance(named: .aqua)
         case .dark: NSAppearance(named: .darkAqua)
         case .auto: nil
         }
+        if fellBack, reportedThemeFallback != themeID {
+            themeFallbackNotices += 1
+            page.showNotice(Self.themeFallbackNotice)
+        }
+        reportedThemeFallback = fellBack ? themeID : nil
+    }
+
+    /// A theme file may have gone or come back while the window was in the background.
+    func windowDidBecomeKey(_ notification: Notification) {
+        applyAppearance()
     }
 
     func headingPicked(_ index: Int, byClick: Bool) {
@@ -389,6 +410,10 @@ final class PageInputs: Sendable {
 
     // MARK: - Search
 
+    var searchField: NSSearchField? { searchToolbarItem?.searchField }
+    /// What the search field holds: what Find Next and Find Previous look for.
+    var searchText: String { searchField?.stringValue ?? "" }
+
     @objc func focusSearch(_ sender: Any?) {
         searchToolbarItem?.beginSearchInteraction()
     }
@@ -406,12 +431,163 @@ final class PageInputs: Sendable {
         return true
     }
 
-    private func find(_ text: String, backwards: Bool) {
+    fileprivate func find(_ text: String, backwards: Bool) {
         guard !text.isEmpty else { return }
         let page = page
         let findInPage = findInPage
         Task { @MainActor in
             if await !findInPage(page, text, backwards) { NSSound.beep() }
+        }
+    }
+}
+
+// MARK: - Commands
+
+extension DocumentWindowController {
+    @objc func undoTick(_ sender: Any?) { session.undoTick() }
+    @objc func redoTick(_ sender: Any?) { session.redoTick() }
+
+    @objc func revealInFinder(_ sender: Any?) {
+        NSWorkspace.shared.activateFileViewerSelecting([session.url])
+    }
+
+    /// Opens the file in the reader's editor, or the default application for plain text.
+    @objc func openInEditor(_ sender: Any?) {
+        guard let editor = Editor.current(chosen: services.settings.editorURL) else { return }
+        NSWorkspace.shared.open([session.url], withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    @objc func toggleSidebar(_ sender: Any?) {
+        splitViewController.toggleSidebar(sender)
+    }
+
+    /// Allows remote images for this document only, as the page's own button does.
+    @objc func loadRemoteImages(_ sender: Any?) {
+        session.handle(.loadRemoteImages)
+        // In the same turn as the patch, so the server allows what the page then asks for.
+        syncInputs()
+    }
+
+    @objc func findNextMatch(_ sender: Any?) { find(searchText, backwards: false) }
+    @objc func findPreviousMatch(_ sender: Any?) { find(searchText, backwards: true) }
+
+    /// Puts the page's selected text in the search field.
+    @objc func useSelectionForFind(_ sender: Any?) {
+        let page = page
+        Task { @MainActor [weak self] in
+            let text = await page.selectedText()
+            guard let self, !text.isEmpty else {
+                NSSound.beep()
+                return
+            }
+            self.searchField?.stringValue = text
+        }
+    }
+
+    @objc func nextHeading(_ sender: Any?) {
+        if let index = session.adjacentHeading(forward: true) { session.scrollToHeading(index) }
+    }
+
+    @objc func previousHeading(_ sender: Any?) {
+        if let index = session.adjacentHeading(forward: false) { session.scrollToHeading(index) }
+    }
+
+    @objc func scrollToTop(_ sender: Any?) { page.scrollToEdge(bottom: false) }
+    @objc func scrollToBottom(_ sender: Any?) { page.scrollToEdge(bottom: true) }
+
+    // MARK: Printing
+
+    /// The document's print settings, which Page Setup changes.
+    private var printInfo: NSPrintInfo { (document as? NSDocument)?.printInfo ?? NSPrintInfo.shared }
+
+    @objc func printDocument(_ sender: Any?) {
+        runPrintOperation(with: printInfo, showPanels: true)
+    }
+
+    /// Asks where to save, then prints the page to that PDF file.
+    @objc func exportAsPDF(_ sender: Any?) {
+        guard let window else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.nameFieldStringValue = session.url.deletingPathExtension().lastPathComponent + ".pdf"
+        panel.canCreateDirectories = true
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            MainActor.assumeIsolated { self?.exportPDF(to: url) }
+        }
+    }
+
+    /// Prints the page to a PDF file at `url`, as a sheet on the window, with no panels.
+    func exportPDF(to url: URL, completion: ((Bool) -> Void)? = nil) {
+        let info = (printInfo.copy() as? NSPrintInfo) ?? NSPrintInfo()
+        info.jobDisposition = .save
+        info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = url
+        runPrintOperation(with: info, showPanels: false, completion: completion)
+    }
+
+    /// WebKit's operation draws through a view that needs a frame, and must run modally for the
+    /// window (not `run()`), so the page can be drawn while it waits.
+    private func runPrintOperation(with info: NSPrintInfo, showPanels: Bool, completion: ((Bool) -> Void)? = nil) {
+        guard let window, printCompletion == nil else {
+            completion?(false)
+            return
+        }
+        let operation = page.webView.printOperation(with: info)
+        operation.view?.frame = page.webView.bounds
+        operation.showsPrintPanel = showPanels
+        operation.showsProgressPanel = showPanels
+        operation.jobTitle = session.url.deletingPathExtension().lastPathComponent
+        printCompletion = completion ?? { _ in }
+        operation.runModal(for: window, delegate: self,
+                           didRun: #selector(printOperationDidRun(_:success:contextInfo:)), contextInfo: nil)
+    }
+
+    /// AppKit calls this on the thread the operation finished on, which is a background thread when
+    /// WebKit's operation runs without panels.
+    @objc private nonisolated func printOperationDidRun(_ operation: NSPrintOperation, success: Bool,
+                                                        contextInfo: UnsafeMutableRawPointer?)
+    {
+        Task { @MainActor in self.printFinished(success: success) }
+    }
+
+    private func printFinished(success: Bool) {
+        let completion = printCompletion
+        printCompletion = nil
+        completion?(success)
+    }
+
+    // MARK: Validation
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(undoTick(_:)):
+            menuItem.title = ticksUndoManager.undoMenuItemTitle
+            return ticksUndoManager.canUndo
+        case #selector(redoTick(_:)):
+            menuItem.title = ticksUndoManager.redoMenuItemTitle
+            return ticksUndoManager.canRedo
+        case #selector(revealInFinder(_:)):
+            return !session.isFileMissing
+        case #selector(openInEditor(_:)):
+            let editor = Editor.current(chosen: services.settings.editorURL)
+            menuItem.title = MainMenu.editorTitle(editor.map(Editor.displayName(of:)))
+            return editor != nil && !session.isFileMissing
+        case #selector(toggleSidebar(_:)):
+            let collapsed = splitViewController.splitViewItems.first?.isCollapsed ?? false
+            menuItem.title = collapsed ? "Show Sidebar" : "Hide Sidebar"
+            return true
+        case #selector(loadRemoteImages(_:)):
+            return session.blockedRemoteImages > 0 && !session.allowsRemoteImages
+        case #selector(findNextMatch(_:)), #selector(findPreviousMatch(_:)):
+            return !searchText.isEmpty
+        case #selector(nextHeading(_:)):
+            return session.adjacentHeading(forward: true) != nil
+        case #selector(previousHeading(_:)):
+            return session.adjacentHeading(forward: false) != nil
+        case #selector(printDocument(_:)), #selector(exportAsPDF(_:)):
+            return printCompletion == nil
+        default:
+            return true
         }
     }
 }

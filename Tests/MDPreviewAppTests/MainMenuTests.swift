@@ -1,0 +1,457 @@
+import AppKit
+import Foundation
+import PDFKit
+import Testing
+
+@testable import MDPreviewApp
+
+@MainActor @Suite struct MainMenuTests {
+    let themes = [
+        Theme(id: "builtin:system", name: "System", appearance: .auto, isBuiltIn: true),
+        Theme(id: "builtin:github", name: "GitHub", appearance: .auto, isBuiltIn: true),
+        Theme(id: "user:night.css", name: "Night", appearance: .dark, isBuiltIn: false),
+    ]
+
+    private func build(editorName: String? = "BBEdit", selected: String = "builtin:github") -> NSMenu {
+        MainMenu.build(themes: themes, selectedThemeID: selected, editorName: editorName)
+    }
+
+    /// Every item of `menu` and its submenus, depth first.
+    private func allItems(_ menu: NSMenu) -> [NSMenuItem] {
+        menu.items.flatMap { [$0] + ($0.submenu.map(allItems) ?? []) }
+    }
+
+    private func item(_ menu: NSMenu, action: Selector) -> NSMenuItem? {
+        allItems(menu).first { $0.action == action }
+    }
+
+    @Test func everyTopLevelMenuIsPresentInOrder() {
+        let menu = build()
+        #expect(menu.items.map(\.title) == ["mdPreview", "File", "Edit", "View", "Go", "Window", "Help"])
+        #expect(menu.items.map { $0.submenu?.title } == ["mdPreview", "File", "Edit", "View", "Go", "Window", "Help"])
+    }
+
+    @Test func eachMenuHoldsItsItemsInOrder() {
+        let menu = build()
+        func titles(_ index: Int) -> [String] {
+            (menu.items[index].submenu?.items ?? []).filter { !$0.isSeparatorItem && !$0.isHidden }.map(\.title)
+        }
+        #expect(titles(0) == ["About mdPreview", "Acknowledgements", "Settings…", "Services", "Hide mdPreview",
+                              "Hide Others", "Show All", "Quit mdPreview"])
+        #expect(titles(1) == ["Open…", "Close", "Reveal in Finder", "Open in BBEdit", "Export as PDF…",
+                              "Page Setup…", "Print…"])
+        #expect(titles(2) == ["Undo Tick", "Redo Tick", "Copy", "Select All", "Find"])
+        #expect(titles(3) == ["Show Sidebar", "Theme", "Actual Size", "Zoom In", "Zoom Out", "Load Remote Images",
+                              "Enter Full Screen"])
+        #expect(titles(4) == ["Next Heading", "Previous Heading", "Top", "Bottom"])
+        #expect(titles(5) == ["Minimise", "Zoom", "Bring All to Front"])
+        #expect(titles(6) == ["mdPreview Help"])
+        let find = menu.items[2].submenu?.items.last?.submenu
+        #expect(find?.items.map(\.title) == ["Find…", "Find Next", "Find Previous", "Use Selection for Find"])
+    }
+
+    @Test func keyEquivalentsAreTheStandardOnes() {
+        let menu = build()
+        func shortcut(_ action: Selector) -> String? {
+            guard let item = item(menu, action: action) else { return nil }
+            var text = ""
+            let mask = item.keyEquivalentModifierMask
+            if mask.contains(.control) { text += "⌃" }
+            if mask.contains(.option) { text += "⌥" }
+            if mask.contains(.shift) { text += "⇧" }
+            if mask.contains(.command) { text += "⌘" }
+            return text + item.keyEquivalent
+        }
+        let up = String(UnicodeScalar(NSUpArrowFunctionKey)!)
+        let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        #expect(shortcut(#selector(AppDelegate.showSettings(_:))) == "⌘,")
+        #expect(shortcut(#selector(NSApplication.hide(_:))) == "⌘h")
+        #expect(shortcut(#selector(NSApplication.hideOtherApplications(_:))) == "⌥⌘h")
+        #expect(shortcut(#selector(NSApplication.terminate(_:))) == "⌘q")
+        #expect(shortcut(#selector(NSDocumentController.openDocument(_:))) == "⌘o")
+        #expect(shortcut(#selector(NSWindow.performClose(_:))) == "⌘w")
+        #expect(shortcut(#selector(DocumentWindowController.revealInFinder(_:))) == "⇧⌘r")
+        #expect(shortcut(#selector(DocumentWindowController.openInEditor(_:))) == "⇧⌘e")
+        #expect(shortcut(#selector(NSDocument.runPageLayout(_:))) == "⇧⌘p")
+        #expect(shortcut(#selector(DocumentWindowController.printDocument(_:))) == "⌘p")
+        #expect(shortcut(#selector(DocumentWindowController.undoTick(_:))) == "⌘z")
+        #expect(shortcut(#selector(DocumentWindowController.redoTick(_:))) == "⇧⌘z")
+        #expect(shortcut(#selector(NSText.copy(_:))) == "⌘c")
+        #expect(shortcut(#selector(NSText.selectAll(_:))) == "⌘a")
+        #expect(shortcut(#selector(DocumentWindowController.focusSearch(_:))) == "⌘f")
+        #expect(shortcut(#selector(DocumentWindowController.findNextMatch(_:))) == "⌘g")
+        #expect(shortcut(#selector(DocumentWindowController.findPreviousMatch(_:))) == "⇧⌘g")
+        #expect(shortcut(#selector(DocumentWindowController.useSelectionForFind(_:))) == "⌘e")
+        #expect(shortcut(#selector(DocumentWindowController.toggleSidebar(_:))) == "⌃⌘s")
+        #expect(shortcut(#selector(AppDelegate.actualSize(_:))) == "⌘0")
+        #expect(shortcut(#selector(AppDelegate.zoomIn(_:))) == "⌘+")
+        #expect(shortcut(#selector(AppDelegate.zoomOut(_:))) == "⌘-")
+        #expect(shortcut(#selector(NSWindow.toggleFullScreen(_:))) == "⌃⌘f")
+        #expect(shortcut(#selector(DocumentWindowController.nextHeading(_:))) == "⌥⌘" + down)
+        #expect(shortcut(#selector(DocumentWindowController.previousHeading(_:))) == "⌥⌘" + up)
+        #expect(shortcut(#selector(DocumentWindowController.scrollToTop(_:))) == "⌘" + up)
+        #expect(shortcut(#selector(DocumentWindowController.scrollToBottom(_:))) == "⌘" + down)
+        #expect(shortcut(#selector(NSWindow.performMiniaturize(_:))) == "⌘m")
+    }
+
+    /// Command-+ and Command-= both zoom in; Command-- zooms out.
+    @Test func zoomKeysReachTheZoomActions() throws {
+        _ = NSApplication.shared
+        let menu = build()
+        let recorder = ZoomRecorder()
+        for item in allItems(menu) where [#selector(AppDelegate.zoomIn(_:)), #selector(AppDelegate.zoomOut(_:))]
+            .contains(item.action)
+        {
+            item.target = recorder
+        }
+        func press(_ characters: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags) throws -> Bool {
+            let event = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+            return menu.performKeyEquivalent(with: event)
+        }
+        #expect(try press("+", 24, [.command, .shift]))
+        #expect(try press("=", 24, .command))
+        #expect(try press("-", 27, .command))
+        #expect(recorder.calls == ["in", "in", "out"])
+    }
+
+    @Test func everyItemHasAnActionOrASubmenu() {
+        for item in allItems(build()) where !item.isSeparatorItem {
+            #expect(item.action != nil || item.submenu != nil, "\(item.title)")
+        }
+    }
+
+    @Test func noTwoItemsShareAKeyEquivalent() {
+        var seen: [String: String] = [:]
+        for item in allItems(build()) where !item.keyEquivalent.isEmpty {
+            let mask = item.keyEquivalentModifierMask.intersection([.command, .shift, .option, .control])
+            let key = "\(mask.rawValue)-\(item.keyEquivalent.lowercased())"
+            #expect(seen[key] == nil, "\(item.title) and \(seen[key] ?? "") share \(item.keyEquivalent)")
+            seen[key] = item.title
+        }
+        #expect(seen.count > 20)
+    }
+
+    @Test func thereIsNoSaveRevertOrDuplicateItem() {
+        let refused: Set<Selector> = [
+            #selector(NSDocument.save(_:)), #selector(NSDocument.saveAs(_:)),
+            #selector(NSDocument.revertToSaved(_:)), #selector(NSDocument.duplicate(_:)),
+        ]
+        for item in allItems(build()) {
+            if let action = item.action { #expect(!refused.contains(action), "\(item.title)") }
+        }
+    }
+
+    @Test func undoItemsUseTheTickActions() {
+        let menu = build()
+        #expect(item(menu, action: #selector(DocumentWindowController.undoTick(_:)))?.title == "Undo Tick")
+        #expect(item(menu, action: #selector(DocumentWindowController.redoTick(_:)))?.title == "Redo Tick")
+        #expect(item(menu, action: Selector(("undo:"))) == nil)
+        #expect(item(menu, action: Selector(("redo:"))) == nil)
+    }
+
+    @Test func themeMenuTicksTheSelectedTheme() throws {
+        let menu = build(selected: "user:night.css")
+        let theme = try #require(allItems(menu).first { $0.identifier == MainMenu.themeMenu }?.submenu)
+        let choices = theme.items.filter { $0.action == #selector(AppDelegate.chooseTheme(_:)) }
+        #expect(choices.map(\.title) == ["System", "GitHub", "Night"])
+        #expect(choices.map { $0.representedObject as? String } == themes.map(\.id))
+        #expect(choices.map(\.state) == [.off, .off, .on])
+        #expect(theme.items.last?.title == "Open Themes Folder")
+        #expect(theme.items.last?.action == #selector(AppDelegate.openThemesFolder(_:)))
+
+        // Rebuilt in place, as the menu's delegate does before it opens.
+        MainMenu.fillThemeMenu(theme, themes: Array(themes.prefix(2)), selectedThemeID: "builtin:system")
+        let rebuilt = theme.items.filter { $0.action == #selector(AppDelegate.chooseTheme(_:)) }
+        #expect(rebuilt.map(\.title) == ["System", "GitHub"])
+        #expect(rebuilt.map(\.state) == [.on, .off])
+    }
+
+    @Test func editorItemIsNamedAfterTheEditor() {
+        let action = #selector(DocumentWindowController.openInEditor(_:))
+        #expect(item(build(editorName: "BBEdit"), action: action)?.title == "Open in BBEdit")
+        #expect(item(build(editorName: nil), action: action)?.title == "Open in Editor")
+    }
+
+    @Test func titlesUseAustralianSpelling() {
+        let titles = allItems(build()).map(\.title)
+        #expect(titles.contains("Minimise"))
+        for title in titles {
+            #expect(!title.contains("Customize") && !title.contains("Color") && !title.contains("Minimize"), "\(title)")
+        }
+    }
+
+    @Test func standardMenusAreMarkedForTheSystem() throws {
+        let menu = build()
+        #expect(menu.items[5].submenu?.identifier == MainMenu.windowMenu)
+        #expect(menu.items[6].submenu?.identifier == MainMenu.helpMenu)
+        #expect(allItems(menu).first { $0.title == "Services" }?.submenu?.identifier == MainMenu.servicesMenu)
+        // The document controller inserts and fills Open Recent itself; a second one is never built.
+        #expect(!allItems(menu).contains { $0.title == "Open Recent" })
+        #expect(item(menu, action: #selector(NSDocumentController.clearRecentDocuments(_:))) == nil)
+    }
+
+    // MARK: Editor
+
+    @Test func editorIsTheChosenAppOrThePlainTextDefaultButNeverThisApp() {
+        let own = URL(fileURLWithPath: "/Applications/mdPreview.app")
+        let bbedit = URL(fileURLWithPath: "/Applications/BBEdit.app")
+        let textEdit = URL(fileURLWithPath: "/System/Applications/TextEdit.app")
+        #expect(Editor.resolve(chosen: bbedit, plainTextDefault: { textEdit }, ownBundle: own) == bbedit)
+        #expect(Editor.resolve(chosen: nil, plainTextDefault: { textEdit }, ownBundle: own) == textEdit)
+        #expect(Editor.resolve(chosen: nil, plainTextDefault: { own }, ownBundle: own) == nil)
+        #expect(Editor.resolve(chosen: own, plainTextDefault: { textEdit }, ownBundle: own) == nil)
+        #expect(Editor.resolve(chosen: nil, plainTextDefault: { nil }, ownBundle: own) == nil)
+        #expect(Editor.displayName(of: bbedit) == "BBEdit")
+    }
+}
+
+@MainActor private final class ZoomRecorder: NSObject {
+    private(set) var calls: [String] = []
+    @objc func zoomIn(_ sender: Any?) { calls.append("in") }
+    @objc func zoomOut(_ sender: Any?) { calls.append("out") }
+}
+
+// MARK: - The commands behind the menus
+
+@MainActor @Suite struct MenuCommandTests {
+    /// The window's own actions, which no focused view may answer first.
+    static let windowActions: [Selector] = [
+        #selector(DocumentWindowController.undoTick(_:)), #selector(DocumentWindowController.redoTick(_:)),
+        #selector(DocumentWindowController.revealInFinder(_:)), #selector(DocumentWindowController.openInEditor(_:)),
+        #selector(DocumentWindowController.exportAsPDF(_:)), #selector(DocumentWindowController.printDocument(_:)),
+        #selector(DocumentWindowController.focusSearch(_:)), #selector(DocumentWindowController.findNextMatch(_:)),
+        #selector(DocumentWindowController.findPreviousMatch(_:)),
+        #selector(DocumentWindowController.useSelectionForFind(_:)),
+        #selector(DocumentWindowController.loadRemoteImages(_:)), #selector(DocumentWindowController.nextHeading(_:)),
+        #selector(DocumentWindowController.previousHeading(_:)), #selector(DocumentWindowController.scrollToTop(_:)),
+        #selector(DocumentWindowController.scrollToBottom(_:)),
+        #selector(AppDelegate.actualSize(_:)), #selector(AppDelegate.zoomIn(_:)), #selector(AppDelegate.zoomOut(_:)),
+        #selector(AppDelegate.chooseTheme(_:)), #selector(AppDelegate.openThemesFolder(_:)),
+        #selector(AppDelegate.showSettings(_:)), #selector(AppDelegate.showAcknowledgements(_:)),
+        #selector(AppDelegate.openHelp(_:)),
+    ]
+
+    @Test func noFocusedViewAnswersTheAppsOwnActions() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let views: [NSResponder] = [controller.page.webView, NSOutlineView(), NSTextView(), NSSearchField(),
+                                    NSApplication.shared]
+        for action in Self.windowActions {
+            for view in views {
+                #expect(!view.responds(to: action), "\(type(of: view)) answers \(action)")
+            }
+        }
+    }
+
+    /// Whatever is focused, an action that no view answers reaches the window controller.
+    @Test func theWindowControllerFollowsTheWindowInTheResponderChain() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        #expect(controller.window?.nextResponder === controller)
+    }
+
+    @Test func undoAndRedoTakeTheirTitlesFromTheWindowsUndoManager() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let undo = NSMenuItem(title: "Undo Tick", action: #selector(DocumentWindowController.undoTick(_:)), keyEquivalent: "z")
+        let redo = NSMenuItem(title: "Redo Tick", action: #selector(DocumentWindowController.redoTick(_:)), keyEquivalent: "z")
+        #expect(!controller.validateMenuItem(undo))
+        #expect(!controller.validateMenuItem(redo))
+
+        let manager = try #require(controller.undoManager)
+        manager.registerUndo(withTarget: controller) { _ in }
+        manager.setActionName("Tick")
+        #expect(controller.validateMenuItem(undo))
+        #expect(undo.title == "Undo Tick")
+        manager.removeAllActions()
+    }
+
+    @Test func zoomAppliesToTheWindowsPage() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let delegate = AppDelegate(services: fixture.services, acknowledgementsURL: nil)
+        delegate.zoomIn(nil)
+        delegate.zoomIn(nil)
+        #expect(controller.page.webView.pageZoom == 1.2)
+        let actual = NSMenuItem(title: "Actual Size", action: #selector(AppDelegate.actualSize(_:)), keyEquivalent: "0")
+        #expect(delegate.validateMenuItem(actual))
+        delegate.actualSize(nil)
+        #expect(controller.page.webView.pageZoom == 1)
+        #expect(!delegate.validateMenuItem(actual))
+    }
+
+    @Test func acknowledgementsAreDisabledWhenTheNoticesAreNotBundled() {
+        let fixture = try? WindowFixture()
+        defer { fixture?.cleanUp() }
+        guard let fixture else { return }
+        let item = NSMenuItem(title: "Acknowledgements", action: #selector(AppDelegate.showAcknowledgements(_:)),
+                              keyEquivalent: "")
+        #expect(!AppDelegate(services: fixture.services, acknowledgementsURL: nil).validateMenuItem(item))
+        let missing = fixture.folder.appending(path: "THIRD-PARTY-NOTICES.md")
+        #expect(!AppDelegate(services: fixture.services, acknowledgementsURL: missing).validateMenuItem(item))
+        #expect(AppDelegate(services: fixture.services, acknowledgementsURL: fixture.file).validateMenuItem(item))
+    }
+
+    @Test func choosingAThemeSetsTheSetting() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let delegate = AppDelegate(services: fixture.services, acknowledgementsURL: nil)
+        let item = NSMenuItem(title: "GitHub", action: #selector(AppDelegate.chooseTheme(_:)), keyEquivalent: "")
+        item.representedObject = "builtin:github"
+        delegate.chooseTheme(item)
+        #expect(fixture.services.settings.themeID == "builtin:github")
+        #expect(delegate.validateMenuItem(item))
+        #expect(item.state == .on)
+    }
+
+    @Test func aThemeThatCannotLoadIsReportedOnceEachTime() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let themes = fixture.services.themesFolder
+        try FileManager.default.createDirectory(at: themes, withIntermediateDirectories: true)
+        let night = themes.appending(path: "night.css")
+        try Data(":root { --mdp-color-background: #000; }\n".utf8).write(to: night)
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let settings = fixture.services.settings
+
+        settings.themeID = "user:night.css"
+        #expect(controller.themeFallbackNotices == 0)
+
+        try FileManager.default.removeItem(at: night)
+        controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+        #expect(controller.themeFallbackNotices == 1)
+        #expect(settings.themeID == "user:night.css", "the reader's choice is kept")
+        controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+        settings.alwaysLoadRemoteImages = true
+        #expect(controller.themeFallbackNotices == 1, "once per occurrence")
+
+        // The file comes back, then goes again: a new occurrence.
+        try Data(":root { --mdp-color-background: #000; }\n".utf8).write(to: night)
+        controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+        try FileManager.default.removeItem(at: night)
+        controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+        #expect(controller.themeFallbackNotices == 2)
+    }
+
+    @Test func loadRemoteImagesIsEnabledOnlyWhileSomeAreBlocked() async throws {
+        let fixture = try WindowFixture("# Pictures\n\n![a](https://example.com/a.png)\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        let item = NSMenuItem(title: "Load Remote Images",
+                              action: #selector(DocumentWindowController.loadRemoteImages(_:)), keyEquivalent: "")
+        #expect(controller.validateMenuItem(item))
+        controller.loadRemoteImages(nil)
+        #expect(controller.session.allowsRemoteImages)
+        #expect(controller.inputs.allowsRemoteImages.withLock { $0 })
+        #expect(!controller.validateMenuItem(item))
+    }
+
+    @Test func useSelectionForFindCopiesThePageSelectionIntoTheSearchField() async throws {
+        let fixture = try WindowFixture("# Title\n\nSome selectable words here.\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        _ = try await controller.page.evaluateForTesting("""
+            const p = document.querySelector('#doc p');
+            const range = document.createRange();
+            range.setStart(p.firstChild, 5);
+            range.setEnd(p.firstChild, 15);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+            """)
+        #expect(await controller.page.selectedText() == "selectable")
+        let findNext = NSMenuItem(title: "Find Next", action: #selector(DocumentWindowController.findNextMatch(_:)),
+                                  keyEquivalent: "g")
+        #expect(!controller.validateMenuItem(findNext))
+        controller.useSelectionForFind(nil)
+        #expect(await eventually { controller.searchText == "selectable" })
+        #expect(controller.validateMenuItem(findNext))
+    }
+
+    @Test func nextAndPreviousHeadingFollowTheScroll() async throws {
+        let fixture = try WindowFixture("# A\n\none\n\n# B\n\ntwo\n\n# C\n\nthree\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let next = NSMenuItem(title: "Next Heading", action: #selector(DocumentWindowController.nextHeading(_:)),
+                              keyEquivalent: "")
+        let previous = NSMenuItem(title: "Previous Heading",
+                                  action: #selector(DocumentWindowController.previousHeading(_:)), keyEquivalent: "")
+        controller.page.onMessage?(.scroll(position: SavedPosition(line: 5, offset: 0), heading: 1))
+        #expect(controller.validateMenuItem(next))
+        #expect(controller.validateMenuItem(previous))
+        controller.page.onMessage?(.scroll(position: SavedPosition(line: 9, offset: 0), heading: 2))
+        #expect(!controller.validateMenuItem(next))
+    }
+
+    @Test func exportWritesAPDFOfThePage() async throws {
+        let fixture = try WindowFixture("# Exported\n\nA paragraph to print.\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        let pdf = fixture.folder.appending(path: "out.pdf")
+        var result: Bool?
+        controller.exportPDF(to: pdf) { result = $0 }
+        #expect(await eventually { result != nil })
+        #expect(result == true)
+        let data = try Data(contentsOf: pdf)
+        #expect(data.starts(with: Data("%PDF".utf8)))
+        let text = PDFDocument(data: data)?.string ?? ""
+        #expect(text.contains("Exported") && text.contains("A paragraph to print."), "\(text)")
+    }
+
+    @Test func settingsWindowIsOneFixedSizeForm() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = SettingsWindowController(
+            settings: fixture.services.settings, catalog: fixture.services.themes, openThemesFolder: {})
+        let window = try #require(controller.window)
+        #expect(window.title == "mdPreview Settings")
+        #expect(!window.isRestorable)
+        #expect(!window.styleMask.contains(.resizable))
+        let size = window.contentLayoutRect.size
+        #expect(size.width == 460)
+        #expect(size.height > 150 && size.height < 700, "\(size)")
+
+        controller.model.selectTheme("builtin:reading")
+        #expect(fixture.services.settings.themeID == "builtin:reading")
+        #expect(controller.model.shownThemeID == "builtin:reading")
+        fixture.services.settings.alwaysLoadRemoteImages = true
+        #expect(controller.model.alwaysLoadRemoteImages)
+        fixture.services.settings.themeID = "user:gone.css"
+        #expect(controller.model.shownThemeID == ThemeCatalog.defaultID)
+        controller.close()
+    }
+}
+
+extension MenuCommandTests {
+    /// Page Setup is the document's own command, reached through its window controller.
+    @Test func pageSetupReachesTheDocument() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let document = MarkdownDocument()
+        try document.read(from: fixture.file, ofType: WindowFixture.markdownType)
+        let controller = try fixture.makeController()
+        document.addWindowController(controller)
+        defer { document.close() }
+        let action = #selector(NSDocument.runPageLayout(_:))
+        #expect(controller.supplementalTarget(forAction: action, sender: nil) as? MarkdownDocument === document)
+        let item = NSMenuItem(title: "Page Setup…", action: action, keyEquivalent: "p")
+        #expect(document.validateUserInterfaceItem(item))
+    }
+}

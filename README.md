@@ -97,7 +97,15 @@ Scripts/build-app.sh debug      # or: release
 
 The script generates `App/mdPreview.xcodeproj` (git-ignored), builds with `xcodebuild` into `.build/app`, and prints the path of the app: `.build/app/Build/Products/Debug/mdPreview.app` (or `Release`). It is ad hoc signed; Developer ID signing and notarisation come later.
 
-At this stage the app opens Markdown files in document windows (a headings sidebar, a toolbar with task progress and Find, and the rendered page, where boxes can be ticked) but has no menu bar yet, so quit it from the Dock. With nothing to open it shows the Open panel.
+The app opens Markdown files in document windows: a headings sidebar, a toolbar with task progress and Find, and the rendered page, where boxes can be ticked. With nothing to open it shows the Open panel. It has the usual Mac menu bar:
+
+- **File:** Open, Open Recent, Close, Reveal in Finder, Open in your editor (chosen in Settings, otherwise the default app for plain text), Export as PDF, Page Setup and Print. There is no Save: the only change mdPreview makes to a file is a tick.
+- **Edit:** Undo and Redo for ticks, Copy, Select All, and Find (⌘F, ⌘G, ⇧⌘G, ⌘E).
+- **View:** the sidebar, the theme, zoom (⌘0, ⌘+, ⌘−), Load Remote Images for the front document, and full screen.
+- **Go:** next and previous heading (⌥⌘↓, ⌥⌘↑), top and bottom (⌘↑, ⌘↓).
+- **mdPreview ▸ Settings** (⌘,): theme, whether remote images always load, and the editor. **Acknowledgements** shows `THIRD-PARTY-NOTICES.md`, which the Xcode target copies into the app.
+
+Links to web pages and email addresses open in their usual apps; links to other Markdown files open in mdPreview at the linked heading; links to any other file only reveal it in Finder.
 
 To keep the app out of your real settings while developing, set `MDPREVIEW_APP_SUPPORT_DIR` to a temporary folder and run the binary inside the bundle with a file to open:
 

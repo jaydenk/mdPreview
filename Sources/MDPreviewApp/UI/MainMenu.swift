@@ -1,0 +1,197 @@
+import AppKit
+import UniformTypeIdentifiers
+
+/// The app's menu bar, built in code.
+///
+/// Building is pure: no item has a target, so each action travels the responder chain (the key
+/// window's views, the window, its `DocumentWindowController`, the document, the application, its
+/// delegate and the document controller) and is enabled by whichever of them answers it. The
+/// delegate that rebuilds Theme before it opens is attached by `AppDelegate`, which finds that
+/// submenu by its identifier.
+///
+/// Undo and Redo send the window controller's `undoTick:` and `redoTick:`, never `undo:` and
+/// `redo:`, which a focused web view would answer with its own undo. Find, zoom and scrolling use
+/// actions of the app's own for the same reason.
+@MainActor enum MainMenu {
+    static let windowMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.window")
+    static let helpMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.help")
+    static let servicesMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.services")
+    static let themeMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.theme")
+
+    static func build(themes: [Theme], selectedThemeID: String, editorName: String?) -> NSMenu {
+        let main = NSMenu(title: "Main Menu")
+        for menu in [
+            applicationMenu(), fileMenu(editorName: editorName), editMenu(),
+            viewMenu(themes: themes, selectedThemeID: selectedThemeID), goMenu(), windowMenuItems(), helpMenuItems(),
+        ] {
+            let item = NSMenuItem(title: menu.title, action: nil, keyEquivalent: "")
+            item.submenu = menu
+            main.addItem(item)
+        }
+        return main
+    }
+
+    /// The title of the File menu's editor item.
+    static func editorTitle(_ editorName: String?) -> String { "Open in \(editorName ?? "Editor")" }
+
+    /// Replaces the Theme menu's items: one per theme, the selected one ticked, then Open Themes Folder.
+    static func fillThemeMenu(_ menu: NSMenu, themes: [Theme], selectedThemeID: String) {
+        menu.removeAllItems()
+        for theme in themes {
+            let item = NSMenuItem(title: theme.name, action: #selector(AppDelegate.chooseTheme(_:)), keyEquivalent: "")
+            item.representedObject = theme.id
+            item.state = theme.id == selectedThemeID ? .on : .off
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "Open Themes Folder", action: #selector(AppDelegate.openThemesFolder(_:)), keyEquivalent: ""))
+    }
+
+    // MARK: - Menus
+
+    private static func applicationMenu() -> NSMenu {
+        let menu = NSMenu(title: "mdPreview")
+        menu.addItem(item("About mdPreview", #selector(NSApplication.orderFrontStandardAboutPanel(_:))))
+        menu.addItem(item("Acknowledgements", #selector(AppDelegate.showAcknowledgements(_:))))
+        menu.addItem(.separator())
+        menu.addItem(item("Settings…", #selector(AppDelegate.showSettings(_:)), ","))
+        menu.addItem(.separator())
+        let services = NSMenu(title: "Services")
+        services.identifier = servicesMenu
+        let servicesItem = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
+        servicesItem.submenu = services
+        menu.addItem(servicesItem)
+        menu.addItem(.separator())
+        menu.addItem(item("Hide mdPreview", #selector(NSApplication.hide(_:)), "h"))
+        menu.addItem(item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]))
+        menu.addItem(item("Show All", #selector(NSApplication.unhideAllApplications(_:))))
+        menu.addItem(.separator())
+        menu.addItem(item("Quit mdPreview", #selector(NSApplication.terminate(_:)), "q"))
+        return menu
+    }
+
+    private static func fileMenu(editorName: String?) -> NSMenu {
+        let menu = NSMenu(title: "File")
+        // No Open Recent here: on macOS 27 the document controller inserts its own after Open… while
+        // the app finishes launching, and fills it each time it opens. It recognises an existing
+        // one only by a private menu name that a nib sets, so one built here would be a second.
+        menu.addItem(item("Open…", #selector(NSDocumentController.openDocument(_:)), "o"))
+        menu.addItem(.separator())
+        menu.addItem(item("Close", #selector(NSWindow.performClose(_:)), "w"))
+        menu.addItem(.separator())
+        menu.addItem(item("Reveal in Finder", #selector(DocumentWindowController.revealInFinder(_:)), "r", [.command, .shift]))
+        menu.addItem(item(editorTitle(editorName), #selector(DocumentWindowController.openInEditor(_:)), "e", [.command, .shift]))
+        menu.addItem(.separator())
+        menu.addItem(item("Export as PDF…", #selector(DocumentWindowController.exportAsPDF(_:))))
+        menu.addItem(.separator())
+        menu.addItem(item("Page Setup…", #selector(NSDocument.runPageLayout(_:)), "p", [.command, .shift]))
+        menu.addItem(item("Print…", #selector(DocumentWindowController.printDocument(_:)), "p"))
+        return menu
+    }
+
+    private static func editMenu() -> NSMenu {
+        let menu = NSMenu(title: "Edit")
+        menu.addItem(item("Undo Tick", #selector(DocumentWindowController.undoTick(_:)), "z"))
+        menu.addItem(item("Redo Tick", #selector(DocumentWindowController.redoTick(_:)), "z", [.command, .shift]))
+        menu.addItem(.separator())
+        menu.addItem(item("Copy", #selector(NSText.copy(_:)), "c"))
+        menu.addItem(item("Select All", #selector(NSText.selectAll(_:)), "a"))
+        menu.addItem(.separator())
+        let find = NSMenu(title: "Find")
+        find.addItem(item("Find…", #selector(DocumentWindowController.focusSearch(_:)), "f"))
+        find.addItem(item("Find Next", #selector(DocumentWindowController.findNextMatch(_:)), "g"))
+        find.addItem(item("Find Previous", #selector(DocumentWindowController.findPreviousMatch(_:)), "g", [.command, .shift]))
+        find.addItem(item("Use Selection for Find", #selector(DocumentWindowController.useSelectionForFind(_:)), "e"))
+        let findItem = NSMenuItem(title: "Find", action: nil, keyEquivalent: "")
+        findItem.submenu = find
+        menu.addItem(findItem)
+        return menu
+    }
+
+    private static func viewMenu(themes: [Theme], selectedThemeID: String) -> NSMenu {
+        let menu = NSMenu(title: "View")
+        menu.addItem(item("Show Sidebar", #selector(DocumentWindowController.toggleSidebar(_:)), "s", [.command, .control]))
+        menu.addItem(.separator())
+        let theme = NSMenu(title: "Theme")
+        fillThemeMenu(theme, themes: themes, selectedThemeID: selectedThemeID)
+        let themeItem = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
+        themeItem.identifier = themeMenu
+        themeItem.submenu = theme
+        menu.addItem(themeItem)
+        menu.addItem(.separator())
+        menu.addItem(item("Actual Size", #selector(AppDelegate.actualSize(_:)), "0"))
+        menu.addItem(item("Zoom In", #selector(AppDelegate.zoomIn(_:)), "+"))
+        // "+" matches only Shift-Command-= on most layouts; Command-= zooms in as well, as in Safari.
+        let zoomInWithoutShift = item("Zoom In", #selector(AppDelegate.zoomIn(_:)), "=")
+        zoomInWithoutShift.isHidden = true
+        zoomInWithoutShift.allowsKeyEquivalentWhenHidden = true
+        menu.addItem(zoomInWithoutShift)
+        menu.addItem(item("Zoom Out", #selector(AppDelegate.zoomOut(_:)), "-"))
+        menu.addItem(.separator())
+        menu.addItem(item("Load Remote Images", #selector(DocumentWindowController.loadRemoteImages(_:))))
+        menu.addItem(.separator())
+        menu.addItem(item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]))
+        return menu
+    }
+
+    private static func goMenu() -> NSMenu {
+        let up = String(UnicodeScalar(NSUpArrowFunctionKey)!)
+        let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        let menu = NSMenu(title: "Go")
+        menu.addItem(item("Next Heading", #selector(DocumentWindowController.nextHeading(_:)), down, [.command, .option]))
+        menu.addItem(item("Previous Heading", #selector(DocumentWindowController.previousHeading(_:)), up, [.command, .option]))
+        menu.addItem(.separator())
+        menu.addItem(item("Top", #selector(DocumentWindowController.scrollToTop(_:)), up))
+        menu.addItem(item("Bottom", #selector(DocumentWindowController.scrollToBottom(_:)), down))
+        return menu
+    }
+
+    /// The system adds the tab items and the window list once it is `NSApp.windowsMenu`.
+    private static func windowMenuItems() -> NSMenu {
+        let menu = NSMenu(title: "Window")
+        menu.identifier = windowMenu
+        menu.addItem(item("Minimise", #selector(NSWindow.performMiniaturize(_:)), "m"))
+        menu.addItem(item("Zoom", #selector(NSWindow.performZoom(_:))))
+        menu.addItem(.separator())
+        menu.addItem(item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:))))
+        return menu
+    }
+
+    /// The system adds its Help search field once it is `NSApp.helpMenu`.
+    private static func helpMenuItems() -> NSMenu {
+        let menu = NSMenu(title: "Help")
+        menu.identifier = helpMenu
+        menu.addItem(item("mdPreview Help", #selector(AppDelegate.openHelp(_:))))
+        return menu
+    }
+
+    private static func item(_ title: String, _ action: Selector, _ key: String = "",
+                             _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem
+    {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        if !key.isEmpty { item.keyEquivalentModifierMask = modifiers }
+        return item
+    }
+}
+
+/// Which application "Open in Editor" uses.
+enum Editor {
+    /// The application the reader chose, or else the default for plain text; nil when that is
+    /// mdPreview itself or there is none.
+    static func resolve(chosen: URL?, plainTextDefault: () -> URL?, ownBundle: URL) -> URL? {
+        guard let url = chosen ?? plainTextDefault() else { return nil }
+        return url.standardizedFileURL.path == ownBundle.standardizedFileURL.path ? nil : url
+    }
+
+    /// The live resolution, for `settings.editorURL`.
+    @MainActor static func current(chosen: URL?) -> URL? {
+        resolve(chosen: chosen, plainTextDefault: { NSWorkspace.shared.urlForApplication(toOpen: .plainText) },
+                ownBundle: Bundle.main.bundleURL)
+    }
+
+    /// The application's name as Finder shows it, without ".app".
+    static func displayName(of url: URL) -> String {
+        let name = FileManager.default.displayName(atPath: url.path)
+        return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
+    }
+}

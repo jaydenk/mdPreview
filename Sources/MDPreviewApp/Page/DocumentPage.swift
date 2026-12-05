@@ -122,6 +122,20 @@ public final class DocumentPage: NSObject, PageSink {
         return result.matchFound
     }
 
+    /// The text selected in the page, or "" when nothing is. WebKit offers no public way to read
+    /// the selection, so it is read in the app's own content world, apart from the page's script.
+    func selectedText() async -> String {
+        let result = try? await webView.callAsyncJavaScript(
+            "return String(window.getSelection() || '')", contentWorld: .defaultClient)
+        return result as? String ?? ""
+    }
+
+    /// Scrolls to the top of the document, or to its bottom.
+    func scrollToEdge(bottom: Bool) {
+        call("window.scrollTo({ left: 0, top: bottom ? document.documentElement.scrollHeight : 0, behavior: 'instant' })",
+             ["bottom": bottom])
+    }
+
     /// Returns once the page has drawn what it was sent before this call: the theme stylesheet
     /// has loaded (or failed) and two frames have passed. Calls reach the page in the order made,
     /// so this waits behind every earlier call. Gives up after a second, and at once if the page
