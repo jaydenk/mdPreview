@@ -431,13 +431,8 @@ import WebKit
     @Test func documentCannotShadowTheShell() async throws {
         try await Self.withPage { h in
             try await h.render(try WebHarness.fixture("hostile"))
-            // Raw HTML is sanitised of ids, so nothing the document wrote carries one.
-            #expect(try await h.jsInt("return document.querySelectorAll('#mdp-doc [id]:not([data-h]), #doc [id]:not([data-h])').length") == 0)
-            // Headings carry their anchors as ids until the renderer change under review removes them.
-            let withIds = try await h.jsInt("return document.querySelectorAll('#mdp-doc [id], #doc [id]').length")
-            withKnownIssue("Heading ids are being removed from the renderer", isIntermittent: true) {
-                #expect(withIds == 0)
-            }
+            // Raw HTML is sanitised of ids and headings carry none, so nothing under the container has one.
+            #expect(try await h.jsInt("return document.querySelectorAll('#mdp-doc [id], #doc [id]').length") == 0)
             // Even forced in, a document element named like the shell's parts changes nothing.
             try await h.js("""
                 for (const id of ['doc', 'mdp-notice', 'mdp-theme', 'mdp-remote-images', 'mdp', 'webkit']) {
