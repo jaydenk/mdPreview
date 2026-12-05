@@ -1,0 +1,269 @@
+import AppKit
+import Foundation
+import WebKit
+import os
+
+extension PageMessage {
+    /// The largest index or line a message may carry. No document comes near it; anything larger is malformed.
+    private static let maximumIndex = Double(Int32.max)
+
+    /// Decodes a body posted by the page's script: a dictionary with a string `type`. Returns nil
+    /// for anything malformed or unknown.
+    init?(body: Any) {
+        guard let fields = body as? [String: Any], let type = fields["type"] as? String else { return nil }
+        switch type {
+        case "ready":
+            self = .ready
+        case "toggle":
+            guard let task = Self.index(fields["task"]) else { return nil }
+            self = .toggle(task: task)
+        case "copy":
+            guard let text = fields["text"] as? String else { return nil }
+            self = .copy(text)
+        case "scroll":
+            guard let line = Self.index(fields["line"]),
+                  let offset = Self.number(fields["offset"])?.doubleValue, offset.isFinite
+            else { return nil }
+            var heading: Int?
+            if let raw = fields["heading"], !(raw is NSNull) {
+                guard let index = Self.index(raw) else { return nil }
+                heading = index
+            }
+            self = .scroll(position: SavedPosition(line: line, offset: offset), heading: heading)
+        case "loadRemoteImages":
+            self = .loadRemoteImages
+        default:
+            return nil
+        }
+    }
+
+    /// A number that is not a boolean (WebKit hands both over as `NSNumber`).
+    private static func number(_ value: Any?) -> NSNumber? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return number
+    }
+
+    /// A whole, non-negative number no larger than `maximumIndex`.
+    private static func index(_ value: Any?) -> Int? {
+        guard let double = number(value)?.doubleValue, double.isFinite, double >= 0, double <= maximumIndex,
+              double.rounded(.towardZero) == double
+        else { return nil }
+        return Int(double)
+    }
+}
+
+/// The web view showing one document, and the two-way channel to its page script.
+///
+/// The page is the fixed shell served by `ResourceServer`. Swift changes it only through the
+/// functions of `window.mdp`, called with arguments rather than script text, and queued until the
+/// script reports `ready`. The page sends back the messages `PageMessage` describes, plus the raw
+/// `href` of a clicked link, which goes to `onLink`. Nothing else may load: the shell is loaded
+/// once and every other navigation is cancelled.
+@MainActor
+public final class DocumentPage: NSObject, PageSink {
+    public let webView: WKWebView
+    var onMessage: ((PageMessage) -> Void)?
+    /// The raw `href` of a clicked link.
+    var onLink: ((String) -> Void)?
+
+    /// The context-menu items kept: WebKit's identifiers for Copy, Look Up and Share.
+    static let keptMenuItems: Set<NSUserInterfaceItemIdentifier> = [
+        NSUserInterfaceItemIdentifier("WKMenuItemIdentifierCopy"),
+        NSUserInterfaceItemIdentifier("WKMenuItemIdentifierLookUp"),
+        NSUserInterfaceItemIdentifier("WKMenuItemIdentifierShareMenu"),
+    ]
+
+    private static let log = Logger(subsystem: "mdpreview.app", category: "page")
+    private static let messageHandlerName = "mdp"
+
+    private let schemeHandler: SchemeHandler
+    private var isReady = false
+    private var hasStartedLoading = false
+    private var queued: [(body: String, arguments: [String: Any])] = []
+
+    init(server: ResourceServer) {
+        schemeHandler = SchemeHandler(server: server)
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.setURLSchemeHandler(schemeHandler, forURLScheme: ResourceServer.scheme)
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        let contentController = WKUserContentController()
+        configuration.userContentController = contentController
+        let view = PageWebView(frame: .zero, configuration: configuration)
+        view.allowsLinkPreview = false
+        view.allowsBackForwardNavigationGestures = false
+        webView = view
+        super.init()
+        // The content controller keeps its handler alive; the relay holds this page weakly so the
+        // page, its web view and the controller do not keep one another.
+        contentController.add(MessageRelay(page: self), contentWorld: .page, name: Self.messageHandlerName)
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+    }
+
+    /// Loads the shell. Only the first call has any effect.
+    func load() {
+        webView.load(URLRequest(url: ResourceServer.shellURL))
+    }
+
+    /// Finds the next (or previous) match, wrapping, ignoring case; selects and reveals it.
+    func find(_ text: String, backwards: Bool) async -> Bool {
+        let configuration = WKFindConfiguration()
+        configuration.backwards = backwards
+        configuration.caseSensitive = false
+        configuration.wraps = true
+        guard let result = try? await webView.find(text, configuration: configuration) else { return false }
+        return result.matchFound
+    }
+
+    /// Runs `script` as the body of an async function in the page.
+    func evaluateForTesting(_ script: String) async throws -> Any? {
+        try await webView.callAsyncJavaScript(script, contentWorld: .page)
+    }
+
+    // MARK: PageSink
+
+    public func apply(_ patch: PagePatch) {
+        call("mdp.apply(patch)", ["patch": [
+            "keep": patch.keep,
+            "remove": patch.remove,
+            "insert": patch.insert,
+            "lines": patch.lines,
+            "firstTasks": patch.firstTasks,
+            "firstHeadings": patch.firstHeadings,
+        ] as [String: Any]])
+    }
+
+    public func setChecked(task: Int, _ isChecked: Bool) {
+        call("mdp.setChecked(task, checked)", ["task": task, "checked": isChecked])
+    }
+
+    public func scroll(to position: SavedPosition) {
+        guard position.offset.isFinite else { return }
+        call("mdp.scrollTo(position)", ["position": ["line": position.line, "offset": position.offset] as [String: Any]])
+    }
+
+    public func scrollToHeading(_ index: Int) {
+        call("mdp.scrollToHeading(index)", ["index": index])
+    }
+
+    public func setTheme(id: String) {
+        call("mdp.setTheme(id)", ["id": id])
+    }
+
+    public func showNotice(_ text: String) {
+        call("mdp.notice(text)", ["text": text])
+    }
+
+    public func setRemoteImageNotice(count: Int) {
+        call("mdp.setRemoteImageNotice(count)", ["count": count])
+    }
+
+    // MARK: Calls
+
+    private func call(_ body: String, _ arguments: [String: Any]) {
+        guard isReady else {
+            queued.append((body, arguments))
+            return
+        }
+        // The completion-handler form sends at once, so calls reach the page in the order made.
+        webView.callAsyncJavaScript(body, arguments: arguments, in: nil, in: .page) { result in
+            if case .failure(let error) = result {
+                Self.log.error("Page call failed: \(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+
+    fileprivate func receive(_ message: WKScriptMessage) {
+        // Only the shell itself may talk to the app.
+        guard message.frameInfo.isMainFrame,
+              message.frameInfo.securityOrigin.protocol == ResourceServer.scheme
+        else { return }
+        if let fields = message.body as? [String: Any], fields["type"] as? String == "link" {
+            if let href = fields["href"] as? String { onLink?(href) }
+            return
+        }
+        guard let decoded = PageMessage(body: message.body) else {
+            Self.log.error("Malformed page message ignored")
+            return
+        }
+        if decoded == .ready {
+            guard !isReady else { return }
+            isReady = true
+            let pending = queued
+            queued = []
+            for call in pending { self.call(call.body, call.arguments) }
+        }
+        onMessage?(decoded)
+    }
+
+    // MARK: Context menu
+
+    /// Keeps only Copy, Look Up and Share, and the separators between them.
+    static func trimContextMenu(_ menu: NSMenu) {
+        for item in menu.items where !item.isSeparatorItem {
+            if let id = item.identifier, keptMenuItems.contains(id) { continue }
+            menu.removeItem(item)
+        }
+        var previousWasSeparator = true
+        for item in menu.items {
+            if item.isSeparatorItem && previousWasSeparator { menu.removeItem(item) } else { previousWasSeparator = item.isSeparatorItem }
+        }
+        if let last = menu.items.last, last.isSeparatorItem { menu.removeItem(last) }
+    }
+}
+
+// MARK: Navigation
+
+extension DocumentPage: WKNavigationDelegate, WKUIDelegate {
+    public func webView(
+        _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+    ) {
+        if !hasStartedLoading, navigationAction.targetFrame?.isMainFrame == true,
+           navigationAction.request.url == ResourceServer.shellURL
+        {
+            hasStartedLoading = true
+            decisionHandler(.allow)
+            return
+        }
+        decisionHandler(.cancel)
+        // The page script reports link clicks itself, with the raw href, and prevents their
+        // navigation; a link activation that still arrives here is passed on as WebKit resolved it.
+        if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
+            onLink?(url.absoluteString)
+        }
+    }
+
+    public func webView(
+        _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        nil
+    }
+
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        Self.log.error("The page's web content process ended")
+    }
+}
+
+/// Forwards script messages to a page it does not keep alive.
+private final class MessageRelay: NSObject, WKScriptMessageHandler {
+    private weak var page: DocumentPage?
+
+    init(page: DocumentPage) {
+        self.page = page
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        MainActor.assumeIsolated { page?.receive(message) }
+    }
+}
+
+/// Trims the context menu WebKit builds before it opens.
+private final class PageWebView: WKWebView {
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        DocumentPage.trimContextMenu(menu)
+    }
+}
