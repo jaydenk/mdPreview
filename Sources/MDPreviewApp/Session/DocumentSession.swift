@@ -77,7 +77,8 @@ import os
     /// The identity of the file as last loaded or ticked: the watcher's baseline.
     private var identity: FileIdentity
     private var isStarted = false
-    private var isStopped = false
+    /// Set by `stop()`; nothing is sent to the page after it.
+    private(set) var isStopped = false
 
     // What the page shows. Meaningful once `hasRendered`.
     private var hasRendered = false
@@ -294,6 +295,7 @@ import os
         var patch = patch
         patch.revision = pageRevision
         page.apply(patch)
+        Self.log.debug("Sent patch revision \(patch.revision, privacy: .public): keep \(patch.keep, privacy: .public), remove \(patch.remove, privacy: .public), insert \(patch.insert.count, privacy: .public)")
     }
 
     private func notify(_ text: String) {

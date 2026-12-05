@@ -122,6 +122,27 @@ public final class DocumentPage: NSObject, PageSink {
         return result.matchFound
     }
 
+    /// Returns once the page has drawn what it was sent before this call: the theme stylesheet
+    /// has loaded (or failed) and two frames have passed. Calls reach the page in the order made,
+    /// so this waits behind every earlier call. Gives up after a second, and at once if the page
+    /// has gone, so a stalled page never keeps its window blank.
+    func waitUntilDrawn() async {
+        let script = """
+            const link = document.getElementById('mdp-theme');
+            const loaded = (link && link.getAttribute('href') && !link.sheet)
+                ? new Promise((resolve) => {
+                    link.addEventListener('load', resolve, { once: true });
+                    link.addEventListener('error', resolve, { once: true });
+                })
+                : Promise.resolve();
+            const drawn = loaded.then(() => new Promise((resolve) => {
+                requestAnimationFrame(() => requestAnimationFrame(resolve));
+            }));
+            await Promise.race([drawn, new Promise((resolve) => setTimeout(resolve, 1000))]);
+            """
+        _ = try? await webView.callAsyncJavaScript(script, contentWorld: .page)
+    }
+
     /// Runs `script` as the body of an async function in the page.
     func evaluateForTesting(_ script: String) async throws -> Any? {
         try await webView.callAsyncJavaScript(script, contentWorld: .page)

@@ -1,0 +1,194 @@
+import AppKit
+import MDPDocumentBase
+import MDPreviewCore
+import Synchronization
+import os
+
+/// A Markdown file open in a window: the `NSDocument` the Info.plist names.
+///
+/// mdPreview is a viewer. The only change it makes to a file is a tick, which the window's session
+/// writes through the core's checked one-byte write, never through `NSDocument`. So this class
+/// switches off everything `NSDocument` offers an editor: the change count, undo, autosave, drafts,
+/// versions, iCloud, and every save, duplicate, rename, move and lock. A window never shows as
+/// edited and closing it never asks to save.
+///
+/// Isolation: `NSDocument` is main-actor isolated, but `read(from:ofType:)`, `fileURL` and the write
+/// methods are not (the SDK marks them `NS_SWIFT_NONISOLATED`), because AppKit calls them off the
+/// main thread. With `canConcurrentlyReadDocuments` true, the document controller makes the whole
+/// document on a background thread, `-init` included, although the SDK declares `-init`
+/// main-actor isolated: an initialiser Swift emitted for this class would check for the main actor
+/// there and trap, and the same goes for `+preservesVersions` and the other settings AppKit reads
+/// while setting the file URL. `MDPDocumentBase` declares those members as they really are
+/// (non-isolated), so their overrides here are non-isolated too, and each is safe on any thread:
+/// they return constants or do nothing. The loaded file is kept behind a lock and handed to the main actor as
+/// a `Sendable` value.
+@objc(MDPMarkdownDocument)
+public final class MarkdownDocument: MDPDocumentBase {
+    private nonisolated static let log = Logger(subsystem: "mdpreview.app", category: "document")
+
+    /// The actions of the commands that would write, duplicate, rename, move, lock or revert.
+    private static let refusedActions: Set<Selector> = [
+        #selector(NSDocument.save(_:)),
+        #selector(NSDocument.saveAs(_:)),
+        #selector(NSDocument.saveTo(_:)),
+        #selector(NSDocument.revertToSaved(_:)),
+        #selector(NSDocument.duplicate(_:)),
+        #selector(NSDocument.rename(_:)),
+        #selector(NSDocument.move(_:)),
+        #selector(NSDocument.moveToUbiquityContainer(_:)),
+        #selector(NSDocument.lock(_:)),
+        #selector(NSDocument.unlock(_:)),
+        #selector(NSDocument.browseVersions(_:)),
+    ]
+
+    /// Written by `read(from:ofType:)`, possibly on a background thread.
+    private nonisolated let loaded = Mutex<LoadedDocument?>(nil)
+
+    /// The file as last read by `read(from:ofType:)`.
+    nonisolated var loadedDocument: LoadedDocument? { loaded.withLock { $0 } }
+
+    /// Runs on whichever thread the document controller makes the document on; see the class note.
+    nonisolated override public init() {
+        super.init()
+    }
+
+    private var windowController: DocumentWindowController? {
+        windowControllers.lazy.compactMap { $0 as? DocumentWindowController }.first
+    }
+
+    // MARK: - Reading
+
+    override public nonisolated class func canConcurrentlyReadDocuments(ofType typeName: String) -> Bool { true }
+
+    override public nonisolated func read(from url: URL, ofType typeName: String) throws {
+        let document: LoadedDocument
+        do {
+            document = try DocumentLoader.load(url)
+        } catch {
+            Self.log.notice("Open failed (\(String(describing: error), privacy: .public)) for \(url.path, privacy: .private)")
+            throw Self.error(for: error, url: url)
+        }
+        loaded.withLock { $0 = document }
+    }
+
+    /// The error shown when a file cannot be opened.
+    nonisolated static func error(for error: LoadError, url: URL?) -> NSError {
+        let (code, message): (CocoaError.Code, String) = switch error {
+        case .missing: (.fileReadNoSuchFile, "The file could not be found.")
+        case .unreadable: (.fileReadUnknown, "The file could not be read.")
+        case .notAFile: (.fileReadUnknown, "That is not a file.")
+        case .tooLarge: (.fileReadTooLarge, "The file is larger than 16 MB, the most mdPreview opens.")
+        }
+        var userInfo: [String: Any] = [NSLocalizedDescriptionKey: message]
+        if let url { userInfo[NSURLErrorKey] = url }
+        return NSError(domain: NSCocoaErrorDomain, code: code.rawValue, userInfo: userInfo)
+    }
+
+    // MARK: - Windows
+
+    override public func makeWindowControllers() {
+        guard let services = (NSApp.delegate as? AppDelegate)?.services,
+              let url = fileURL, let loadedDocument
+        else {
+            Self.log.fault("A document window was asked for without the app's services or a loaded file")
+            return
+        }
+        addWindowController(DocumentWindowController(url: url, loaded: loadedDocument, services: services))
+    }
+
+    /// `NSDocument` sets this when the file is moved or renamed while open (possibly off the main
+    /// thread), and once while opening, before any window exists.
+    override public nonisolated var fileURL: URL? {
+        didSet {
+            Task { @MainActor [weak self] in self?.fileURLChanged() }
+        }
+    }
+
+    private func fileURLChanged() {
+        guard let url = fileURL, let windowController, windowController.session.url != url else { return }
+        windowController.fileMoved(to: url)
+    }
+
+    override public func close() {
+        for controller in windowControllers.compactMap({ $0 as? DocumentWindowController }) {
+            controller.stop()
+        }
+        super.close()
+    }
+
+    // MARK: - Never edited
+
+    override public nonisolated var isDocumentEdited: Bool { false }
+    override public nonisolated var hasUnautosavedChanges: Bool { false }
+    /// Ticks are counted by no one: the change count never moves, so nothing is ever marked
+    /// edited and no autosave is scheduled.
+    override public nonisolated func updateChangeCount(_ change: NSDocument.ChangeType) {}
+    override public nonisolated func updateChangeCount(withToken changeCountToken: Any, for saveOperation: NSDocument.SaveOperationType) {}
+    override public nonisolated func scheduleAutosaving() {}
+
+    /// The window controller owns the undo manager the ticks use; the document has none, so
+    /// nothing ties undo to the change count.
+    override public nonisolated var hasUndoManager: Bool {
+        get { false }
+        set {}
+    }
+
+    override public nonisolated var undoManager: UndoManager? {
+        get { nil }
+        set {}
+    }
+
+    override public nonisolated class var autosavesInPlace: Bool { false }
+    override public nonisolated class var preservesVersions: Bool { false }
+    override public nonisolated class var autosavesDrafts: Bool { false }
+    override public nonisolated class var usesUbiquitousStorage: Bool { false }
+
+    override public func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if let action = item.action, Self.refusedActions.contains(action) { return false }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    // MARK: - Never written
+
+    /// What every write and save reports.
+    private nonisolated static var refusal: NSError {
+        NSError(domain: NSCocoaErrorDomain, code: CocoaError.featureUnsupported.rawValue,
+                userInfo: [NSLocalizedDescriptionKey: "mdPreview does not save documents."])
+    }
+
+    override public nonisolated func write(to url: URL, ofType typeName: String) throws { throw Self.refusal }
+
+    override public nonisolated func writeSafely(to url: URL, ofType typeName: String, for saveOperation: NSDocument.SaveOperationType) throws {
+        throw Self.refusal
+    }
+
+    override public nonisolated func write(
+        to url: URL, ofType typeName: String, for saveOperation: NSDocument.SaveOperationType, originalContentsURL absoluteOriginalContentsURL: URL?
+    ) throws {
+        throw Self.refusal
+    }
+
+    override public func data(ofType typeName: String) throws -> Data { throw Self.refusal }
+    override public func fileWrapper(ofType typeName: String) throws -> FileWrapper { throw Self.refusal }
+
+    override public func save(
+        to url: URL, ofType typeName: String, for saveOperation: NSDocument.SaveOperationType,
+        completionHandler: @escaping ((any Error)?) -> Void
+    ) {
+        completionHandler(Self.refusal)
+    }
+
+    override public func autosave(withImplicitCancellability autosavingIsImplicitlyCancellable: Bool, completionHandler: @escaping ((any Error)?) -> Void) {
+        completionHandler(Self.refusal)
+    }
+
+    override public func duplicate() throws -> NSDocument { throw Self.refusal }
+
+    override public func move(to url: URL, completionHandler: (((any Error)?) -> Void)? = nil) {
+        completionHandler?(Self.refusal)
+    }
+
+    override public func lock(completionHandler: (((any Error)?) -> Void)? = nil) { completionHandler?(Self.refusal) }
+    override public func unlock(completionHandler: (((any Error)?) -> Void)? = nil) { completionHandler?(Self.refusal) }
+}
+

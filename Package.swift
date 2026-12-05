@@ -42,8 +42,12 @@ let package = Package(
             resources: [.copy("Fixtures")]
         ),
         .target(
+            name: "MDPDocumentBase",
+            path: "Sources/MDPDocumentBase"
+        ),
+        .target(
             name: "MDPreviewApp",
-            dependencies: ["MDPreviewCore"],
+            dependencies: ["MDPreviewCore", "MDPDocumentBase"],
             resources: [
                 .copy("Resources/Web"),
                 .copy("Resources/Themes"),

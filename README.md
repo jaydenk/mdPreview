@@ -95,9 +95,17 @@ The Mac app is built from `App/project.yml` with XcodeGen, on top of the `MDPrev
 Scripts/build-app.sh debug      # or: release
 ```
 
-The script generates `App/mdPreview.xcodeproj` (git-ignored), builds with `xcodebuild` into `.build/app`, and prints the path of the app: `.build/app/Build/Products/Debug/mdPreview.app` (or `Release`). It is ad hoc signed; Developer ID signing and notarisation come later. At this stage the app launches an empty shell and shows no windows yet.
+The script generates `App/mdPreview.xcodeproj` (git-ignored), builds with `xcodebuild` into `.build/app`, and prints the path of the app: `.build/app/Build/Products/Debug/mdPreview.app` (or `Release`). It is ad hoc signed; Developer ID signing and notarisation come later.
 
-To keep the app out of your real settings while developing, set `MDPREVIEW_APP_SUPPORT_DIR` to a temporary folder before launching it.
+At this stage the app opens Markdown files in document windows (a headings sidebar, a toolbar with task progress and Find, and the rendered page, where boxes can be ticked) but has no menu bar yet, so quit it from the Dock. With nothing to open it shows the Open panel.
+
+To keep the app out of your real settings while developing, set `MDPREVIEW_APP_SUPPORT_DIR` to a temporary folder and run the binary inside the bundle with a file to open:
+
+```sh
+MDPREVIEW_APP_SUPPORT_DIR="$(mktemp -d)" .build/app/Build/Products/Debug/mdPreview.app/Contents/MacOS/mdPreview path/to/file.md
+```
+
+The `MDPDocumentBase` target is a few lines of Objective-C. It exists only to tell Swift that some `NSDocument` members run off the main thread when documents are read concurrently, which the SDK does not declare.
 
 ## Build
 
