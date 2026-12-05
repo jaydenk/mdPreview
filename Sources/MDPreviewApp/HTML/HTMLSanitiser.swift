@@ -52,22 +52,36 @@ struct HTMLSanitiser {
                 continue
             }
             if s[i] == "<" {
-                if let next = markup(s, at: i, into: &out) {
-                    i = next
-                } else {
+                switch markup(s, at: i, into: &out) {
+                case .text:
                     out += "&lt;"
                     i += 1
+                case .consumed(let next):
+                    i = next
+                case .unterminated:
+                    // As a browser does at the end of input inside a tag: the tag never ends.
+                    // The rest is shown as text and no later `<` is tried, so each scalar is
+                    // scanned a bounded number of times.
+                    Self.appendText(s, from: i, to: s.count, into: &out)
+                    i = s.count
                 }
                 continue
             }
-            if s[i] == ">" {
-                out += "&gt;"
-            } else {
-                out.unicodeScalars.append(s[i])
-            }
+            Self.appendText(s, from: i, to: i + 1, into: &out)
             i += 1
         }
         return out
+    }
+
+    /// Text between tags: `<` and `>` escaped, everything else (entities included) as it is.
+    private static func appendText(_ s: [Unicode.Scalar], from start: Int, to end: Int, into out: inout String) {
+        for scalar in s[start..<end] {
+            switch scalar {
+            case "<": out += "&lt;"
+            case ">": out += "&gt;"
+            default: out.unicodeScalars.append(scalar)
+            }
+        }
     }
 
     /// Closing tags for everything still open, innermost first. Also ends any raw-text run.
@@ -94,27 +108,38 @@ struct HTMLSanitiser {
 
     // MARK: Markup
 
-    /// Handles markup starting at the `<` at `i`. Returns the index after it, or nil when the `<`
-    /// does not begin complete markup and is text.
-    private mutating func markup(_ s: [Unicode.Scalar], at i: Int, into out: inout String) -> Int? {
-        guard i + 1 < s.count else { return nil }
+    private enum MarkupOutcome {
+        /// The `<` does not begin markup; it is text.
+        case text
+        /// Markup handled; scanning resumes at the index given.
+        case consumed(Int)
+        /// A tag begins here but the fragment ends before it does.
+        case unterminated
+    }
+
+    /// Handles markup starting at the `<` at `i`. Comments, declarations and processing
+    /// instructions that do not end run to the end of the fragment and are dropped.
+    private mutating func markup(_ s: [Unicode.Scalar], at i: Int, into out: inout String) -> MarkupOutcome {
+        guard i + 1 < s.count else { return .text }
         let next = s[i + 1]
         if next == "!" {
-            return Self.skipDeclaration(s, at: i)
+            return .consumed(Self.skipDeclaration(s, at: i))
         }
         if next == "?" {
-            return (Self.index(of: ">", in: s, from: i + 2) ?? s.count - 1) + 1
+            return .consumed((Self.index(of: ">", in: s, from: i + 2) ?? s.count - 1) + 1)
         }
         if next == "/" {
-            guard i + 2 < s.count else { return nil }
-            if s[i + 2] == ">" { return i + 3 }
-            guard Self.isASCIIAlpha(s[i + 2]), let tag = Self.parseTag(s, nameStart: i + 2) else { return nil }
+            guard i + 2 < s.count else { return .text }
+            if s[i + 2] == ">" { return .consumed(i + 3) }
+            guard Self.isASCIIAlpha(s[i + 2]) else { return .text }
+            guard let tag = Self.parseTag(s, nameStart: i + 2) else { return .unterminated }
             endTag(tag, raw: Self.string(s, i, tag.end), into: &out)
-            return tag.end
+            return .consumed(tag.end)
         }
-        guard Self.isASCIIAlpha(next), let tag = Self.parseTag(s, nameStart: i + 1) else { return nil }
+        guard Self.isASCIIAlpha(next) else { return .text }
+        guard let tag = Self.parseTag(s, nameStart: i + 1) else { return .unterminated }
         startTag(tag, raw: Self.string(s, i, tag.end), into: &out)
-        return tag.end
+        return .consumed(tag.end)
     }
 
     private mutating func startTag(_ tag: Tag, raw: String, into out: inout String) {
@@ -361,7 +386,9 @@ struct HTMLSanitiser {
         var i = 0
         while i < s.count {
             if s[i] == "&", let (decoded, next) = reference(s, at: i) {
-                out.append(contentsOf: decoded.unicodeScalars)
+                // One scalar at a time: appending each reference with `append(contentsOf:)`
+                // measured quadratic on large values.
+                out.append(decoded)
                 i = next
             } else {
                 out.append(s[i])
@@ -371,7 +398,7 @@ struct HTMLSanitiser {
         return String(out)
     }
 
-    private static func reference(_ s: [Unicode.Scalar], at i: Int) -> (String, Int)? {
+    private static func reference(_ s: [Unicode.Scalar], at i: Int) -> (Unicode.Scalar, Int)? {
         var j = i + 1
         guard j < s.count else { return nil }
         if s[j] == "#" {
@@ -389,7 +416,7 @@ struct HTMLSanitiser {
             if j < s.count, s[j] == ";" { j += 1 }
             let isSurrogate = value >= 0xD800 && value <= 0xDFFF
             let scalar = (value == 0 || isSurrogate) ? nil : Unicode.Scalar(value)
-            return (String(scalar ?? "\u{FFFD}"), j)
+            return (scalar ?? "\u{FFFD}", j)
         }
         let start = j
         while j < s.count, isASCIIAlphanumeric(s[j]) { j += 1 }
@@ -410,7 +437,7 @@ struct HTMLSanitiser {
     /// (`colon`, `Tab`, `NewLine`, punctuation) and common typographic ones. Decoding is for
     /// fidelity only: an unknown name stays literal and is escaped on output, so the browser
     /// never decodes anything the scheme check did not see.
-    static let namedReferences: [String: String] = [
+    static let namedReferences: [String: Unicode.Scalar] = [
         "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": "\u{A0}",
         "Tab": "\t", "NewLine": "\n", "colon": ":", "sol": "/", "bsol": "\\", "quest": "?", "num": "#",
         "period": ".", "plus": "+", "comma": ",", "excl": "!", "equals": "=", "percnt": "%", "commat": "@",

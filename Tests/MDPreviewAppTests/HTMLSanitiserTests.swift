@@ -1,4 +1,5 @@
 import Foundation
+import MDPreviewCore
 import Testing
 
 @testable import MDPreviewApp
@@ -70,6 +71,30 @@ import Testing
     @Test func textPassesThroughWithAngleBracketsEscapedAndEntitiesKept() {
         var sanitiser = HTMLSanitiser(allowRemoteImages: false)
         #expect(sanitiser.sanitise("a &amp; b &lt; c > d & e") == "a &amp; b &lt; c &gt; d & e")
+    }
+
+    @Test func unterminatedDeclarationsDropTheRestOfTheirFragment() {
+        var sanitiser = HTMLSanitiser(allowRemoteImages: false)
+        #expect(sanitiser.sanitise("a<!-- b <b>c</b>") == "a")
+        #expect(sanitiser.sanitise("a<!DOCTYPE html <b") == "a")
+        #expect(sanitiser.sanitise("a<?php echo \"<b\"") == "a")
+        #expect(sanitiser.sanitise("a<![CDATA[ <b>c</b>") == "a")
+        #expect(sanitiser.openElements.isEmpty)
+        #expect(sanitiser.sanitise("<b>next</b>") == "<b>next</b>")
+    }
+
+    /// A tag the fragment ends inside is shown as text to the end of the fragment, like a browser
+    /// reaching the end of input inside a tag: later `<` are not tried again.
+    @Test func unterminatedTagMakesTheRestOfTheFragmentText() {
+        var sanitiser = HTMLSanitiser(allowRemoteImages: false)
+        #expect(sanitiser.sanitise("x <a title='y <b>z</b> &amp; >") == "x &lt;a title='y &lt;b&gt;z&lt;/b&gt; &amp; &gt;")
+        #expect(sanitiser.sanitise("<b>x</b><a") == "<b>x</b>&lt;a")
+        #expect(sanitiser.sanitise("<i>a </i title='q <b>") == "<i>a &lt;/i title='q &lt;b&gt;")
+        #expect(sanitiser.sanitise("<a<a<a") == "&lt;a&lt;a&lt;a")
+        #expect(sanitiser.sanitise("<img src=\"x\" alt=y") == "&lt;img src=\"x\" alt=y")
+        #expect(sanitiser.openElements == ["i"])
+        #expect(sanitiser.sanitise("</i><b>ok</b>") == "</i><b>ok</b>")
+        #expect(sanitiser.openElements.isEmpty)
     }
 
     @Test func strayLessThanIsText() {
@@ -327,6 +352,79 @@ import Testing
         }
     }
 
+    /// The fixture's cases reach the sanitiser through the real parser: every `<div>` block case
+    /// arrives as one HTML block, every inline case paragraph carries inline HTML, and no hostile
+    /// tag is left in plain text where the sanitiser would never see it.
+    @Test func hostileFixtureReachesTheSanitiser() throws {
+        let url = try #require(Bundle.module.url(forResource: "hostile", withExtension: "md", subdirectory: "Fixtures"))
+        let data = try Data(contentsOf: url)
+        let lines = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
+        let declaredBlocks = lines.filter { $0 == "<div>" }.count
+        let declaredInline = lines.filter { $0.hasPrefix("Before ") }.count
+        #expect(declaredBlocks == 28)
+        #expect(declaredInline == 22)
+
+        var fragments: [String] = []
+        var texts: [String] = []
+        var htmlBlocks = 0
+        var inlineCases = 0
+        func walk(_ inlines: [Inline]) {
+            for inline in inlines {
+                switch inline {
+                case .html(let html): fragments.append(html)
+                case .text(let text): texts.append(text)
+                case .emphasis(let content), .strong(let content), .strikethrough(let content):
+                    walk(content)
+                case .link(_, _, let content): walk(content)
+                default: break
+                }
+            }
+        }
+        func walk(_ blocks: [Block]) {
+            for block in blocks {
+                switch block.kind {
+                case .html(let html):
+                    fragments.append(html)
+                    if html.hasPrefix("<div>\n") { htmlBlocks += 1 }
+                case .paragraph(let content):
+                    if case .text(let first) = content.first, first.hasPrefix("Before ") {
+                        inlineCases += 1
+                        #expect(content.contains { if case .html = $0 { true } else { false } }, "\(first)")
+                    }
+                    walk(content)
+                case .heading(_, let content, _), .tableCell(let content):
+                    walk(content)
+                default: break
+                }
+                walk(block.children)
+            }
+        }
+        walk(MarkdownParser.parse(data).blocks)
+
+        #expect(htmlBlocks == declaredBlocks)
+        #expect(inlineCases == declaredInline)
+        let hostileMarkers = [
+            "onerror", "onload", "ontoggle", "onclick", "javascript", "<script", "<iframe", "<style", "<svg",
+            "<math", "<img", "<details", "style=", "&#106;", "<!--",
+        ]
+        for text in texts {
+            let lower = text.lowercased()
+            for marker in hostileMarkers {
+                #expect(!lower.contains(marker), "\(marker) left as text: \(text.prefix(80))")
+            }
+        }
+
+        for allowRemote in [false, true] {
+            var sanitiser = HTMLSanitiser(allowRemoteImages: allowRemote)
+            var out = ""
+            for fragment in fragments {
+                out += sanitiser.sanitise(fragment)
+            }
+            out += sanitiser.closeAll()
+            Self.expectInert(out, input: "hostile.md fragments", checkText: false)
+        }
+    }
+
     /// Checks sanitiser output: only allowed elements, every tag well formed, no event handler,
     /// `style` or `id` attribute, and no `<script`. With `checkText`, also no `javascript:` or
     /// `style=` anywhere, even as text (a whole Markdown document may mention them as text).
@@ -382,6 +480,66 @@ import Testing
                 rest = rest[rest.index(after: close)...].drop { $0 == " " }
             }
             index = end + 1
+        }
+    }
+}
+
+extension HTMLSanitiserTests {
+    /// Sanitising is linear in the fragment's length for every input shape. Each shape is timed at
+    /// 4 KB, then each step four times larger up to 1 MB; a step may take at most eight times
+    /// the previous one (quadratic work takes sixteen), with a floor so tiny timings cannot flake.
+    @Suite(.serialized) struct Linearity {
+        static let shapes: [(name: String, prefix: String, unit: String, suffix: String)] = [
+            ("unclosed attribute quote", "", "<a title='", ""),
+            ("unterminated start tags", "<div>", "<a", ""),
+            ("unterminated end tags", "", "</b", ""),
+            ("unterminated end tag quotes", "", "</b title='", ""),
+            ("long unquoted value", "<a title=", "x", ""),
+            ("unterminated comments", "", "<!--", ""),
+            ("comment near-misses", "<!--", "-- ->-!>", "-->"),
+            ("unterminated declarations", "", "<!x", ""),
+            ("unterminated processing instructions", "", "<?x", ""),
+            ("unterminated CDATA", "", "<![CDATA[", ""),
+            ("CDATA near-misses", "<![CDATA[", "]] ]>", "]]>"),
+            ("raw-text close near-misses", "<script>", "</scrip</scriptx ", ""),
+            ("raw-text runs", "", "<script>x</script>", ""),
+            ("entity fragments in a value", "<a title=\"", "&a&#1&#x&", "\">"),
+            ("long entity names in a value", "<a title=\"", "&abcdefghij", "\">"),
+            ("many attributes", "<a", " b=1", ">"),
+            ("unmatched closes under a deep stack", String(repeating: "<div>", count: 256), "</p>", ""),
+            ("depth overflow", "", "<div>", ""),
+            ("stray less-than signs", "", "a < b <<", ""),
+            ("images", "", "<img src=\"a b.png\" alt=x>", ""),
+        ]
+
+        @Test(arguments: shapes.indices)
+        func sanitiseIsLinear(_ index: Int) {
+            let shape = Self.shapes[index]
+            var size = 4096
+            var previous = measure(shape, size: size)
+            while size < 1 << 20 {
+                size *= 4
+                let current = measure(shape, size: size)
+                let bound = max(previous * 8, .milliseconds(50))
+                #expect(current < bound, "\(shape.name): \(size) bytes took \(current), a quarter of that took \(previous)")
+                guard current < bound else { return }
+                previous = current
+            }
+        }
+
+        private func measure(_ shape: (name: String, prefix: String, unit: String, suffix: String), size: Int) -> Duration {
+            let input = shape.prefix + String(repeating: shape.unit, count: max(1, size / shape.unit.utf8.count)) + shape.suffix
+            let clock = ContinuousClock()
+            var best = Duration.seconds(3600)
+            for _ in 0..<3 {
+                var sanitiser = HTMLSanitiser(allowRemoteImages: false)
+                let elapsed = clock.measure {
+                    _ = sanitiser.sanitise(input)
+                    _ = sanitiser.closeAll()
+                }
+                best = min(best, elapsed)
+            }
+            return best
         }
     }
 }
