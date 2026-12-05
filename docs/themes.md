@@ -55,7 +55,9 @@ Printing always uses a light palette, whatever the theme.
 
 ## The variables
 
-Set them on `:root`. Any you leave out take the System theme's light value.
+Set them on `:root`. Any you leave out get a light default. A dark theme, or the dark variant
+of an `auto` theme, should therefore set every colour variable, or light defaults will show
+through on a dark page.
 
 Type and measure:
 

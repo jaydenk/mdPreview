@@ -39,8 +39,8 @@
     --mdp-code-function: #552b8c;
     --mdp-code-variable: #663300;
     --mdp-code-meta: #4a4a00;
-    --mdp-code-addition: #0a5216;
-    --mdp-code-deletion: #8f0000;
+    --mdp-code-addition: #064010;
+    --mdp-code-deletion: #750000;
 }
 
 @media (prefers-color-scheme: dark) {

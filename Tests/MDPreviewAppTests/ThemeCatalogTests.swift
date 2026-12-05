@@ -162,6 +162,27 @@ private func luminance(_ hex: String) -> Double? {
     return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
 }
 
+/// Whether `selector` begins a compound selector in `css`: preceded by the start, white space, `,`
+/// or `}`, and followed by white space, `,`, `{`, `:`, `.` or `[`.
+private func hasSelector(_ selector: String, in css: String) -> Bool {
+    let escaped = NSRegularExpression.escapedPattern(for: selector)
+    guard let pattern = try? NSRegularExpression(pattern: "(?:^|[\\s,}])\(escaped)(?=[\\s,{:.\\[])") else {
+        return false
+    }
+    return pattern.firstMatch(in: css, range: NSRange(css.startIndex..., in: css)) != nil
+}
+
+/// `#rrggbb` for `amount` of `top` composited over `bottom`, mixing in sRGB as `color-mix` does.
+private func blend(_ top: String, over bottom: String, amount: Double) -> String? {
+    func channels(_ hex: String) -> [Double]? {
+        guard hex.hasPrefix("#"), hex.count == 7, let v = UInt32(hex.dropFirst(), radix: 16) else { return nil }
+        return [Double(v >> 16 & 0xFF), Double(v >> 8 & 0xFF), Double(v & 0xFF)]
+    }
+    guard let t = channels(top), let b = channels(bottom) else { return nil }
+    let mixed = zip(t, b).map { Int(($0 * amount + $1 * (1 - amount)).rounded()) }
+    return "#" + mixed.map { String(format: "%02x", $0) }.joined()
+}
+
 private func contrast(_ a: String, _ b: String) -> Double? {
     guard let la = luminance(a), let lb = luminance(b) else { return nil }
     return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
@@ -240,6 +261,25 @@ private func bundledText(_ name: String, in folder: String) throws -> String {
         }
     }
 
+    /// Diff lines are drawn over a tint of their own colour (see `.tok-addition` in base.css).
+    @Test func highContrastDiffLinesReachSevenToOneOnTheirTint() throws {
+        let base = strippingComments(try bundledText("base.css", in: "Web"))
+        let parts = try #require(lightAndDark(try bundledText("high-contrast.css", in: "Themes")))
+        for kind in ["addition", "deletion"] {
+            let pattern = try Regex<(Substring, Substring)>(
+                "background:\\s*color-mix\\(in srgb, var\\(--mdp-code-\(kind)[^)]*\\) (\\d+(?:\\.\\d+)?)%, transparent\\)")
+            let percent = try #require(base.firstMatch(of: pattern).flatMap { Double($0.output.1) },
+                                       ".tok-\(kind) tint not found")
+            for (variant, block) in [("light", parts.light), ("dark", parts.dark)] {
+                let fg = try #require(value(of: "code-\(kind)", in: block))
+                let ground = try #require(value(of: "color-code-background", in: block))
+                let tint = try #require(blend(fg, over: ground, amount: percent / 100))
+                let ratio = try #require(contrast(fg, tint))
+                #expect(ratio >= 7, "\(variant): \(kind) \(fg) on \(tint) is \(ratio):1")
+            }
+        }
+    }
+
     @Test func baseStylesheetUsesNoColourLiteralsOutsideFallbacksAndPrint() throws {
         var css = strippingComments(try bundledText("base.css", in: "Web"))
         let print = try #require(blockRange(after: /@media\s+print/, in: css), "base.css has no print block")
@@ -262,7 +302,7 @@ private func bundledText(_ name: String, in folder: String) throws -> String {
     @Test func baseStylesheetCoversThePageContract() throws {
         let css = strippingComments(try bundledText("base.css", in: "Web"))
         let selectors = [
-            "#doc", ".chunk", "#mdp-notice", "#mdp-remote-images", "[data-stop]:focus", ".task",
+            "#doc", ".chunk", "#mdp-notice", "#mdp-remote-images", "[data-stop]:focus", "li.task",
             ".code", ".copy", "pre", ".table-wrap", ".al-left", ".al-center", ".al-right",
             ".mdp-blocked-image", "blockquote", "hr", "details", "summary", "kbd", "mark", "del",
             "sub", "sup", "img", ".tok-keyword", ".tok-string", ".tok-comment", ".tok-number",
@@ -270,13 +310,42 @@ private func bundledText(_ name: String, in folder: String) throws -> String {
             ".tok-deletion", "[hidden]",
         ]
         for selector in selectors {
-            #expect(css.contains(selector), "base.css does not style \(selector)")
+            #expect(hasSelector(selector, in: css), "base.css does not style \(selector)")
         }
         let print = try #require(blockRange(after: /@media\s+print/, in: css))
         let printCSS = String(css[print])
-        for needle in [".copy", "#mdp-notice", "#mdp-remote-images", "break-inside: avoid", "#fff"] {
+        for selector in [".copy", "#mdp-notice", "#mdp-remote-images", ".code", "pre", "tr"] {
+            #expect(hasSelector(selector, in: printCSS), "print block lacks \(selector)")
+        }
+        for needle in ["break-inside: avoid", "#fff"] {
             #expect(printCSS.contains(needle), "print block lacks \(needle)")
         }
+    }
+
+    @Test func selectorMatchingIgnoresWordsThatMerelyContainTheSelector() {
+        let css = "@media (prefers-color-scheme: dark) { .model, .subtle, .hrule { color: x } }"
+        for selector in ["pre", "del", "sub", "hr", "dark"] {
+            #expect(!hasSelector(selector, in: css), "\(selector) wrongly matched")
+        }
+        #expect(hasSelector(".model", in: css))
+        #expect(hasSelector(".subtle", in: css))
+    }
+
+    @Test func printForcesALightColourSchemeWhateverTheOrder() throws {
+        let css = strippingComments(try bundledText("base.css", in: "Web"))
+        let print = try #require(blockRange(after: /@media\s+print/, in: css))
+        #expect(css[print].contains(/color-scheme\s*:\s*light\s*!important/))
+    }
+
+    @Test func linkUnderlinesAreFullStrength() throws {
+        let css = strippingComments(try bundledText("base.css", in: "Web"))
+        let rule = try #require(blockRange(after: /(?:^|\})\s*a\s*\{/, in: css))
+        let body = String(css[rule])
+        #expect(body.contains("text-decoration: underline"))
+        if let match = body.firstMatch(of: /text-decoration-color\s*:\s*([^;]+);/) {
+            #expect(match.output.1.lowercased() == "currentcolor")
+        }
+        #expect(!css.contains(/a:hover\s*\{[^}]*text-decoration-color/), "hover still changes the underline colour")
     }
 
     @Test func stylesheetsMakeNoOutsideReferences() throws {
@@ -380,6 +449,17 @@ private func bundledText(_ name: String, in folder: String) throws -> String {
         let catalog = ThemeCatalog(userFolder: folder.url)
         #expect(catalog.themes().count == 4)
         #expect(catalog.rejectedFiles() == ["plain.css"])
+    }
+
+    @Test func fileThatOnlyMentionsVariablesIsRejected() throws {
+        let folder = try TemporaryFolder()
+        try folder.write("comment.css", "/* sets --mdp-color-text: #000; one day */ body { color: red; }")
+        try folder.write("uses.css", "body { color: var(--mdp-color-text); }")
+        try folder.write("unterminated.css", "body {} /* --mdp-color-text: #000;")
+        try folder.write("declares.css", "/* x */ :root{--mdp-color-text:#000}")
+        let catalog = ThemeCatalog(userFolder: folder.url)
+        #expect(catalog.themes().dropFirst(4).map(\.id) == ["user:declares.css"])
+        #expect(catalog.rejectedFiles() == ["comment.css", "unterminated.css", "uses.css"])
     }
 
     @Test func hiddenAndNonCSSFilesAreIgnored() throws {
@@ -492,6 +572,27 @@ private func bundledText(_ name: String, in folder: String) throws -> String {
         let theme = try #require(catalog.themes().last)
         try folder.write("grow.css", minimalTheme + String(repeating: " ", count: ThemeCatalog.maximumByteCount))
         #expect(catalog.css(for: theme) == nil)
+    }
+
+    @Test func themeNameLosesFormatAndControlCharacters() {
+        let name = "\u{202E}Ev\u{200B}il\u{200F} \u{2066}Theme\u{2069}\u{0007}"
+        let meta = ThemeCatalog.metadata(in: "/* @name \(name) */", fileName: "evil.css")
+        #expect(meta.name == "Evil Theme")
+    }
+
+    @Test func themeNameOfOnlyInvisibleCharactersFallsBackToTheFileName() {
+        let meta = ThemeCatalog.metadata(in: "/* @name \u{200B}\u{202E} \u{2060} */", fileName: "blank.css")
+        #expect(meta.name == "blank")
+    }
+
+    @Test func themeNameIsCappedAtSixtyCharacters() {
+        let long = String(repeating: "abcdefghij", count: 8)
+        let meta = ThemeCatalog.metadata(in: "/* @name \(long) */", fileName: "long.css")
+        #expect(meta.name == String(long.prefix(60)))
+
+        let spaced = String(repeating: "x", count: 59) + "  tail"
+        #expect(ThemeCatalog.metadata(in: "/* @name \(spaced) */", fileName: "s.css").name
+            == String(repeating: "x", count: 59))
     }
 
     @Test func themeNameIsNotTrustedAsMarkup() throws {

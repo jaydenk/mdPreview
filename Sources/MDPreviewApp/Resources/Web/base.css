@@ -197,14 +197,16 @@ hr {
 
 a {
     color: var(--mdp-color-link, #0068da);
+    /* A full-strength underline keeps links distinct without relying on colour; it is kept light
+       by its thickness rather than by fading it. */
     text-decoration: underline;
-    text-decoration-color: color-mix(in srgb, var(--mdp-color-link, #0068da) 35%, transparent);
+    text-decoration-color: currentColor;
     text-decoration-thickness: 1px;
     text-underline-offset: 0.18em;
 }
 
 a:hover {
-    text-decoration-color: currentColor;
+    text-decoration-thickness: 2px;
 }
 
 a:focus-visible {
@@ -636,7 +638,7 @@ details > :last-child {
  */
 @media print {
     :root {
-        color-scheme: light;
+        color-scheme: light !important;
         --mdp-color-background: #fff !important;
         --mdp-color-text: #111 !important;
         --mdp-color-text-secondary: #555 !important;

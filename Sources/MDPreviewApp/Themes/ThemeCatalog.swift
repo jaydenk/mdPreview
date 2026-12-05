@@ -8,6 +8,8 @@ public struct ThemeCatalog: Sendable {
     public static let defaultID = "builtin:system"
     /// Largest user theme accepted, in bytes.
     public static let maximumByteCount = 1024 * 1024
+    /// Longest theme name kept, in characters.
+    static let maximumNameLength = 60
 
     private static let builtInPrefix = "builtin:"
     private static let userPrefix = "user:"
@@ -82,6 +84,10 @@ public struct ThemeCatalog: Sendable {
         var name: String?
         var declared: Theme.Appearance?
 
+        // `@name …` or `@appearance …`, the value ending before another key or at the end of the line.
+        // A local, because `Regex` is not `Sendable` and so cannot be a global constant.
+        let headerKey = /@(name|appearance)\b[ \t]*(.*?)(?=[ \t]+@(?:name|appearance)\b|$)/
+
         let start = css.drop { $0 == "\u{FEFF}" || $0.isWhitespace }
         if start.hasPrefix("/*") {
             let body = start.dropFirst(2)
@@ -91,8 +97,7 @@ public struct ThemeCatalog: Sendable {
                 for match in line.matches(of: headerKey) {
                     let value = String(match.output.2).trimmingCharacters(in: .whitespaces)
                     if match.output.1 == "name", name == nil {
-                        let cleaned = String(value.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
-                        if !cleaned.isEmpty { name = cleaned }
+                        name = cleanedName(value)
                     } else if match.output.1 == "appearance", declared == nil {
                         declared = Theme.Appearance(rawValue: value.lowercased())
                     }
@@ -103,6 +108,39 @@ public struct ThemeCatalog: Sendable {
         let fallbackName = fileName.lowercased().hasSuffix(".css") ? String(fileName.dropLast(4)) : fileName
         let appearance = declared ?? (css.contains("prefers-color-scheme") ? .auto : .light)
         return (name ?? fallbackName, appearance)
+    }
+
+    /// `raw` without control (Cc) or format (Cf) characters, trimmed and capped; nil if nothing is left.
+    ///
+    /// Format characters include bidirectional overrides and zero-width characters, which could make
+    /// a name in a menu read differently from what it is.
+    private static func cleanedName(_ raw: String) -> String? {
+        let visible = String(String.UnicodeScalarView(raw.unicodeScalars.filter { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format: false
+            default: true
+            }
+        }))
+        let capped = visible.trimmingCharacters(in: .whitespaces).prefix(maximumNameLength)
+        let result = capped.trimmingCharacters(in: .whitespaces)
+        return result.isEmpty ? nil : result
+    }
+
+    /// Whether `css` declares at least one `--mdp-` custom property outside comments.
+    static func declaresVariable(_ css: String) -> Bool {
+        var rest = Substring(css)
+        var code = ""
+        while let open = rest.firstRange(of: "/*") {
+            code += rest[..<open.lowerBound]
+            code += " "
+            guard let close = rest[open.upperBound...].firstRange(of: "*/") else {
+                rest = ""
+                break
+            }
+            rest = rest[close.upperBound...]
+        }
+        code += rest
+        return code.contains(/--mdp-[A-Za-z0-9_-]+\s*:/)
     }
 
     /// A file shipped in the app's resource bundle, such as `Themes/system.css` or `Web/base.css`.
@@ -143,7 +181,7 @@ public struct ThemeCatalog: Sendable {
         let path = userFolder.appending(path: fileName, directoryHint: .notDirectory).path
         guard let data = Self.readRegularFile(atPath: path, limit: Self.maximumByteCount),
               let text = String(validating: data, as: UTF8.self),
-              text.contains("--mdp-")
+              Self.declaresVariable(text)
         else { return .rejected }
 
         let meta = Self.metadata(in: text, fileName: fileName)
@@ -171,6 +209,3 @@ public struct ThemeCatalog: Sendable {
         return data
     }
 }
-
-/// `@name …` or `@appearance …`, the value ending before another key or at the end of the line.
-nonisolated(unsafe) private let headerKey = /@(name|appearance)\b[ \t]*(.*?)(?=[ \t]+@(?:name|appearance)\b|$)/
