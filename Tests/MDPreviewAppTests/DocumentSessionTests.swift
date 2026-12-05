@@ -24,6 +24,8 @@ import Testing
     private(set) var events: [Event] = []
     private(set) var chunks: [String] = []
     private(set) var firstTasks: [Int] = []
+    /// The revision of the last patch applied, which the page sends back with each click.
+    private(set) var revision = 0
     let conditions = Conditions()
 
     func apply(_ patch: PagePatch) {
@@ -36,6 +38,8 @@ import Testing
         #expect(chunks.count == patch.firstTasks.count)
         #expect(chunks.count == patch.firstHeadings.count)
         firstTasks = patch.firstTasks
+        #expect(patch.revision > revision, "patch revision \(patch.revision) after \(revision)")
+        revision = patch.revision
         record(.patch(patch))
     }
 
@@ -199,6 +203,11 @@ private final class HighlightCalls: Sendable {
                       positionSaveInterval: positionSaveInterval, savedPosition: savedPosition)
     }
 
+    /// The reader clicks a task's box on the page as it stands.
+    func click(_ task: Int) {
+        session.handle(.toggle(task: task, revision: page.revision))
+    }
+
     /// Starts the session and lets the page report ready.
     func open() {
         session.start()
@@ -282,7 +291,7 @@ private let tasksText = """
         let fresh = harness.freshChunks(of: harness.session.document)
         let expectedPatch = PagePatch(
             keep: 0, remove: 0, insert: fresh.map(\.html), lines: fresh.map(\.line),
-            firstTasks: fresh.map(\.firstTask), firstHeadings: fresh.map(\.firstHeading))
+            firstTasks: fresh.map(\.firstTask), firstHeadings: fresh.map(\.firstHeading), revision: 1)
         #expect(harness.page.events == [
             .patch(expectedPatch), .scroll(saved), .theme(AppSettings.defaultThemeID), .remoteImages(0),
         ])
@@ -415,7 +424,7 @@ private let tasksText = """
         #expect(harness.page.chunks.joined().contains("disabled"))
         try harness.expectPageMatchesFile()
 
-        harness.session.toggle(task: 0)
+        harness.click(0)
         #expect(try harness.bytes() == bytes)
     }
 
@@ -428,7 +437,7 @@ private let tasksText = """
         let original = try harness.bytes()
         let mark = harness.page.mark
 
-        harness.session.toggle(task: 1)
+        harness.click(1)
 
         let ticked = try harness.bytes()
         #expect(ticked.count == original.count)
@@ -455,7 +464,7 @@ private let tasksText = """
         // Both happen in one turn of the main actor, so the watcher cannot deliver in between.
         let outside = tasksText.replacingOccurrences(of: "- [ ] one", with: "- [ ] one, edited")
         try harness.write(outside)
-        harness.session.toggle(task: 0)
+        harness.click(0)
 
         #expect(try harness.bytes() == Data(outside.utf8))
         #expect(harness.page.notices(since: mark) == ["The file changed, so nothing was ticked. Try again."])
@@ -472,7 +481,7 @@ private let tasksText = """
         let mark = harness.page.mark
         try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: harness.file.path)
 
-        harness.session.toggle(task: 0)
+        harness.click(0)
         #expect(harness.page.events(since: mark) == [.notice("This file is read-only.")])
         #expect(try harness.bytes() == Data(tasksText.utf8))
         #expect(!harness.undoManager.canUndo)
@@ -485,7 +494,7 @@ private let tasksText = """
         let mark = harness.page.mark
         try FileManager.default.removeItem(at: harness.file)
 
-        harness.session.toggle(task: 0)
+        harness.click(0)
         #expect(harness.page.events(since: mark) == [.notice("The file is missing.")])
         #expect(!harness.undoManager.canUndo)
     }
@@ -498,7 +507,7 @@ private let tasksText = """
 
         harness.session.toggle(task: 3)
         harness.session.toggle(task: -1)
-        harness.session.handle(.toggle(task: 99))
+        harness.click(99)
         #expect(harness.page.events(since: mark).isEmpty)
         #expect(harness.toggles == 0)
         #expect(try harness.bytes() == Data(tasksText.utf8))
@@ -508,7 +517,7 @@ private let tasksText = """
         let harness = try Harness(tasksText)
         defer { harness.cleanUp() }
         harness.open()
-        harness.session.handle(.toggle(task: 2))
+        harness.session.handle(.toggle(task: 2, revision: harness.page.revision))
         #expect(String(decoding: try harness.bytes(), as: UTF8.self).contains("- [ ] three"))
         try harness.expectPageMatchesFile()
     }
@@ -524,7 +533,7 @@ private let tasksText = """
             let text = String(decoding: try! Data(contentsOf: file), as: UTF8.self)
             try! Data(text.replacingOccurrences(of: "After.", with: "After, edited.").utf8).write(to: file)
         }
-        harness.session.toggle(task: 0)
+        harness.click(0)
 
         let text = String(decoding: try harness.bytes(), as: UTF8.self)
         #expect(text.contains("- [x] one"))
@@ -542,7 +551,7 @@ private let tasksText = """
         let mark = harness.page.mark
         harness.afterToggle = { [unowned harness] in harness.failLoads = true }
 
-        harness.session.toggle(task: 0)
+        harness.click(0)
         #expect(harness.page.events(since: mark) == [.notice("Could not read the file."), .checked(task: 0, true)])
         #expect(!harness.undoManager.canUndo)
 
@@ -550,6 +559,48 @@ private let tasksText = """
         harness.failLoads = false
         let expected = try DocumentLoader.load(harness.file).document
         #expect(await harness.page.conditions.wait { harness.session.document == expected })
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func staleRevisionToggleIsIgnored() async throws {
+        let harness = try Harness("- [ ] a\n- [ ] b\n")
+        defer { harness.cleanUp() }
+        harness.open()
+        let old = harness.page.revision
+
+        // A task inserted above: the reload's patch makes a new revision, and index 0 is now "new".
+        let outside = "- [ ] new\n- [ ] a\n- [ ] b\n"
+        let mark = harness.page.mark
+        try harness.write(outside)
+        #expect(await harness.page.waitForPatch(since: mark))
+        #expect(harness.page.revision > old)
+
+        // A click made on the old page content raced the update: nothing at all happens.
+        let afterReload = harness.page.mark
+        harness.session.handle(.toggle(task: 0, revision: old))
+        #expect(try harness.bytes() == Data(outside.utf8))
+        #expect(harness.page.events(since: afterReload).isEmpty)
+        #expect(harness.toggles == 0)
+
+        harness.click(0)
+        #expect(try harness.bytes() == Data("- [x] new\n- [ ] a\n- [ ] b\n".utf8))
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func tickAdoptionKeepsTheRevision() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let revision = harness.page.revision
+
+        harness.session.handle(.toggle(task: 0, revision: revision))
+        #expect(harness.page.patches().count == 1)
+        // No patch was sent, so the page's revision still stands and a second click with it counts.
+        harness.session.handle(.toggle(task: 1, revision: revision))
+        let text = String(decoding: try harness.bytes(), as: UTF8.self)
+        #expect(text.contains("- [x] one"))
+        #expect(text.contains("- [x] two"))
+        #expect(harness.page.revision == revision)
         try harness.expectPageMatchesFile()
     }
 
@@ -561,7 +612,7 @@ private let tasksText = """
         harness.open()
         let mark = harness.page.mark
 
-        harness.session.toggle(task: 0)
+        harness.click(0)
         #expect(harness.undoManager.canUndo)
         #expect(harness.undoManager.undoActionName == "Tick")
         harness.session.undoTick()
@@ -577,7 +628,7 @@ private let tasksText = """
         let harness = try Harness(tasksText)
         defer { harness.cleanUp() }
         harness.open()
-        harness.session.toggle(task: 2)
+        harness.click(2)
         #expect(harness.undoManager.undoActionName == "Untick")
         harness.session.undoTick()
         #expect(harness.undoManager.redoActionName == "Untick")
@@ -589,7 +640,7 @@ private let tasksText = """
         defer { harness.cleanUp() }
         harness.open()
 
-        harness.session.toggle(task: 0)
+        harness.click(0)
         let ticked = try harness.bytes()
         harness.session.undoTick()
         #expect(harness.undoManager.canRedo)
@@ -607,7 +658,7 @@ private let tasksText = """
         let harness = try Harness(tasksText)
         defer { harness.cleanUp() }
         harness.open()
-        harness.session.toggle(task: 1)
+        harness.click(1)
 
         // A new task and lines above: the ticked task's index and line both move.
         let ticked = String(decoding: try harness.bytes(), as: UTF8.self)
@@ -626,7 +677,7 @@ private let tasksText = """
         let harness = try Harness(tasksText)
         defer { harness.cleanUp() }
         harness.open()
-        harness.session.toggle(task: 1)
+        harness.click(1)
 
         let ticked = String(decoding: try harness.bytes(), as: UTF8.self)
         let moved = "Inserted.\n\n- [ ] new\n\n" + ticked
@@ -640,7 +691,7 @@ private let tasksText = """
         let harness = try Harness("- [x] same\n- [ ] same\n")
         defer { harness.cleanUp() }
         harness.open()
-        harness.session.toggle(task: 1)
+        harness.click(1)
         #expect(try harness.bytes() == Data("- [x] same\n- [x] same\n".utf8))
 
         harness.session.undoTick()
@@ -652,7 +703,7 @@ private let tasksText = """
         let harness = try Harness("- [x] same\n- [ ] same\n")
         defer { harness.cleanUp() }
         harness.open()
-        harness.session.toggle(task: 1)
+        harness.click(1)
 
         // Two lines now read "- [x] same" in a changed document: they cannot be told apart.
         let changed = "- [ ] new\n- [x] same\n- [x] same\n"
@@ -673,7 +724,7 @@ private let tasksText = """
         let harness = try Harness(tasksText)
         defer { harness.cleanUp() }
         harness.open()
-        harness.session.toggle(task: 0)
+        harness.click(0)
 
         let rewritten = String(decoding: try harness.bytes(), as: UTF8.self)
             .replacingOccurrences(of: "- [x] one", with: "- [x] one, rewritten")
@@ -694,7 +745,7 @@ private let tasksText = """
         harness.open()
         #expect(!harness.undoManager.canUndo)
 
-        harness.session.toggle(task: 0)
+        harness.click(0)
         #expect(harness.undoManager.canUndo)
         harness.session.undoTick()
         #expect(harness.undoManager.canRedo)
@@ -715,7 +766,7 @@ private let tasksText = """
         let harness = try Harness(tasksText)
         defer { harness.cleanUp() }
         harness.open()
-        harness.session.toggle(task: 0)
+        harness.click(0)
         let ticked = try harness.bytes()
         #expect(harness.undoManager.canUndo)
         harness.session.stop()
@@ -828,6 +879,32 @@ private let tasksText = """
         #expect(await harness.page.waitForPatch(since: mark))
         #expect(harness.page.patches(since: mark).count == 1)
         #expect(harness.session.renderCount == renders + 1)
+        try harness.expectPageMatchesFile()
+    }
+
+    @Test func everyPatchCarriesAStrictlyLargerRevision() async throws {
+        let harness = try Harness(
+            "Look: ![pic](https://example.com/rev.png)\n\n```swift\nlet revision = 1\n```\n\nEnd.\n")
+        defer { harness.cleanUp() }
+        harness.open()
+        // First render, then the highlight arrival.
+        #expect(await harness.page.conditions.wait { harness.page.patches().count >= 2 })
+        #expect(harness.page.chunks[1].contains("tok-"))
+
+        // A reload.
+        var mark = harness.page.mark
+        try harness.write("Look: ![pic](https://example.com/rev.png)\n\n```swift\nlet revision = 1\n```\n\nThe end.\n")
+        #expect(await harness.page.waitForPatch(since: mark))
+
+        // A remote-image re-render.
+        mark = harness.page.mark
+        harness.session.handle(.loadRemoteImages)
+        #expect(harness.page.patches(since: mark).count == 1)
+
+        let revisions = harness.page.patches().map(\.revision)
+        #expect(revisions.count == 4)
+        #expect(revisions.first.map { $0 > 0 } == true)
+        #expect(zip(revisions, revisions.dropFirst()).allSatisfy { $0 < $1 })
         try harness.expectPageMatchesFile()
     }
 
@@ -980,7 +1057,7 @@ private let tasksText = """
         #expect(!harness.page.notices(since: mark).contains("The file was removed. Showing the last version."))
 
         // Ticks go to the new path.
-        harness.session.toggle(task: 0)
+        harness.click(0)
         #expect(String(decoding: try Data(contentsOf: moved), as: UTF8.self).contains("- [x] one"))
     }
 

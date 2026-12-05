@@ -85,6 +85,10 @@ import os
     private var shownBlockedImages = 0
     private var shownThemeID = ""
     private var shownAlwaysLoad = false
+    /// The revision of the last patch sent. The page echoes it with each click, so a click made
+    /// on content that has since been replaced (whose task indexes may now mean other tasks) can
+    /// be recognised and ignored.
+    private var pageRevision = 0
 
     private var remoteImagesAllowedHere = false
     /// Code already asked for in this version of the document, so that each re-render does not
@@ -190,7 +194,9 @@ import os
         switch message {
         case .ready:
             firstRender()
-        case .toggle(let index):
+        case .toggle(let index, let revision):
+            // A click that raced a page update is dropped without a word; the reader can click again.
+            guard revision == pageRevision else { return }
             toggle(task: index)
         case .copy(let text):
             environment.writeClipboard(text)
@@ -244,9 +250,10 @@ import os
     private func firstRender() {
         guard let page else { return }
         let rendered = render(document)
-        page.apply(PagePatch(
+        send(PagePatch(
             keep: 0, remove: 0, insert: rendered.chunks.map(\.html), lines: rendered.chunks.map(\.line),
-            firstTasks: rendered.chunks.map(\.firstTask), firstHeadings: rendered.chunks.map(\.firstHeading)))
+            firstTasks: rendered.chunks.map(\.firstTask), firstHeadings: rendered.chunks.map(\.firstHeading)),
+            to: page)
         shown = rendered.chunks
         hasRendered = true
         if let position = latestPosition ?? positions.position(for: url) { page.scroll(to: position) }
@@ -272,13 +279,21 @@ import os
     }
 
     private func adoptRendered(_ rendered: RenderedDocument, on page: any PageSink) {
-        if let patch = PagePatch.between(shown, rendered.chunks) { page.apply(patch) }
+        if let patch = PagePatch.between(shown, rendered.chunks) { send(patch, to: page) }
         shown = rendered.chunks
         if rendered.blockedRemoteImages != shownBlockedImages {
             shownBlockedImages = rendered.blockedRemoteImages
             page.setRemoteImageNotice(count: shownBlockedImages)
         }
         requestHighlights(rendered.wantedHighlights)
+    }
+
+    /// Every patch makes a new revision, larger than any before it.
+    private func send(_ patch: PagePatch, to page: any PageSink) {
+        pageRevision += 1
+        var patch = patch
+        patch.revision = pageRevision
+        page.apply(patch)
     }
 
     private func notify(_ text: String) {
