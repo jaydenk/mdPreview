@@ -90,6 +90,13 @@ struct HTMLSanitiser {
         return close(from: 0)
     }
 
+    /// Ends any raw-text run without closing anything, so the next fragment is read as markup
+    /// again. The renderer calls it where a top-level block ends: a raw-text element left open
+    /// in one block cannot turn the raw HTML of the rest of the document into text.
+    mutating func endRawText() {
+        rawTextElement = nil
+    }
+
     /// Closes the open elements that are not block containers, with anything opened inside them,
     /// so that only block containers stay open.
     mutating func closeInline() -> String {
@@ -182,11 +189,15 @@ struct HTMLSanitiser {
         let reference = ImageReference.classify(source)
         guard let url = reference.pageURL(allowRemote: allowRemoteImages) else {
             if case .remote = reference { blockedRemoteImages += 1 }
-            let alt = tag.attributes.first { $0.name == "alt" }?.value ?? ""
-            return "<span class=\"mdp-blocked-image\" title=\"\(HTMLEscape.attribute(source))\">\(HTMLEscape.text(alt))</span>"
+            return Self.blockedImage(source: source, alt: tag.attributes.first { $0.name == "alt" }?.value ?? "")
         }
         let kept = Self.keptAttributes(of: tag).map { $0.name == "src" ? (name: "src", value: url) : $0 }
         return Self.rebuild("img", kept)
+    }
+
+    /// What stands in for an image the page may not load: its alt text, with the source as a tooltip.
+    static func blockedImage(source: String, alt: String) -> String {
+        "<span class=\"mdp-blocked-image\" title=\"\(HTMLEscape.attribute(source))\">\(HTMLEscape.text(alt))</span>"
     }
 
     private static func rebuild(_ name: String, _ attributes: [(name: String, value: String)]) -> String {
