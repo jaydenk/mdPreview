@@ -1,0 +1,54 @@
+import Foundation
+import Testing
+@testable import MDPreviewApp
+
+@Suite struct LinkTargetTests {
+    let document = URL(fileURLWithPath: "/Users/u/docs/plan.md")
+
+    private func classify(_ href: String) -> LinkTarget {
+        LinkTarget.classify(href, relativeTo: document)
+    }
+
+    @Test func anchorIsPercentDecoded() {
+        #expect(classify("#Top%20Bit") == .anchor("Top Bit"))
+    }
+
+    @Test func markdownFilesResolveToStandardisedAbsoluteURLs() {
+        #expect(classify("other.md") == .markdownFile(URL(fileURLWithPath: "/Users/u/docs/other.md"), anchor: nil))
+        #expect(classify("sub/../other.MD#x") == .markdownFile(URL(fileURLWithPath: "/Users/u/docs/other.MD"), anchor: "x"))
+    }
+
+    @Test func otherLocalFilesAreRevealedNeverOpened() {
+        #expect(classify("notes.txt") == .otherFile(URL(fileURLWithPath: "/Users/u/docs/notes.txt")))
+        #expect(classify("run.command") == .otherFile(URL(fileURLWithPath: "/Users/u/docs/run.command")))
+        #expect(classify("/Applications/Safari.app") == .otherFile(URL(fileURLWithPath: "/Applications/Safari.app")))
+        #expect(classify("file:///Applications/Safari.app") == .otherFile(URL(fileURLWithPath: "/Applications/Safari.app")))
+    }
+
+    @Test func webAndMail() {
+        #expect(classify("https://a.b/c") == .web(URL(string: "https://a.b/c")!))
+        #expect(classify("mailto:a@b.c") == .mail(URL(string: "mailto:a@b.c")!))
+    }
+
+    @Test func everyOtherSchemeIsRefused() {
+        #expect(classify("javascript:alert(1)") == .refused("javascript"))
+        #expect(classify("x-apple.systempreferences:x") == .refused("x-apple.systempreferences"))
+        #expect(classify("ftp://h/f") == .refused("ftp"))
+        #expect(classify("smb://h/s") == .refused("smb"))
+        #expect(classify("JavaScript:alert(1)") == .refused("javascript"))
+    }
+
+    @Test func emptyIsRefused() {
+        #expect(classify("") == .refused(""))
+    }
+
+    @Test func spaceAndPercentTwentyResolveToTheSameFile() {
+        let expected = LinkTarget.markdownFile(URL(fileURLWithPath: "/Users/u/docs/my notes.md"), anchor: nil)
+        #expect(classify("my notes.md") == expected)
+        #expect(classify("my%20notes.md") == expected)
+    }
+
+    @Test func fileURLAnchorIsDecoded() {
+        #expect(classify("file:///Users/u/docs/x.md#A%20B") == .markdownFile(URL(fileURLWithPath: "/Users/u/docs/x.md"), anchor: "A B"))
+    }
+}
