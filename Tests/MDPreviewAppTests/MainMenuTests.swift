@@ -368,6 +368,31 @@ import Testing
         #expect(fixture.services.positions.position(for: fixture.file) == last)
     }
 
+    /// Under the smoke test the app restores no windows of its own accord: the document controller,
+    /// the restoration class AppKit asks for each document window, answers with no window.
+    @Test func aSmokeRunRestoresNoWindows() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        defer { DocumentController.restoresWindows = true }
+        _ = AppDelegate(services: fixture.services, acknowledgementsURL: nil,
+                        environment: [SmokeReport.variable: "1"])
+        #expect(!DocumentController.restoresWindows)
+
+        let state = try NSKeyedUnarchiver(forReadingFrom: try NSKeyedArchiver.archivedData(
+            withRootObject: NSDictionary(), requiringSecureCoding: true))
+        var answers: [(window: NSWindow?, error: (any Error)?)] = []
+        DocumentController.restoreWindow(withIdentifier: NSUserInterfaceItemIdentifier("document"), state: state) {
+            answers.append(($0, $1))
+        }
+        #expect(answers.count == 1)
+        #expect(answers.first?.window == nil)
+        #expect((answers.first?.error as? CocoaError)?.code == .userCancelled)
+
+        // An ordinary run restores them.
+        _ = AppDelegate(services: fixture.services, acknowledgementsURL: nil, environment: [:])
+        #expect(DocumentController.restoresWindows)
+    }
+
     @Test func choosingAThemeSetsTheSetting() throws {
         let fixture = try WindowFixture()
         defer { fixture.cleanUp() }

@@ -69,6 +69,8 @@ cp "$fixture" "$work/everything.md"
 before="$(pgrep -f "$binary" || true)"
 
 echo "smoke: launching $binary"
+# Under MDPREVIEW_APP_SMOKE=1 the app restores no windows itself; -ApplePersistenceIgnoreState
+# also keeps AppKit from reading or writing saved window state for this run.
 MDPREVIEW_APP_SMOKE=1 MDPREVIEW_APP_SUPPORT_DIR="$work/support" \
   "$binary" -ApplePersistenceIgnoreState YES "$work/everything.md" \
   >"$work/stdout.txt" 2>"$work/stderr.txt" &

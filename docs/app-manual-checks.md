@@ -32,8 +32,8 @@ chmod +x run-me.command
 # A file with a remote image
 printf '# Images\n\n![remote](https://example.com/image.png)\n' > images.md
 
-# A 6,000-line document with headings, tasks and code
-awk 'BEGIN { for (i = 1; i <= 1000; i++) printf "## Section %d\n\nParagraph %d with some words in it.\n\n- [ ] Task %d\n\n```swift\nlet x = %d\n```\n\n", i, i, i, i }' > long.md
+# A 6,000-line document: 600 sections, each with a heading, a paragraph, a task and a code block
+awk 'BEGIN { for (i = 1; i <= 600; i++) printf "## Section %d\n\nParagraph %d with some words in it.\n\n- [ ] Task %d\n\n```swift\nlet x = %d\n```\n\n", i, i, i, i }' > long.md
 
 # A read-only file
 printf '# Read only\n\n- [ ] cannot be ticked\n' > read-only.md
@@ -158,13 +158,13 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Press Command-Down, then Command-Up → each jumps straight to the end and the start.
 - [ ] Tick a task near the bottom → it ticks at once; the page does not jump.
 - [ ] Append a line to `long.md` from Terminal (`printf '\nmore\n' >> long.md`) → the page updates, and where you are reading does not change.
-- [ ] Look at the sidebar → it lists all 1,000 headings and scrolls without lag.
+- [ ] Look at the sidebar → it lists all 600 headings and scrolls without lag.
 
 ## Failures and recovery
 
 - [ ] Open a document, then open Activity Monitor, choose View > All Processes, Hierarchically, expand mdPreview, and select its Web Content process (the one under mdPreview, not Safari's). Click the stop button and choose Force Quit → the document window rebuilds itself within a moment and shows the same content at the same place, with no error shown.
 - [ ] After that recovery, press Undo Tick for a tick made before it → nothing is undone (earlier ticks can no longer be undone), and no tick is made elsewhere.
-- [ ] Open a document with a Swift code block (`long.md` has 1,000) → the code shows in colours. (A block requested while the highlighter is recovering from an overrun stays plain until the page is next rendered again, when the file changes; that is a known limit, not a failure.)
+- [ ] Open a document with a Swift code block (`long.md` has 600) → the code shows in colours. (A block requested while the highlighter is recovering from an overrun stays plain until the page is next rendered again, when the file changes; that is a known limit, not a failure.)
 - [ ] Try to open a file larger than 16 MB (`mkfile 17m big.md`) → a message says the file is larger than 16 MB, and no window opens.
 
 ## Memory

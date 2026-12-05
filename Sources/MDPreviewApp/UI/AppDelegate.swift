@@ -47,6 +47,9 @@ import os
         self.documentWindows = documentWindows
         isSmokeRun = SmokeReport.isEnabled(environment: environment)
         super.init()
+        // The smoke test opens one document and reports on it: windows from an earlier run must
+        // not be restored around it. Restoration runs after launching begins, so this is in time.
+        DocumentController.restoresWindows = !isSmokeRun
         if isSmokeRun {
             services.onFirstDraw = { [weak self] controller in self?.reportSmoke(controller) }
         }
@@ -188,8 +191,26 @@ import os
 }
 
 /// The app's document controller: the standard one, except that files inside the app's own bundle
-/// (the notices Acknowledgements opens) are never added to Open Recent.
+/// (the notices Acknowledgements opens) are never added to Open Recent, and that it restores no
+/// windows while `restoresWindows` is false.
 @MainActor final class DocumentController: NSDocumentController {
+    /// False only under the smoke test; the app delegate sets it. AppKit asks the document
+    /// controller class, document windows' restoration class, to restore each document window.
+    static var restoresWindows = true
+
+    /// Answers every request with no window (and a cancellation, which AppKit does not present)
+    /// while `restoresWindows` is false. The completion handler is always called, as AppKit needs.
+    override class func restoreWindow(
+        withIdentifier identifier: NSUserInterfaceItemIdentifier, state: NSCoder,
+        completionHandler: @escaping (NSWindow?, (any Error)?) -> Void
+    ) {
+        guard restoresWindows else {
+            completionHandler(nil, CocoaError(.userCancelled))
+            return
+        }
+        super.restoreWindow(withIdentifier: identifier, state: state, completionHandler: completionHandler)
+    }
+
     static func isRecent(_ url: URL, appBundle: URL) -> Bool {
         let bundle = appBundle.standardizedFileURL.path
         return !url.standardizedFileURL.path.hasPrefix(bundle.hasSuffix("/") ? bundle : bundle + "/")
