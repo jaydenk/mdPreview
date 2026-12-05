@@ -91,6 +91,13 @@ private struct SplitMix64: RandomNumberGenerator {
         #expect(apply(shrink, to: ["a", "a", "a"]) == ["a", "a"])
     }
 
+    @Test func suffixTrimIsMaximal() throws {
+        let patch = try #require(PagePatch.between(chunks(["a", "b", "c", "d"]), chunks(["a", "X", "c", "d"])))
+        #expect(patch.keep == 1)
+        #expect(patch.remove == 1)
+        #expect(patch.insert == ["X"])
+    }
+
     @Test func twoDistantEditsReplaceTheSpanBetween() throws {
         let patch = try #require(PagePatch.between(chunks(["a", "b", "c", "d", "e"]), chunks(["A", "b", "c", "d", "E"])))
         #expect(patch.keep == 0)

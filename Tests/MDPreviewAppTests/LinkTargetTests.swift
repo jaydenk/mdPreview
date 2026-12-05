@@ -51,4 +51,25 @@ import Testing
     @Test func fileURLAnchorIsDecoded() {
         #expect(classify("file:///Users/u/docs/x.md#A%20B") == .markdownFile(URL(fileURLWithPath: "/Users/u/docs/x.md"), anchor: "A B"))
     }
+
+    @Test func anchorsAreDecodedExactlyOnce() {
+        let file = URL(fileURLWithPath: "/Users/u/docs/x.md")
+        #expect(classify("#a%2520b") == .anchor("a%20b"))
+        #expect(classify("x.md#a%2520b") == .markdownFile(file, anchor: "a%20b"))
+        #expect(classify("file:///Users/u/docs/x.md#a%2520b") == .markdownFile(file, anchor: "a%20b"))
+    }
+
+    @Test func controlCharactersAndOuterSpacesAreRemovedFirst() {
+        #expect(classify(" javascript:alert(1)") == .refused("javascript"))
+        #expect(classify("java\tscript:alert(1)") == .refused("javascript"))
+        #expect(classify("\njavascript:alert(1)") == .refused("javascript"))
+        #expect(classify("jav\r\nascript:alert(1)") == .refused("javascript"))
+        #expect(classify("  other.md ") == .markdownFile(URL(fileURLWithPath: "/Users/u/docs/other.md"), anchor: nil))
+        #expect(classify(" \t ") == .refused(""))
+    }
+
+    @Test func fileURLWithARemoteHostIsRefused() {
+        #expect(classify("file://server/share/x.md") == .refused("file"))
+        #expect(classify("file://localhost/Users/u/docs/x.md") == .markdownFile(URL(fileURLWithPath: "/Users/u/docs/x.md"), anchor: nil))
+    }
 }

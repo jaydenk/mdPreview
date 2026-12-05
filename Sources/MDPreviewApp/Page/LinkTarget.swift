@@ -18,7 +18,8 @@ enum LinkTarget: Equatable {
 
     static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn", "mdwn"]
 
-    static func classify(_ href: String, relativeTo document: URL) -> LinkTarget {
+    static func classify(_ rawHref: String, relativeTo document: URL) -> LinkTarget {
+        let href = cleaned(rawHref)
         if href.isEmpty { return .refused("") }
         if href.hasPrefix("#") {
             return .anchor(decoded(String(href.dropFirst())))
@@ -34,7 +35,10 @@ enum LinkTarget: Equatable {
                 return .mail(url)
             case "file":
                 guard let url = URL(string: href), url.isFileURL else { return .refused(scheme) }
-                return localFile(path: url.path, fragment: url.fragment)
+                if let host = url.host, !host.isEmpty, host.lowercased() != "localhost" {
+                    return .refused(scheme)
+                }
+                return localFile(path: url.path, fragment: url.fragment.map(decoded))
             default:
                 return .refused(scheme)
             }
@@ -72,9 +76,17 @@ enum LinkTarget: Equatable {
     private static func localFile(path: String, fragment: String?) -> LinkTarget {
         let url = URL(fileURLWithPath: path).standardizedFileURL
         if markdownExtensions.contains(url.pathExtension.lowercased()) {
-            return .markdownFile(url, anchor: fragment.map(decoded))
+            return .markdownFile(url, anchor: fragment)
         }
         return .otherFile(url)
+    }
+
+    /// As a browser's URL parser does: drop ASCII control characters (tab, CR,
+    /// LF and the rest of C0) wherever they appear, then trim outer spaces.
+    private static func cleaned(_ href: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        scalars.append(contentsOf: href.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F })
+        return String(scalars).trimmingCharacters(in: CharacterSet(charactersIn: " "))
     }
 
     private static func decoded(_ text: String) -> String {
