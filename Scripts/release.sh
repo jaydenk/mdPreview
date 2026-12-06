@@ -538,9 +538,17 @@ write_notes() {
   } >"$notes"
 }
 
+# The attached DMG: its mount point, its whole-disk device and its file, for detach_dmg (and the cleanup trap).
 MOUNT=""
+DMG_DEVICE=""
+DMG_IMAGE=""
 EXTRACTED=""
+# mount_dmg <dmg>: attaches the image read-only, hidden from Finder, at a mount point of its own, with diskutil image
+# attach, and keeps its device. When the attach fails, diskutil's own message is shown and added to the report, any
+# attachment of the image is released, and the run stops: nothing is left attached.
 mount_dmg() {
+  local plist said errors
+  DMG_IMAGE="$1"
   MOUNT=$(mktemp -d "${TMPDIR:-/tmp}/mdpreview-dmg.XXXXXX")
   errors=$(mktemp "${TMPDIR:-/tmp}/mdpreview-attach.XXXXXX")
   if ! plist=$(diskutil image attach --plist --readOnly --nobrowse --mountPoint "$MOUNT" "$1" 2>"$errors"); then
@@ -561,6 +569,8 @@ mount_dmg() {
     die "diskutil image attach named no device for $1"
   fi
 }
+# detach_dmg: detaches the DMG by its device, then releases any other attachment of the same file, and removes the mount
+# point. Fails, after saying why on standard error, if the image is still attached.
 detach_dmg() {
   local status=0
   if [[ -n "$DMG_DEVICE" ]]; then diskutil eject "$DMG_DEVICE" >&2 || true; fi
@@ -571,22 +581,12 @@ detach_dmg() {
   return "$status"
 }
 
-# The attached DMG: its mount point, its whole-disk device and its file, for detach_dmg (and the cleanup trap).
 # dmg_holds_app_and_link: the mounted DMG holds mdPreview.app and an Applications link to /Applications, nothing else.
-DMG_DEVICE=""
-DMG_IMAGE=""
 dmg_holds_app_and_link() {
-# mount_dmg <dmg>: attaches the image read-only, hidden from Finder, at a mount point of its own, with diskutil image
-# attach, and keeps its device. When the attach fails, diskutil's own message is shown and added to the report, any
-# attachment of the image is released, and the run stops: nothing is left attached.
   local listing
-  local plist said errors
-  DMG_IMAGE="$1"
   listing=$(find "$MOUNT" -mindepth 1 -maxdepth 1 ! -name .fseventsd ! -name .Trashes ! -name .DS_Store -exec basename {} \; \
     | LC_ALL=C sort | paste -sd ' ' -)
   [[ "$listing" == "Applications mdPreview.app" ]] || { echo "the DMG holds: $listing"; return 1; }
-# detach_dmg: detaches the DMG by its device, then releases any other attachment of the same file, and removes the mount
-# point. Fails, after saying why on standard error, if the image is still attached.
   [[ -L "$MOUNT/Applications" && "$(readlink "$MOUNT/Applications")" == "/Applications" ]] \
     || { echo "Applications isn't a link to /Applications"; return 1; }
   [[ -d "$MOUNT/mdPreview.app" ]] || { echo "mdPreview.app isn't an app bundle"; return 1; }

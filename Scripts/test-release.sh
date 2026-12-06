@@ -314,7 +314,11 @@ echo "not a program" >"$dummy_app/Contents/MacOS/mdPreview"
 dmg="$work/test.dmg"
 expect 0 "" "make-dmg.sh: builds a DMG from a folder named .app" "$scripts/make-dmg.sh" "$dummy_app" "$dmg"
 expect 2 "usage" "make-dmg.sh: a missing app is a usage error" "$scripts/make-dmg.sh" "$work/none.app" "$work/none.dmg"
+expect 0 "" "make-dmg.sh: the new image is not left attached" test -z "$(image_devices "$dmg")"
+expect 0 "" "make-dmg.sh: nothing holds a lock on the new image when it returns" lockf -n -s -k -t 0 "$dmg" true
 mount_dmg "$dmg"
+expect 0 "/dev/disk" "mount_dmg: knows the attached image's device" echo "$DMG_DEVICE"
+expect 0 "$DMG_DEVICE" "mount_dmg: hdiutil info lists that device for the image" image_devices "$dmg"
 expect 0 "the DMG holds mdPreview.app" "make-dmg.sh: the image holds the app and the link to /Applications" dmg_holds_app_and_link
 if [[ "$(diskutil info "$MOUNT" 2>/dev/null | sed -n 's/^ *Volume Name: *//p')" == "mdPreview" ]]; then
   echo "ok: make-dmg.sh: the volume name is mdPreview" >&2
@@ -326,11 +330,7 @@ if touch "$MOUNT/stray" 2>/dev/null; then
   echo "FAIL: make-dmg.sh: the image mounts writable" >&2
   failures=$((failures + 1))
 else
-expect 0 "" "make-dmg.sh: the new image is not left attached" test -z "$(image_devices "$dmg")"
-expect 0 "" "make-dmg.sh: nothing holds a lock on the new image when it returns" lockf -n -s -k -t 0 "$dmg" true
   echo "ok: make-dmg.sh: the image mounts read-only" >&2
-expect 0 "/dev/disk" "mount_dmg: knows the attached image's device" echo "$DMG_DEVICE"
-expect 0 "$DMG_DEVICE" "mount_dmg: hdiutil info lists that device for the image" image_devices "$dmg"
 fi
 mounted_at="$MOUNT"
 # Here, not through expect, which would run it in a subshell and leave this shell's variables set.

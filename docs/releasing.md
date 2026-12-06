@@ -414,6 +414,21 @@ formula installed from it, their cache entries and developer mode, and puts all 
 without changing anything if that tap, an installed `mdpreview` formula or `$(brew --prefix)/bin/mdpreview` already
 exists. `brew style` installs Homebrew's own style gems the first time, which it doesn't undo.
 
+### The disk image soak test
+
+The DMG is made with `diskutil image create from` and attached for its checks with `diskutil image attach` (`hdiutil`'s
+`create`, `attach` and `detach` are deprecated on macOS 27). Both are found and detached by device, and
+`Scripts/make-dmg.sh` returns only once the new image is no longer attached and nothing holds its lock: `hdiutil create`
+was seen to leave the image attached now and then, which made the next attach fail. One opt-in test repeats the whole
+cycle (make the image, attach it, check it, detach it) and fails if any cycle fails or leaves an image attached:
+
+```sh
+env MDP_TEST_DMG_SOAK=200 Scripts/test-release.sh
+```
+
+It takes some minutes, and detaches only its own images. Its summary line gives the number of failures, the images left
+attached and the number of attached images `hdiutil info` listed before and after.
+
 ## Renewing
 
 The Developer ID Application certificate lasts five years. A new one signs apps with the same team, so users see no
@@ -468,18 +483,3 @@ Act on the part that leaked, then replace its secrets. Don't wait to find out wh
   to replace.
 
 After a revocation, check the repository's Actions history for runs you don't recognise.
-### The disk image soak test
-
-The DMG is made with `diskutil image create from` and attached for its checks with `diskutil image attach` (`hdiutil`'s
-`create`, `attach` and `detach` are deprecated on macOS 27). Both are found and detached by device, and
-`Scripts/make-dmg.sh` returns only once the new image is no longer attached and nothing holds its lock: `hdiutil create`
-was seen to leave the image attached now and then, which made the next attach fail. One opt-in test repeats the whole
-cycle (make the image, attach it, check it, detach it) and fails if any cycle fails or leaves an image attached:
-
-```sh
-env MDP_TEST_DMG_SOAK=200 Scripts/test-release.sh
-```
-
-It takes some minutes, and detaches only its own images. Its summary line gives the number of failures, the images left
-attached and the number of attached images `hdiutil info` listed before and after.
-
