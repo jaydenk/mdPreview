@@ -319,7 +319,12 @@ Failures this pipeline is built to name:
   `notary-log-dmg.json` or `notary-log-tool.json` in the `dry-run-logs` artefact.
 - **"Gatekeeper doesn't accept … as notarised Developer ID".** See "What a dry run cannot prove" below for the terminal
   tool; for the DMG or the app, the report's `spctl` output says what Gatekeeper said.
-- **The DMG can't be attached on the runner** ("couldn't mount … read-only"). Run the job again.
+- **The DMG can't be made or attached.** `Scripts/make-dmg.sh` stops with "still attached" or "still holds the lock" if
+  the new image isn't free when it is made, and the final checks stop with "couldn't attach … read-only:" followed by
+  `diskutil image attach`'s own message, which is also in the signing report. Either way the script has already
+  detached its own image, so nothing is left attached. Don't just run the job again: on a tag that means three more
+  notary submissions. Read the message, and try the soak test on this Mac ("The disk image soak test") to see
+  whether it happens here too.
 
 Change the pipeline through a pull request, as for any change, then run the dry run again.
 
@@ -463,3 +468,18 @@ Act on the part that leaked, then replace its secrets. Don't wait to find out wh
   to replace.
 
 After a revocation, check the repository's Actions history for runs you don't recognise.
+### The disk image soak test
+
+The DMG is made with `diskutil image create from` and attached for its checks with `diskutil image attach` (`hdiutil`'s
+`create`, `attach` and `detach` are deprecated on macOS 27). Both are found and detached by device, and
+`Scripts/make-dmg.sh` returns only once the new image is no longer attached and nothing holds its lock: `hdiutil create`
+was seen to leave the image attached now and then, which made the next attach fail. One opt-in test repeats the whole
+cycle (make the image, attach it, check it, detach it) and fails if any cycle fails or leaves an image attached:
+
+```sh
+env MDP_TEST_DMG_SOAK=200 Scripts/test-release.sh
+```
+
+It takes some minutes, and detaches only its own images. Its summary line gives the number of failures, the images left
+attached and the number of attached images `hdiutil info` listed before and after.
+

@@ -32,6 +32,8 @@ APP_IDENTIFIER="io.github.jaydenk.mdPreview"
 TOOL_IDENTIFIER="io.github.jaydenk.mdpreview"
 DMG_IDENTIFIER="io.github.jaydenk.mdPreview.dmg"
 SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./disk-image.sh
+source "$SCRIPTS_DIR/disk-image.sh"
 OUT="build/release"
 ARCHIVE="$OUT/mdPreview.xcarchive"
 EXPORT="$OUT/export"
@@ -384,7 +386,7 @@ check_signed_tools() {
 
 cleanup() {
   if [[ -n "$RUNNING_PID" ]]; then kill_tree "$RUNNING_PID"; fi
-  detach_dmg
+  detach_dmg || echo "warning: the DMG may still be attached; see above"
   rm -f "$OUT"/notary-carrier-*.zip
   if [[ -n "$EXTRACTED" ]]; then rm -rf "$EXTRACTED"; fi
 }
@@ -540,22 +542,51 @@ MOUNT=""
 EXTRACTED=""
 mount_dmg() {
   MOUNT=$(mktemp -d "${TMPDIR:-/tmp}/mdpreview-dmg.XXXXXX")
-  hdiutil attach -quiet -nobrowse -readonly -mountpoint "$MOUNT" "$1" || die "couldn't mount $1 read-only"
-}
-detach_dmg() {
-  if [[ -n "$MOUNT" ]]; then
-    hdiutil detach -quiet "$MOUNT" 2>/dev/null || hdiutil detach -quiet -force "$MOUNT" 2>/dev/null || true
-    rmdir "$MOUNT" 2>/dev/null || true
-    MOUNT=""
+  errors=$(mktemp "${TMPDIR:-/tmp}/mdpreview-attach.XXXXXX")
+  if ! plist=$(diskutil image attach --plist --readOnly --nobrowse --mountPoint "$MOUNT" "$1" 2>"$errors"); then
+    said=$(cat "$errors")
+    rm -f "$errors"
+    echo "diskutil image attach failed for $1:" >&2
+    # shellcheck disable=SC2001 # a per-line prefix is not a plain substitution
+    sed 's/^/  /' <<<"${said:-(no message)}" >&2
+    if [[ -n "${REPORT:-}" && -d "$(dirname "$REPORT")" ]]; then
+      { echo; echo "== DMG: attach read-only (failed)"; echo "\$ diskutil image attach --plist --readOnly --nobrowse --mountPoint $MOUNT $1"; echo "${said:-(no message)}"; } >>"$REPORT"
+    fi
+    detach_dmg || true
+    die "couldn't attach $1 read-only: ${said:-diskutil gave no message}"
+  fi
+  rm -f "$errors"
+  if ! DMG_DEVICE=$(whole_disk <<<"$plist"); then
+    detach_dmg || true
+    die "diskutil image attach named no device for $1"
   fi
 }
+detach_dmg() {
+  local status=0
+  if [[ -n "$DMG_DEVICE" ]]; then diskutil eject "$DMG_DEVICE" >&2 || true; fi
+  if [[ -n "$DMG_IMAGE" ]]; then eject_image "$DMG_IMAGE" || status=1; fi
+  # A failed attach can leave diskutil's marker file in the mount point; with the image detached it is an empty folder.
+  if [[ -n "$MOUNT" ]] && (( status == 0 )); then rm -f "$MOUNT/.autodiskmounted"; rmdir "$MOUNT" 2>/dev/null || true; fi
+  MOUNT="" DMG_DEVICE="" DMG_IMAGE=""
+  return "$status"
+}
 
+# The attached DMG: its mount point, its whole-disk device and its file, for detach_dmg (and the cleanup trap).
 # dmg_holds_app_and_link: the mounted DMG holds mdPreview.app and an Applications link to /Applications, nothing else.
+DMG_DEVICE=""
+DMG_IMAGE=""
 dmg_holds_app_and_link() {
+# mount_dmg <dmg>: attaches the image read-only, hidden from Finder, at a mount point of its own, with diskutil image
+# attach, and keeps its device. When the attach fails, diskutil's own message is shown and added to the report, any
+# attachment of the image is released, and the run stops: nothing is left attached.
   local listing
+  local plist said errors
+  DMG_IMAGE="$1"
   listing=$(find "$MOUNT" -mindepth 1 -maxdepth 1 ! -name .fseventsd ! -name .Trashes ! -name .DS_Store -exec basename {} \; \
     | LC_ALL=C sort | paste -sd ' ' -)
   [[ "$listing" == "Applications mdPreview.app" ]] || { echo "the DMG holds: $listing"; return 1; }
+# detach_dmg: detaches the DMG by its device, then releases any other attachment of the same file, and removes the mount
+# point. Fails, after saying why on standard error, if the image is still attached.
   [[ -L "$MOUNT/Applications" && "$(readlink "$MOUNT/Applications")" == "/Applications" ]] \
     || { echo "Applications isn't a link to /Applications"; return 1; }
   [[ -d "$MOUNT/mdPreview.app" ]] || { echo "mdPreview.app isn't an app bundle"; return 1; }
@@ -644,7 +675,7 @@ final_checks() {
   else
     echo "RELEASE_SKIP_NOTARY=1: Gatekeeper's source, the stapled tickets and syspolicy_check were not checked"
   fi
-  detach_dmg
+  detach_dmg || die "couldn't detach $dmg"
 
   step "Final checks on the terminal tool's archive"
   extracted=$(mktemp -d "${TMPDIR:-/tmp}/mdpreview-extract.XXXXXX")

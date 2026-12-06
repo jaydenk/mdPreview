@@ -326,9 +326,96 @@ if touch "$MOUNT/stray" 2>/dev/null; then
   echo "FAIL: make-dmg.sh: the image mounts writable" >&2
   failures=$((failures + 1))
 else
+expect 0 "" "make-dmg.sh: the new image is not left attached" test -z "$(image_devices "$dmg")"
+expect 0 "" "make-dmg.sh: nothing holds a lock on the new image when it returns" lockf -n -s -k -t 0 "$dmg" true
   echo "ok: make-dmg.sh: the image mounts read-only" >&2
+expect 0 "/dev/disk" "mount_dmg: knows the attached image's device" echo "$DMG_DEVICE"
+expect 0 "$DMG_DEVICE" "mount_dmg: hdiutil info lists that device for the image" image_devices "$dmg"
 fi
-detach_dmg
+mounted_at="$MOUNT"
+# Here, not through expect, which would run it in a subshell and leave this shell's variables set.
+if detach_dmg; then
+  echo "ok: detach_dmg: succeeds" >&2
+else
+  echo "FAIL: detach_dmg: failed" >&2
+  failures=$((failures + 1))
+fi
+expect 0 "" "detach_dmg: the image is no longer attached" test -z "$(image_devices "$dmg")"
+expect 0 "" "detach_dmg: the mount point is removed" test ! -e "$mounted_at"
+# A failed attach: diskutil's own message is shown, not hidden, and nothing is left attached or behind.
+echo "not a disk image" >"$work/junk.dmg"
+mkdir -p "$work/attach-tmp"
+expect 1 "corrupted" "mount_dmg: a failed attach dies with diskutil's own message" env_call TMPDIR="$work/attach-tmp" mount_dmg "$work/junk.dmg"
+expect 0 "" "mount_dmg: a failed attach leaves nothing attached" test -z "$(image_devices "$work/junk.dmg")"
+expect 0 "" "mount_dmg: a failed attach leaves no mount point or temporary file" test -z "$(ls -A "$work/attach-tmp")"
+expect 0 "attach read-only (failed)" "mount_dmg: a failed attach is recorded in the report" cat "$REPORT"
+# A run that stops with the DMG attached: the cleanup trap detaches it.
+stop_while_attached() { (trap cleanup EXIT; OUT="$work/cleanup-out"; mount_dmg "$dmg"; exit 3); }
+expect 3 "" "cleanup: a run that stops with the DMG attached exits as it would" stop_while_attached
+expect 0 "" "cleanup: and leaves the DMG detached" test -z "$(image_devices "$dmg")"
+# An attachment made outside mount_dmg (as a half-finished attach or create leaves one): released by the image's path,
+# and nothing else is touched.
+listed_before=$(hdiutil info | grep -c image-path || true)
+diskutil image attach --readOnly --noMount "$dmg" >/dev/null 2>&1 || true
+expect 0 "/dev/disk" "eject_image: finds an attachment of the image made elsewhere" image_devices "$dmg"
+expect 0 "" "eject_image: releases it" eject_image "$dmg"
+expect 0 "" "eject_image: none of the image's attachments is left" test -z "$(image_devices "$dmg")"
+listed_after=$(hdiutil info | grep -c image-path || true)
+expect 0 "" "eject_image: every other attached image is still attached ($listed_before before, $listed_after after)" test "$listed_before" == "$listed_after"
+# make-dmg.sh with a diskutil that leaves the new image attached after creating it (what hdiutil create was seen to do):
+# it must fail, say so, release the attachment and leave no image.
+mkdir -p "$work/linger-bin"
+cat >"$work/linger-bin/diskutil" <<'STUB'
+#!/usr/bin/env bash
+/usr/sbin/diskutil "$@" || exit
+if [[ "$1 $2" == "image create" ]]; then /usr/sbin/diskutil image attach --readOnly --noMount "${!#}" >/dev/null; fi
+STUB
+chmod +x "$work/linger-bin/diskutil"
+lingering="$work/lingering.dmg"
+expect 1 "still attached" "make-dmg.sh: an image left attached by its creator fails, saying so" \
+  env PATH="$work/linger-bin:$PATH" "$scripts/make-dmg.sh" "$dummy_app" "$lingering"
+expect 0 "" "make-dmg.sh: and releases that attachment" test -z "$(image_devices "$lingering")"
+expect 0 "" "make-dmg.sh: and leaves no image" test ! -e "$lingering"
+
+# The soak test runs only on request, as it makes and attaches an image hundreds of times (a few seconds each):
+#   MDP_TEST_DMG_SOAK=200 Scripts/test-release.sh
+# Each cycle makes an image with make-dmg.sh, attaches it with mount_dmg, checks its contents and detaches it; any
+# failure, and any attachment of a soak image left behind, fails the test. It only ever detaches its own images.
+if [[ -n "${MDP_TEST_DMG_SOAK:-}" ]]; then
+  [[ "$MDP_TEST_DMG_SOAK" =~ ^[1-9][0-9]*$ ]] || { echo "error: MDP_TEST_DMG_SOAK must be a number of cycles" >&2; exit 2; }
+  echo "make-dmg.sh and the DMG attach, $MDP_TEST_DMG_SOAK cycles (MDP_TEST_DMG_SOAK):" >&2
+  soak_dir="$work/soak"; mkdir -p "$soak_dir"
+  soak_cycle() (
+    "$scripts/make-dmg.sh" "$dummy_app" "$1" || exit 1
+    mount_dmg "$1"
+    contents=0
+    dmg_holds_app_and_link >/dev/null || contents=1
+    detach_dmg || exit 1
+    exit "$contents"
+  )
+  soak_listed_before=$(hdiutil info | grep -c image-path || true)
+  soak_failed=0 soak_left=0 soak_started=$SECONDS
+  for ((cycle = 1; cycle <= MDP_TEST_DMG_SOAK; cycle++)); do
+    soak_dmg="$soak_dir/soak-$cycle.dmg"
+    if ! soak_cycle "$soak_dmg" >"$soak_dir/said" 2>&1; then
+      soak_failed=$((soak_failed + 1))
+      echo "  cycle $cycle failed:" >&2
+      sed 's/^/    /' "$soak_dir/said" >&2
+    fi
+    if [[ -n "$(image_devices "$soak_dmg")" ]]; then
+      soak_left=$((soak_left + 1))
+      echo "  cycle $cycle left $soak_dmg attached; detaching it" >&2
+      eject_image "$soak_dmg" || true
+    fi
+    rm -f "$soak_dmg"
+  done
+  soak_listed_after=$(hdiutil info | grep -c image-path || true)
+  echo "  $MDP_TEST_DMG_SOAK cycles in $((SECONDS - soak_started)) s: $soak_failed failed, $soak_left left attached; hdiutil info listed $soak_listed_before images before and $soak_listed_after after" >&2
+  expect 0 "" "soak: every cycle made, attached, checked and detached its image" test "$soak_failed" -eq 0
+  expect 0 "" "soak: no cycle left its image attached" test "$soak_left" -eq 0
+else
+  echo "skipped: the DMG soak test (set MDP_TEST_DMG_SOAK=200 to run it)" >&2
+fi
 
 echo "release.sh make_tool_archive:" >&2
 tool_stub="$work/tool-stub"; echo "binary" >"$tool_stub"; chmod 755 "$tool_stub"
