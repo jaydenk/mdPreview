@@ -134,7 +134,14 @@ enum SidebarModel {
     @objc private func rowClicked(_ sender: Any?) {
         let row = tableView.clickedRow
         guard rows.indices.contains(row) else { return }
-        onSelectHeading?(rows[row].headingIndex, true)
+        let heading = rows[row].headingIndex
+        // The table view sends this action from inside its mouse-down handling and takes the
+        // keyboard for itself when that handling ends. A click hands the keyboard to the document,
+        // so the choice is reported once the click is over; reported now, the table would take the
+        // keyboard straight back.
+        DispatchQueue.main.async { [weak self] in
+            self?.onSelectHeading?(heading, true)
+        }
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
