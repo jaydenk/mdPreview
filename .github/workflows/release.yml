@@ -59,6 +59,8 @@ jobs:
 
       - uses: ./.github/actions/setup-tools
 
+      # Both this step and the install step need all five secrets: the certificate and its password to import it, and the
+      # Apple ID, password and team to store the notary profile. No other step is given any.
       # Before the tests, so a wrong .p12 password, a refused notary password or a runner without Apple's intermediate
       # certificate fails the run in its first minutes rather than after the tests. It installs everything in a
       # throwaway keychain, proves it, and removes it all again on every exit path: no signing material is on the
@@ -117,7 +119,10 @@ jobs:
             "$DMG" "$DMG.sha256" "$ARCHIVE" "$ARCHIVE.sha256"
 
       # A dry run keeps no artefact of the build, only what shows whether it worked: the report of every check and the
-      # notary service's replies and logs (none holds a secret). Also after a failure. The repository is public and any
+      # notary service's replies and logs. Neither can hold a credential: the report is the output of codesign, spctl,
+      # stapler, syspolicy_check and similar checks on the built files (release.sh's report function), and the logs are
+      # the notary service's JSON about the submissions (hashes, paths inside the archive, issues); notarytool reaches
+      # the service through the keychain profile, so the Apple ID and password are never in either. Also after a failure. The repository is public and any
       # signed-in GitHub user can download a workflow artefact, so never the DMG, the archive or the export.
       - name: Keep the signing report and the notary logs
         if: always() && github.event_name == 'workflow_dispatch'

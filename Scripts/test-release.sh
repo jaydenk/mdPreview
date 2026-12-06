@@ -491,11 +491,24 @@ case "$sub" in
 esac
 STUB
 chmod +x "$sign_dir/bin/xcrun"
+# A security that records its arguments (never its standard input) and then runs the real one.
+cat >"$sign_dir/bin/security" <<'WRAPPER'
+#!/usr/bin/env bash
+echo "$*" >>"$SECURITY_ARGV_LOG"
+exec /usr/bin/security "$@"
+WRAPPER
+chmod +x "$sign_dir/bin/security"
+# A second certificate file whose password holds a space, double quotes, a backslash, a percent sign and more.
+odd_password='odd pa"ss wor\d %s %d '"'"'q'"'"' $x `y` #z;'
+P12PW="$odd_password" /usr/bin/openssl pkcs12 -export -inkey "$sign_dir/key.pem" -in "$sign_dir/cert.pem" \
+  -passout env:P12PW -out "$sign_dir/odd.p12" 2>/dev/null
+odd_base64=$(base64 <"$sign_dir/odd.p12" | tr -d '\n')
 # signing_run <command> [NAME=value...]: the script as the workflow runs it, in a clean environment of its own.
 signing_run() {
   local command="$1"; shift
   env -i HOME="$HOME" PATH="$sign_dir/bin:$PATH" RUNNER_TEMP="$sign_dir/runner" \
     KEYCHAIN_PATH="$sign_dir/runner/release.keychain-db" STUB_LOG="$sign_dir/stub.log" \
+    SECURITY_ARGV_LOG="$sign_dir/security-argv.log" \
     DEVELOPER_ID_P12_BASE64="$p12_base64" DEVELOPER_ID_P12_PASSWORD=throwaway-password \
     NOTARY_APPLE_ID=test@example.invalid NOTARY_PASSWORD=app-specific-test NOTARY_TEAM_ID=X72LEXP4DY \
     "$@" "$signing" "$command"
@@ -509,6 +522,7 @@ no_signing_trace() {
   [[ "$(search_list_now)" == "$original_search_list" ]] || { echo "the search list differs: $(search_list_now)"; return 1; }
 }
 : >"$sign_dir/stub.log"
+: >"$sign_dir/security-argv.log"
 expect 0 "in place" "signing-material install: succeeds with a good certificate" signing_run install
 expect 0 "" "signing-material install: the keychain file exists" test -f "$keychain_file"
 expect 0 "release.keychain-db" "signing-material install: the keychain is in the search list" search_list_now
@@ -525,10 +539,32 @@ expect 0 "store-credentials mdpreview-notary --apple-id test@example.invalid --t
   "signing-material install: stores the notary profile mdpreview-notary in the temporary keychain" cat "$sign_dir/stub.log"
 expect 0 "history --keychain-profile mdpreview-notary --keychain $keychain_file" \
   "signing-material install: proves the stored profile with notarytool history" cat "$sign_dir/stub.log"
+# No password in any security argument: the four commands that take one are driven through security -i.
+argv_log="$sign_dir/security-argv.log"
+expect 0 "-i" "signing-material install: drives security through -i" cat "$argv_log"
+for word in create-keychain unlock-keychain set-key-partition-list throwaway-password; do
+  expect_absent "signing-material install: '$word' is in no security argument" "$word" cat "$argv_log"
+done
+expect_absent "signing-material install: security import isn't given its password as an argument" "import " cat "$argv_log"
 expect_absent "signing-material install: never prints a secret" "app-specific-test" signing_run remove
 expect 0 "" "signing-material remove: leaves no keychain, no folder, and the search list as it was" no_signing_trace
 expect 0 "" "signing-material remove: again, with nothing left, succeeds" signing_run remove
 expect 0 "" "signing-material remove: still leaves nothing" no_signing_trace
+# A password with a space, quotes, a backslash and shell and format characters is passed through intact...
+expect 0 "in place" "signing-material install: an odd .p12 password (space, quotes, backslash, %, \$, backtick) works" \
+  signing_run install DEVELOPER_ID_P12_BASE64="$odd_base64" DEVELOPER_ID_P12_PASSWORD="$odd_password"
+expect_absent "signing-material install: the odd password is in no security argument" "pa\"ss" cat "$argv_log"
+expect 0 "" "signing-material remove: after the odd password" signing_run remove
+expect 0 "" "signing-material remove: leaves nothing after the odd password" no_signing_trace
+# ...and one with a line break, which would end the security -i command, is refused before anything is made.
+expect 1 "line break" "signing-material install: a .p12 password with a line break is refused" \
+  signing_run install DEVELOPER_ID_P12_PASSWORD=$'throwaway-password\n'
+expect 0 "" "signing-material install: the refused password leaves nothing behind" no_signing_trace
+# A keychain that was there before this run is refused and left alone.
+echo "not a keychain" >"$keychain_file"
+expect 1 "exists already" "signing-material install: an existing keychain file is refused" signing_run install
+expect 0 "not a keychain" "signing-material install: the refusal leaves the existing file alone" cat "$keychain_file"
+rm -f "$keychain_file"
 # A wrong .p12 password: fails, names the secrets to check, and leaves nothing behind.
 expect 1 "DEVELOPER_ID_P12_PASSWORD" "signing-material install: a wrong .p12 password fails, naming the secret" \
   signing_run install DEVELOPER_ID_P12_PASSWORD=wrong-password
