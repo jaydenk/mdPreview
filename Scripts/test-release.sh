@@ -236,6 +236,151 @@ expect 0 "no entitlement" "has_no_entitlements: a signature with none passes" ha
 expect 0 "no entitlement" "has_no_entitlements: an empty entitlements dictionary passes" has_no_entitlements "$(signed_copy empty "$plist_head<dict/></plist>")"
 expect 1 "get-task-allow" "has_no_entitlements: get-task-allow fails" has_no_entitlements "$(signed_copy debuggable "$plist_head<dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>")"
 
+echo "release.sh notary_verdict:" >&2
+canned() { printf '%s' "$2" >"$work/$1"; echo "$work/$1"; }
+ID="2efe2717-52ef-43a5-96dc-0797e4ca1041"
+# What notarytool submit --wait -f json prints, and the log notarytool log writes (it names the issues).
+submit_accepted=$(canned submit-accepted.json "{\"id\":\"$ID\",\"message\":\"Processing complete\",\"status\":\"Accepted\"}")
+submit_in_progress=$(canned submit-in-progress.json "{\"id\":\"$ID\",\"message\":\"Processing\",\"status\":\"In Progress\"}")
+log_invalid=$(canned log-invalid.json "{\"logFormatVersion\":1,\"jobId\":\"$ID\",\"status\":\"Invalid\",\"statusSummary\":\"Archive contains critical validation errors\",\"issues\":[{\"severity\":\"error\",\"code\":null,\"path\":\"mdpreview.zip/mdpreview\",\"message\":\"The signature does not include a secure timestamp.\",\"docUrl\":null,\"architecture\":\"arm64\"},{\"severity\":\"error\",\"code\":null,\"path\":\"mdpreview.zip/mdpreview\",\"message\":\"The executable does not have the hardened runtime enabled.\",\"docUrl\":null,\"architecture\":\"arm64\"}]}")
+log_accepted=$(canned log-accepted.json "{\"logFormatVersion\":1,\"jobId\":\"$ID\",\"status\":\"Accepted\",\"statusSummary\":\"Ready for distribution\",\"issues\":null}")
+truncated=$(canned truncated.json "{\"id\":\"$ID\",\"message\":\"Process")
+expect 0 "accepted" "notary_verdict: Accepted prints accepted" notary_verdict "$submit_accepted"
+expect 0 "accepted" "notary_verdict: an Accepted log prints accepted" notary_verdict "$log_accepted"
+expect 0 "rejected: Archive contains critical validation errors" "notary_verdict: Invalid prints rejected and the summary" notary_verdict "$log_invalid"
+expect 0 "secure timestamp" "notary_verdict: Invalid lists the first issue" notary_verdict "$log_invalid"
+expect 0 "hardened runtime" "notary_verdict: Invalid lists every issue" notary_verdict "$log_invalid"
+expect 0 "unknown" "notary_verdict: a truncated file is unknown" notary_verdict "$truncated"
+expect 0 "unknown" "notary_verdict: a wait that ran out (In Progress) is unknown" notary_verdict "$submit_in_progress"
+expect 0 "unknown" "notary_verdict: a missing file is unknown" notary_verdict "$work/absent.json"
+
+echo "release.sh notarise (notarytool stubbed):" >&2
+OUT="$work/out"
+mkdir -p "$OUT"
+# shellcheck disable=SC2034 # read by notarise, which release.sh defines
+notary_auth=(--keychain-profile test-profile)
+STUB_VERDICT=Accepted
+# xcrun replaced by a function: submit prints a reply, log writes a log to its last argument.
+# shellcheck disable=SC2329 # called by notarise, which release.sh defines
+xcrun() {
+  [[ "$1" == notarytool ]] || return 99
+  case "$2" in
+    submit)
+      echo "$*" >"$work/submit-arguments"
+      if [[ "$STUB_VERDICT" == Hang ]]; then sleep 31; fi
+      printf '{"id":"%s","message":"Processing complete","status":"%s"}' "$ID" "$STUB_VERDICT" ;;
+    log)
+      if [[ "$STUB_VERDICT" == Accepted ]]; then cat "$log_accepted" >"${!#}"; else cat "$log_invalid" >"${!#}"; fi ;;
+  esac
+}
+carrier="$work/carrier.zip"; echo "zip" >"$carrier"
+notary_log="$OUT/notary-log-test.json"
+expect 0 "accepted" "notarise: an Accepted submission passes" notarise "$carrier" "$notary_log"
+expect 0 "--keychain-profile test-profile --wait" "notarise: submits with the profile and waits" cat "$work/submit-arguments"
+expect 0 "-f json" "notarise: asks for JSON output" cat "$work/submit-arguments"
+expect 0 "" "notarise: the log is saved under the name given" test "$(json_value "$notary_log" jobId)" == "$ID"
+STUB_VERDICT=Invalid
+rm -f "$notary_log"
+expect 1 "Archive contains critical validation errors" "notarise: an Invalid submission dies with the summary" notarise "$carrier" "$notary_log"
+expect 1 "hardened runtime" "notarise: an Invalid submission shows the log's issues" notarise "$carrier" "$notary_log"
+expect 0 "" "notarise: the log of a rejected submission is saved too" test -s "$notary_log"
+STUB_VERDICT=Hang
+rm -f "$notary_log"
+expect 1 "time limit" "notarise: a notarytool that outlasts the limit dies with the time-limit message" \
+  env_call NOTARY_LIMIT_SECONDS=2 notarise "$carrier" "$notary_log"
+if pgrep -f "sleep 31" >/dev/null; then
+  echo "FAIL: notarise: the stalled notarytool left a child process" >&2
+  failures=$((failures + 1))
+else
+  echo "ok: notarise: the stalled notarytool left no child process" >&2
+fi
+unset -f xcrun
+
+echo "release.sh syspolicy findings:" >&2
+sp_clean=$(canned sp-clean.json '{"output": []}')
+sp_warning=$(canned sp-warning.json '{"output": [{"SyspolicyCheckShortError" : "Adhoc Signed App", "SyspolicyCheckErrorLevel" : "Warning", "SyspolicyCheckLongError" : "This app is adhoc signed."}]}')
+sp_fatal=$(canned sp-fatal.json '{"output": [{"SyspolicyCheckShortError" : "Notary Ticket Missing", "SyspolicyCheckErrorLevel" : "Fatal", "SyspolicyCheckLongError" : "A Notarization ticket is not stapled."}]}')
+expect 0 "no findings" "syspolicy_findings_pass: no findings passes" syspolicy_findings_pass "$sp_clean"
+expect 0 "Adhoc Signed App" "syspolicy_findings_pass: a Warning alone passes, and is shown" syspolicy_findings_pass "$sp_warning"
+expect 1 "Notary Ticket Missing" "syspolicy_findings_pass: a Fatal finding fails" syspolicy_findings_pass "$sp_fatal"
+expect 1 "no readable findings" "syspolicy_findings_pass: output that isn't JSON fails" syspolicy_findings_pass "$truncated"
+
+echo "make-dmg.sh:" >&2
+dummy_app="$work/mdPreview.app"
+mkdir -p "$dummy_app/Contents/MacOS"
+echo "not a program" >"$dummy_app/Contents/MacOS/mdPreview"
+dmg="$work/test.dmg"
+expect 0 "" "make-dmg.sh: builds a DMG from a folder named .app" "$scripts/make-dmg.sh" "$dummy_app" "$dmg"
+expect 2 "usage" "make-dmg.sh: a missing app is a usage error" "$scripts/make-dmg.sh" "$work/none.app" "$work/none.dmg"
+mount_dmg "$dmg"
+expect 0 "the DMG holds mdPreview.app" "make-dmg.sh: the image holds the app and the link to /Applications" dmg_holds_app_and_link
+if [[ "$(diskutil info "$MOUNT" 2>/dev/null | sed -n 's/^ *Volume Name: *//p')" == "mdPreview" ]]; then
+  echo "ok: make-dmg.sh: the volume name is mdPreview" >&2
+else
+  echo "FAIL: make-dmg.sh: the volume name is not mdPreview" >&2
+  failures=$((failures + 1))
+fi
+if touch "$MOUNT/stray" 2>/dev/null; then
+  echo "FAIL: make-dmg.sh: the image mounts writable" >&2
+  failures=$((failures + 1))
+else
+  echo "ok: make-dmg.sh: the image mounts read-only" >&2
+fi
+detach_dmg
+
+echo "release.sh make_tool_archive:" >&2
+tool_stub="$work/tool-stub"; echo "binary" >"$tool_stub"; chmod 755 "$tool_stub"
+echo "licence text" >"$work/LICENSE-stub"; echo "notices text" >"$work/NOTICES-stub"
+make_tool_archive "$tool_stub" "$work/LICENSE-stub" "$work/NOTICES-stub" "$work/first.tar.gz" 1796000000
+sleep 1
+# The same content in fresh files a second later: new mtimes on disk, and the same bytes in the archive.
+cp "$tool_stub" "$work/tool-stub-2"; cp "$work/LICENSE-stub" "$work/LICENSE-stub-2"; cp "$work/NOTICES-stub" "$work/NOTICES-stub-2"
+make_tool_archive "$work/tool-stub-2" "$work/LICENSE-stub-2" "$work/NOTICES-stub-2" "$work/second.tar.gz" 1796000000
+if cmp -s "$work/first.tar.gz" "$work/second.tar.gz"; then
+  echo "ok: make_tool_archive: two archives made a second apart are byte-identical" >&2
+else
+  echo "FAIL: make_tool_archive: two archives made a second apart differ" >&2
+  failures=$((failures + 1))
+fi
+listing=$(TZ=UTC tar -tvzf "$work/first.tar.gz")
+names=$(awk '{print $NF}' <<<"$listing" | paste -sd ' ' -)
+expect 0 "mdpreview LICENSE THIRD-PARTY-NOTICES.md" "make_tool_archive: holds mdpreview, LICENSE and THIRD-PARTY-NOTICES.md, in that order" echo "$names"
+expect 0 "root   wheel" "make_tool_archive: owner is root:wheel" echo "$listing"
+expect 0 "-rwxr-xr-x" "make_tool_archive: the tool is executable" echo "$listing"
+expect 0 "-rw-r--r--" "make_tool_archive: the documents are plain files" echo "$listing"
+expect_absent "make_tool_archive: no AppleDouble or extended-attribute files" "._" echo "$names"
+expect 0 "30 Nov 00:53" "make_tool_archive: the files carry the given time" echo "$listing"
+make_tool_archive "$tool_stub" "$work/LICENSE-stub" "$work/NOTICES-stub" "$work/third.tar.gz" 1796000001
+if cmp -s "$work/first.tar.gz" "$work/third.tar.gz"; then
+  echo "FAIL: make_tool_archive: a different time gave the same archive" >&2
+  failures=$((failures + 1))
+else
+  echo "ok: make_tool_archive: a different time gives a different archive" >&2
+fi
+
+echo "release.sh checksums and notes:" >&2
+sums="$work/sums"; mkdir -p "$sums"
+echo "image" >"$sums/mdPreview-0.1.0.dmg"; echo "tool" >"$sums/mdpreview-0.1.0-macos-arm64.tar.gz"
+write_checksum "$sums/mdPreview-0.1.0.dmg"
+write_checksum "$sums/mdpreview-0.1.0-macos-arm64.tar.gz"
+expect 0 "  mdPreview-0.1.0.dmg" "write_checksum: the file is named in its .sha256, without a directory" cat "$sums/mdPreview-0.1.0.dmg.sha256"
+expect 0 "" "write_checksum: shasum -c accepts it" bash -c "cd '$sums' && shasum -a 256 -c mdPreview-0.1.0.dmg.sha256"
+notes_root=$(make_changelog notes '# Changelog
+
+## [0.1.0] - 2026-12-06
+
+### Added
+
+- The app.
+')
+MDP_ROOT="$notes_root" write_notes 0.1.0 "$sums/mdPreview-0.1.0.dmg" "$sums/mdpreview-0.1.0-macos-arm64.tar.gz" "$sums/notes.md"
+expect 0 "- The app." "write_notes: carries the changelog section" cat "$sums/notes.md"
+expect 0 "$(shasum -a 256 "$sums/mdPreview-0.1.0.dmg" | cut -d' ' -f1)" "write_notes: carries the DMG's checksum" cat "$sums/notes.md"
+expect 0 "$(shasum -a 256 "$sums/mdpreview-0.1.0-macos-arm64.tar.gz" | cut -d' ' -f1)" "write_notes: carries the archive's checksum" cat "$sums/notes.md"
+expect 0 "brew install jaydenk/tap/mdpreview" "write_notes: carries the formula's command" cat "$sums/notes.md"
+expect 0 "brew install --cask jaydenk/tap/mdpreview-app" "write_notes: carries the cask's command" cat "$sums/notes.md"
+expect_absent "write_notes: no heading of the changelog's own" "## [0.1.0]" cat "$sums/notes.md"
+
 if ((failures > 0)); then
   echo "$failures shell test(s) failed" >&2
   exit 1

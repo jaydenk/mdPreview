@@ -3,8 +3,8 @@
 # file is functions until its last line, so Scripts/test-release.sh can source it. Everything it prints goes to standard
 # error. The workflow runs it on a tag, and it runs the same way at a desk.
 #
-# It takes no secret: the Developer ID identity is found in the keychain search list, and the notary service (a later
-# step) is reached through a notarytool keychain profile, never raw credentials.
+# It takes no secret: the Developer ID identity is found in the keychain search list, and the notary service is reached
+# through a notarytool keychain profile, never raw credentials.
 #   TAG_VERSION          when set (0.1.0 form), the run is refused unless it equals the version in App/project.yml,
 #                        and CHANGELOG.md's heading for it must carry the release date (## [0.1.0] - 2026-12-06)
 #   RELEASE_SKIP_NOTARY  1 skips notarisation, for trying the build without uploading anything. Refused when CI or
@@ -12,16 +12,24 @@
 #   NOTARY_PROFILE       the notarytool keychain profile's name (default mdpreview-notary)
 #   NOTARY_KEYCHAIN      a keychain file holding that profile, passed to notarytool as --keychain
 #
-# So far it produces, in build/release:
-#   export/mdPreview.app   the app, archived and exported with Developer ID
-#   tool/mdpreview         the terminal tool, signed with Developer ID
-#   signing-report.txt     the output of every check, which must all pass
-# plus the archive, export and Swift build logs.
+# It produces, in build/release:
+#   mdPreview-<version>.dmg                      the notarised, stapled disk image holding the app
+#   mdpreview-<version>-macos-arm64.tar.gz       the notarised terminal tool, with LICENSE and THIRD-PARTY-NOTICES.md
+#   a .sha256 file beside each, and notes.md     the release notes: the changelog section, checksums, Homebrew commands
+# and, from the work on the way:
+#   export/mdPreview.app, tool/mdpreview         both tools, signed with Developer ID (the app stapled)
+#   signing-report.txt                           the output of every check, which must all pass
+#   notary-*.json                                each submission's reply and the notary service's log
+# plus the archive, export and Swift build logs. With RELEASE_SKIP_NOTARY=1 nothing is submitted or stapled, the two
+# artefacts carry "-unnotarised" in their names, and the checks that need a notarised file are skipped.
+# Standard output holds the two artefacts' absolute paths, one per line, and nothing else.
 set -euo pipefail
 
 TEAM="X72LEXP4DY"
 APP_IDENTIFIER="io.github.jaydenk.mdPreview"
 TOOL_IDENTIFIER="io.github.jaydenk.mdpreview"
+DMG_IDENTIFIER="io.github.jaydenk.mdPreview.dmg"
+SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT="build/release"
 ARCHIVE="$OUT/mdPreview.xcarchive"
 EXPORT="$OUT/export"
@@ -35,9 +43,22 @@ ARCHIVE_STALLED="the archive didn't finish in 20 minutes; a keychain prompt may 
 # On a runner nobody can answer a prompt: the key's access list is what blocks codesign there.
 ARCHIVE_STALLED_CI="the archive didn't finish in 20 minutes; the signing key's access list may be blocking codesign"
 
+# Two submissions must fit the workflow's job beside the tests and the archive, so each gets 25 minutes.
+NOTARY_LIMIT_SECONDS=1500
+NOTARISED_SOURCE="source=Notarized Developer ID"
+# Set by main: the notarytool arguments that name the credentials (a keychain profile, never raw secrets), and whether
+# notarisation is skipped (1) for a desk run that uploads nothing.
+notary_auth=()
+SKIP_NOTARY=0
+
 step() { printf '\n==> %s\n' "$1"; }
 # Messages go to standard error, also from inside a command substitution, which would otherwise swallow them.
 die() { echo "error: $*" >&2; exit 1; }
+
+# json_value <file> <key path>: the value at the path in a JSON file, or nothing when the file isn't JSON or lacks it.
+json_value() { plutil -extract "$2" raw -o - - <"$1" 2>/dev/null || true; }
+# json_has <file> <key path>: the path exists.
+json_has() { plutil -extract "$2" json -o /dev/null - <"$1" 2>/dev/null; }
 
 # ---- Refusals: each runs before anything is built ----
 
@@ -72,6 +93,18 @@ refuse_unless_tag_matches() {
   local version="$1"
   if [[ -n "${TAG_VERSION:-}" && "$TAG_VERSION" != "$version" ]]; then
     die "the tag says $TAG_VERSION but the version in App/project.yml is $version"
+  fi
+}
+
+# refuse_unless_notary_profile: `notarytool history` signs in with the profile and lists past submissions, so it fails
+# without usable credentials. Checked before anything is built: the credentials are what a desk run most often lacks.
+refuse_unless_notary_profile() {
+  local said
+  if ! said=$(xcrun notarytool history "${notary_auth[@]}" 2>&1 >/dev/null); then
+    echo "error: the notarytool keychain profile $NOTARY_PROFILE doesn't work; set it up with: xcrun notarytool store-credentials $NOTARY_PROFILE --apple-id <Apple ID> --team-id $TEAM" >&2
+    # shellcheck disable=SC2001 # a per-line prefix is not a plain substitution
+    [[ -z "$said" ]] || sed 's/^/  notarytool: /' <<<"$said" >&2
+    exit 1
   fi
 }
 
@@ -153,6 +186,85 @@ run_with_limit() {
   return "$status"
 }
 
+# ---- Notarisation: the verdict is the JSON's status, never notarytool's exit status ----
+
+# notary_issues <json>: one line per issue in a notary log (severity, path, message).
+notary_issues() {
+  local log="$1" i=0
+  json_has "$log" issues.0 || return 0
+  while json_has "$log" "issues.$i"; do
+    echo "  $(json_value "$log" "issues.$i.severity"): $(json_value "$log" "issues.$i.path"): $(json_value "$log" "issues.$i.message")"
+    i=$((i + 1))
+  done
+}
+
+# notary_verdict <submit output or notary log, JSON>: pure. Prints "accepted"; or "rejected: <summary>" followed by one
+# line per issue; or "unknown" for anything else (a wait that ran out, a truncated or missing file).
+notary_verdict() {
+  local file="$1" status summary
+  status=$(json_value "$file" status)
+  case "$status" in
+    Accepted) echo "accepted" ;;
+    Invalid | Rejected)
+      summary=$(json_value "$file" statusSummary)
+      [[ -n "$summary" ]] || summary=$(json_value "$file" message)
+      echo "rejected: ${summary:-status $status}"
+      notary_issues "$file" ;;
+    *) echo "unknown" ;;
+  esac
+}
+
+# notary_submit <file> <reply>: notarytool's JSON reply goes to the reply file; its messages stay on standard error.
+notary_submit() {
+  xcrun notarytool submit "$1" "${notary_auth[@]}" --wait -f json >"$2"
+}
+
+# notarise <file> <log-json>: submits the file and waits for the verdict, under a time limit (a hung upload or a service
+# that never answers must not hold a release for ever). The notary service's log is saved at <log-json> whenever the
+# submission has an id, whatever the verdict; the submit reply is saved beside it (…-submit.json). Dies unless the
+# status is Accepted.
+notarise() {
+  local file="$1" log="$2" status=0 id verdict limit_text
+  local reply="${log%.json}-submit.json" said="${log%.json}-submit.log" fetch_said="${log%.json}-fetch.log"
+  if (( NOTARY_LIMIT_SECONDS % 60 == 0 )); then limit_text="$((NOTARY_LIMIT_SECONDS / 60)) minutes"; else limit_text="$NOTARY_LIMIT_SECONDS seconds"; fi
+  step "Notarise $(basename "$file"): uploads it to Apple's notary service and waits up to $limit_text"
+  run_with_limit "$NOTARY_LIMIT_SECONDS" "$said" notary_submit "$file" "$reply" || status=$?
+  [[ ! -s "$said" ]] || sed 's/^/  notarytool: /' "$said"
+  if (( status == 124 )); then
+    die "notarising $(basename "$file") didn't finish within the time limit ($limit_text); Apple may still be processing it (xcrun notarytool history), and a run from the start submits it again"
+  fi
+  id=$(json_value "$reply" id)
+  if [[ -n "$id" ]]; then
+    # A log can't be fetched while a submission is still in progress.
+    if ! xcrun notarytool log "$id" "${notary_auth[@]}" "$log" >"$fetch_said" 2>&1; then
+      sed 's/^/  notarytool log: /' "$fetch_said"
+      rm -f "$log"
+    fi
+  fi
+  verdict=$(notary_verdict "$reply")
+  if [[ "$verdict" == accepted ]]; then
+    echo "notarised: $(basename "$file"), submission $id, accepted (notarytool exit $status)"
+    return 0
+  fi
+  echo "error: $(basename "$file") was not notarised (notarytool exit $status)"
+  # The log names the summary and the issues; the reply, which has neither, is what there is without it.
+  if [[ -s "$log" ]]; then notary_verdict "$log" | sed 's/^/  /'; else
+    # shellcheck disable=SC2001 # a per-line prefix is not a plain substitution
+    sed 's/^/  /' <<<"$verdict"
+    [[ ! -s "$reply" ]] || sed 's/^/  reply: /' "$reply"
+  fi
+  exit 1
+}
+
+# validate_ticket <path> <what>: stapler validate, into the report; on failure it runs again with -v for the detail,
+# then stops.
+validate_ticket() {
+  if ! report "$2: stapled ticket validates" xcrun stapler validate "$1"; then
+    xcrun stapler validate -v "$1" || true
+    die "$2 has no valid stapled ticket ($1)"
+  fi
+}
+
 # ---- Checks ----
 
 # report <title> <command…>: runs a check, its output both shown and added to the signing report under the title; its
@@ -227,10 +339,11 @@ app_version_is() {
   [[ "$short" == "$1" ]]
 }
 
-# tool_version_is <version>: what the terminal tool says for --version ("mdpreview <version>").
+# tool_version_is <version> [path]: what the terminal tool (the built one, or the one at the path) says for --version
+# ("mdpreview <version>").
 tool_version_is() {
   local said
-  said=$("$TOOL" --version 2>&1 || true)
+  said=$("${2:-$TOOL}" --version 2>&1 || true)
   echo "$said"
   [[ "$said" == "mdpreview $1" ]]
 }
@@ -267,6 +380,8 @@ check_signed_tools() {
 
 cleanup() {
   if [[ -n "$RUNNING_PID" ]]; then kill_tree "$RUNNING_PID"; fi
+  detach_dmg
+  rm -f "$OUT"/notary-carrier-*.zip
 }
 
 # write_export_options <identity>: the export options, written into build/release so the identity's name is not in the
@@ -346,19 +461,251 @@ build_tool() {
   codesign --force --options runtime --timestamp --identifier "$TOOL_IDENTIFIER" --sign "$identity" "$TOOL"
 }
 
+# ---- Packaging ----
+
+# carrier_zip <path> <zip>: the file or bundle in a zip, which is what the notary service takes. For the app it is the
+# way the ticket gets made (the ticket is then stapled to the app itself); for the bare terminal tool it is all there is.
+carrier_zip() {
+  /usr/bin/ditto -c -k --keepParent "$1" "$2"
+}
+
+# make_tool_archive <tool> <licence> <notices> <archive.tar.gz> <epoch>: the terminal tool's archive, the same bytes
+# whenever the same files and epoch go in. It is made from copies in a temporary folder, with the owner (root:wheel),
+# the modes, the order and the times fixed, no extended attributes or AppleDouble files, the ustar format (whose
+# headers hold only the one time) and no timestamp in the gzip header, which bsdtar otherwise writes.
+make_tool_archive() {
+  local tool="$1" licence="$2" notices="$3" out="$4" epoch="$5" stage stamp out_abs
+  stage=$(mktemp -d "${TMPDIR:-/tmp}/mdpreview-archive.XXXXXX")
+  cp "$tool" "$stage/mdpreview"
+  cp "$licence" "$stage/LICENSE"
+  cp "$notices" "$stage/THIRD-PARTY-NOTICES.md"
+  chmod 755 "$stage/mdpreview"
+  chmod 644 "$stage/LICENSE" "$stage/THIRD-PARTY-NOTICES.md"
+  stamp=$(TZ=UTC date -j -r "$epoch" '+%Y%m%d%H%M.%S')
+  TZ=UTC touch -t "$stamp" "$stage/mdpreview" "$stage/LICENSE" "$stage/THIRD-PARTY-NOTICES.md"
+  out_abs="$(cd "$(dirname "$out")" && pwd)/$(basename "$out")"
+  rm -f "$out_abs"
+  (
+    cd "$stage"
+    COPYFILE_DISABLE=1 tar --format ustar --uid 0 --gid 0 --uname root --gname wheel --no-xattrs --no-mac-metadata \
+      --options 'gzip:!timestamp' -czf "$out_abs" mdpreview LICENSE THIRD-PARTY-NOTICES.md
+  )
+  rm -rf "$stage"
+}
+
+# sign_dmg <dmg> <identity>: the disk image's own signature, with its identifier and a secure timestamp (no hardened
+# runtime: that is for executables).
+sign_dmg() {
+  codesign --force --timestamp --identifier "$DMG_IDENTIFIER" --sign "$2" "$1"
+}
+
+# write_checksum <file>: <file>.sha256 holding the SHA-256 and the file's name, in the form shasum -c reads.
+write_checksum() {
+  (cd "$(dirname "$1")" && shasum -a 256 "$(basename "$1")") >"$1.sha256"
+}
+
+# write_notes <version> <dmg> <archive> <notes.md>: the release notes: the changelog's section for the version, the two
+# checksums (read from their .sha256 files) and the two Homebrew commands.
+write_notes() {
+  local version="$1" dmg="$2" archive="$3" notes="$4"
+  {
+    "$SCRIPTS_DIR/changelog-section.sh" "$version"
+    echo
+    echo "## Checksums (SHA-256)"
+    echo
+    echo '```'
+    cat "$dmg.sha256" "$archive.sha256"
+    echo '```'
+    echo
+    echo "## Install with Homebrew"
+    echo
+    echo '```'
+    echo "brew install jaydenk/tap/mdpreview"
+    echo "brew install --cask jaydenk/tap/mdpreview-app"
+    echo '```'
+  } >"$notes"
+}
+
+MOUNT=""
+mount_dmg() {
+  MOUNT=$(mktemp -d "${TMPDIR:-/tmp}/mdpreview-dmg.XXXXXX")
+  hdiutil attach -quiet -nobrowse -readonly -mountpoint "$MOUNT" "$1" || die "couldn't mount $1 read-only"
+}
+detach_dmg() {
+  if [[ -n "$MOUNT" ]]; then
+    hdiutil detach -quiet "$MOUNT" 2>/dev/null || hdiutil detach -quiet -force "$MOUNT" 2>/dev/null || true
+    rmdir "$MOUNT" 2>/dev/null || true
+    MOUNT=""
+  fi
+}
+
+# dmg_holds_app_and_link: the mounted DMG holds mdPreview.app and an Applications link to /Applications, nothing else.
+dmg_holds_app_and_link() {
+  local listing
+  listing=$(find "$MOUNT" -mindepth 1 -maxdepth 1 ! -name .fseventsd ! -name .Trashes ! -name .DS_Store -exec basename {} \; \
+    | LC_ALL=C sort | paste -sd ' ' -)
+  [[ "$listing" == "Applications mdPreview.app" ]] || { echo "the DMG holds: $listing"; return 1; }
+  [[ -L "$MOUNT/Applications" && "$(readlink "$MOUNT/Applications")" == "/Applications" ]] \
+    || { echo "Applications isn't a link to /Applications"; return 1; }
+  [[ -d "$MOUNT/mdPreview.app" ]] || { echo "mdPreview.app isn't an app bundle"; return 1; }
+  echo "the DMG holds mdPreview.app and an Applications link to /Applications"
+}
+
+# has_timestamp <path>: a secure timestamp ("Timestamp="; an ad hoc or untimestamped signature has only "Signed Time").
+has_timestamp() {
+  local sig
+  sig=$(signature "$1")
+  grep -E '^Timestamp=' <<<"$sig"
+}
+
+# gatekeeper_accepts <spctl arguments…>: spctl must say accepted, with source=Notarized Developer ID.
+gatekeeper_accepts() {
+  local said
+  said=$(spctl "$@" 2>&1 || true)
+  echo "$said"
+  grep -qE ': accepted$' <<<"$said" && grep -qxF "$NOTARISED_SOURCE" <<<"$said"
+}
+spctl_open() { gatekeeper_accepts -a -t open --context context:primary-signature -vvv "$1"; }
+spctl_exec() { gatekeeper_accepts -a -t exec -vvv "$1"; }
+
+# tool_is_notarised <path>: Gatekeeper's verdict on the bare terminal tool. THE CHOICE OF ASSESSMENT IS ONE LINE, BELOW,
+# AND IS NOT SETTLED. Tried on this Mac against a Developer ID signed tool that is NOT notarised, both candidates fail
+# it, so both can tell the two apart in one direction:
+#   spctl -a -t install -vvv   says "rejected, source=Unnotarized Developer ID" (the same for -t exec)
+#   codesign --verify --strict -R="notarized"   says "code failed to satisfy specified code requirement(s)"
+# What no run here could show is that either one PASSES for a notarised bare executable (which carries no stapled
+# ticket, so the answer comes from the notary service's records). Task 8's first real, notarised run settles it: if the
+# spctl line doesn't pass, swap in the codesign one, with `-R="notarized"` as the whole check.
+tool_is_notarised() {
+  gatekeeper_accepts -a -t install -vvv "$1"
+}
+
+# syspolicy_passes <path>: syspolicy_check distribution, the checks macOS runs on a file at launch, read from its JSON
+# (it never prints spctl's "accepted" or "source="). With --json its human-readable text goes to standard error.
+syspolicy_passes() {
+  local json status=0
+  json=$(mktemp "${TMPDIR:-/tmp}/mdpreview-syspolicy.XXXXXX")
+  syspolicy_check distribution "$1" --json >"$json" 2>/dev/null || true
+  syspolicy_findings_pass "$json" || status=$?
+  rm -f "$json"
+  return "$status"
+}
+
+# syspolicy_findings_pass <json>: the verdict on syspolicy_check's JSON, separate so it can be tried on canned output.
+# A pass is {"output": []}, or findings that are all Warnings; anything above Warning fails, "Notary Ticket Missing"
+# included: both artefacts are notarised.
+syspolicy_findings_pass() {
+  local json="$1" i=0 level blocking=0
+  if ! json_has "$json" output; then
+    echo "syspolicy_check gave no readable findings:"
+    sed 's/^/  /' "$json"
+    return 1
+  fi
+  while json_has "$json" "output.$i"; do
+    level=$(json_value "$json" "output.$i.SyspolicyCheckErrorLevel")
+    echo "syspolicy_check: $level: $(json_value "$json" "output.$i.SyspolicyCheckShortError"): $(json_value "$json" "output.$i.SyspolicyCheckLongError")"
+    [[ "$level" == "Warning" ]] || blocking=$((blocking + 1))
+    i=$((i + 1))
+  done
+  (( i > 0 )) || echo "syspolicy_check: no findings"
+  (( blocking == 0 ))
+}
+
+# final_checks <version> <dmg> <archive>: what the finished artefacts must pass, each through report. The DMG's signature,
+# its contents and the terminal tool inside the archive are checked always; what needs a notarised file (Gatekeeper's
+# source, the stapled tickets, syspolicy_check) is skipped under RELEASE_SKIP_NOTARY.
+final_checks() {
+  local version="$1" dmg="$2" archive="$3" extracted
+  step "Final checks on the disk image"
+  report "DMG: signature verifies" signature_verifies "$dmg" || die "the DMG's signature doesn't verify"
+  report "DMG: signed by Developer ID Application, team $TEAM" signed_by_team "$dmg" || die "the DMG isn't signed by a Developer ID Application identity for $TEAM"
+  report "DMG: identifier $DMG_IDENTIFIER" has_identifier "$dmg" "$DMG_IDENTIFIER" || die "the DMG's signing identifier isn't $DMG_IDENTIFIER"
+  report "DMG: secure timestamp" has_timestamp "$dmg" || die "the DMG's signature has no secure timestamp"
+  mount_dmg "$dmg"
+  report "DMG: holds mdPreview.app and the Applications link" dmg_holds_app_and_link || die "the DMG's contents are wrong"
+  report "DMG: the app inside verifies" signature_verifies "$MOUNT/mdPreview.app" || die "the app inside the DMG doesn't verify"
+  if (( SKIP_NOTARY == 0 )); then
+    report "DMG: Gatekeeper, $NOTARISED_SOURCE" spctl_open "$dmg" || die "Gatekeeper doesn't accept the DMG as notarised Developer ID"
+    report "app in the DMG: Gatekeeper, $NOTARISED_SOURCE" spctl_exec "$MOUNT/mdPreview.app" || die "Gatekeeper doesn't accept the app in the DMG as notarised Developer ID"
+    validate_ticket "$MOUNT/mdPreview.app" "the app in the DMG"
+    validate_ticket "$dmg" "the DMG"
+    report "DMG: syspolicy_check distribution" syspolicy_passes "$dmg" || die "syspolicy_check distribution found a problem with the DMG"
+  else
+    echo "RELEASE_SKIP_NOTARY=1: Gatekeeper's source, the stapled tickets and syspolicy_check were not checked"
+  fi
+  detach_dmg
+
+  step "Final checks on the terminal tool's archive"
+  extracted=$(mktemp -d "${TMPDIR:-/tmp}/mdpreview-extract.XXXXXX")
+  tar -xzf "$archive" -C "$extracted"
+  report "archive: holds mdpreview, LICENSE and THIRD-PARTY-NOTICES.md" \
+    test "$(find "$extracted" -mindepth 1 -maxdepth 1 -exec basename {} \; | LC_ALL=C sort | paste -sd ' ' -)" == "LICENSE THIRD-PARTY-NOTICES.md mdpreview" || die "the archive's contents are wrong"
+  report "extracted mdpreview: signature verifies" signature_verifies "$extracted/mdpreview" || die "the extracted tool's signature doesn't verify"
+  report "extracted mdpreview: identifier $TOOL_IDENTIFIER" has_identifier "$extracted/mdpreview" "$TOOL_IDENTIFIER" || die "the extracted tool's identifier isn't $TOOL_IDENTIFIER"
+  report "extracted mdpreview: version $version" tool_version_is "$version" "$extracted/mdpreview" || die "the extracted tool's version isn't $version"
+  if (( SKIP_NOTARY == 0 )); then
+    report "extracted mdpreview: Gatekeeper, $NOTARISED_SOURCE" tool_is_notarised "$extracted/mdpreview" || die "Gatekeeper doesn't accept the extracted tool as notarised Developer ID"
+  fi
+  rm -rf "$extracted"
+}
+
+# notarise_app: the exported app goes to the notary service as a zip, a carrier only; its ticket is then stapled to the
+# app itself, and its signature is checked again (stapling adds the ticket to the bundle and must leave it valid).
+notarise_app() {
+  local zip="$OUT/notary-carrier-app.zip"
+  carrier_zip "$APP" "$zip"
+  notarise "$zip" "$OUT/notary-log-app.json"
+  rm -f "$zip"
+  step "Staple the app"
+  xcrun stapler staple "$APP"
+  validate_ticket "$APP" "the stapled app"
+  report "mdPreview.app: signature still verifies after stapling" signature_verifies "$APP" || die "stapling broke the app's signature"
+}
+
+# package_dmg <dmg>: the disk image of the (stapled) app, signed, notarised and stapled itself.
+package_dmg() {
+  local dmg="$1" identity="$2"
+  step "Make the disk image"
+  Scripts/make-dmg.sh "$APP" "$dmg"
+  sign_dmg "$dmg" "$identity"
+  if (( SKIP_NOTARY == 0 )); then
+    notarise "$dmg" "$OUT/notary-log-dmg.json"
+    step "Staple the disk image"
+    xcrun stapler staple "$dmg"
+    validate_ticket "$dmg" "the stapled DMG"
+  fi
+}
+
+# package_tool <archive>: the terminal tool is zipped as a carrier and notarised. A bare executable can't be stapled (a
+# ticket attaches only to a bundle, a package or a disk image), so the archive holds the signed tool and Gatekeeper finds
+# the notarisation by asking the notary service online. The archive's bytes depend only on the files and the commit time.
+package_tool() {
+  local archive="$1" zip="$OUT/notary-carrier-tool.zip"
+  if (( SKIP_NOTARY == 0 )); then
+    step "Zip the terminal tool for the notary service"
+    carrier_zip "$TOOL" "$zip"
+    notarise "$zip" "$OUT/notary-log-tool.json"
+    rm -f "$zip"
+  fi
+  step "Archive the terminal tool"
+  make_tool_archive "$TOOL" LICENSE THIRD-PARTY-NOTICES.md "$archive" "$(git log -1 --format=%ct)"
+}
+
 main() {
   cd "$(dirname "${BASH_SOURCE[0]}")/.."
-  exec 1>&2
+  # Standard output is kept for the two artefacts' paths, printed last; everything else goes to standard error.
+  exec 3>&1 1>&2
   trap cleanup EXIT
   trap 'echo "error: interrupted"; exit 130' INT TERM
 
   NOTARY_PROFILE="${NOTARY_PROFILE:-mdpreview-notary}"
-  local skip_notary=0
-  [[ "${RELEASE_SKIP_NOTARY:-}" != 1 ]] || skip_notary=1
-  if (( skip_notary == 1 )); then refuse_skip_notary_in_ci; fi
+  notary_auth=(--keychain-profile "$NOTARY_PROFILE")
+  if [[ -n "${NOTARY_KEYCHAIN:-}" ]]; then notary_auth+=(--keychain "$NOTARY_KEYCHAIN"); fi
+  [[ "${RELEASE_SKIP_NOTARY:-}" != 1 ]] || SKIP_NOTARY=1
+  if (( SKIP_NOTARY == 1 )); then refuse_skip_notary_in_ci; fi
 
   refuse_unless_clean
-  local version identity
+  local version identity suffix="" dmg archive
   version=$(Scripts/version.sh)
   refuse_unless_tag_matches "$version"
   if [[ -n "${TAG_VERSION:-}" ]]; then
@@ -368,7 +715,12 @@ main() {
   fi
   identity=$(developer_id_identity)
   echo "mdPreview $version from $(git rev-parse --short HEAD), signing as $identity"
-  if (( skip_notary == 1 )); then echo "RELEASE_SKIP_NOTARY=1: nothing goes to Apple"; fi
+  if (( SKIP_NOTARY == 1 )); then
+    echo "RELEASE_SKIP_NOTARY=1: nothing goes to Apple"
+    suffix="-unnotarised"
+  else
+    refuse_unless_notary_profile
+  fi
 
   rm -rf "$OUT"
   mkdir -p "$OUT"
@@ -381,8 +733,23 @@ main() {
   build_tool "$identity"
   check_signed_tools "$version"
 
+  dmg="$OUT/mdPreview-$version$suffix.dmg"
+  archive="$OUT/mdpreview-$version-macos-arm64$suffix.tar.gz"
+  if (( SKIP_NOTARY == 0 )); then notarise_app; fi
+  package_dmg "$dmg" "$identity"
+  package_tool "$archive"
+
+  step "Checksums and release notes"
+  write_checksum "$dmg"
+  write_checksum "$archive"
+  write_notes "$version" "$dmg" "$archive" "$OUT/notes.md"
+
+  final_checks "$version" "$dmg" "$archive"
+
   echo
-  echo "Both tools are built, signed and checked: $APP and $TOOL (report: $REPORT)"
+  echo "Released $version: $dmg and $archive, with checksums and $OUT/notes.md (report: $REPORT)"
+  echo "$PWD/$dmg" >&3
+  echo "$PWD/$archive" >&3
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

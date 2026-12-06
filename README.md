@@ -182,7 +182,7 @@ Requires macOS 27 and Swift 6.2 or later.
 Scripts/ci.sh
 ```
 
-This runs, in order: `Scripts/version.sh` (prints the version, and fails if the terminal tool's `Arguments.version` or the app's `Info.plist` differs from `MARKETING_VERSION` in `App/project.yml`), `Scripts/test-release.sh` (the shell tests for the version and changelog scripts), a release build of the package in which any Swift warning is an error (the package has no dependencies, so every warning is in its own sources), `swift test`, `Scripts/build-app.sh release`, and `Scripts/smoke-app.sh`. Each stage prints a `==>` line first, and the script exits non-zero on the first failure. It needs Xcode 27 and XcodeGen.
+This runs, in order: `Scripts/version.sh` (prints the version, and fails if the terminal tool's `Arguments.version` or the app's `Info.plist` differs from `MARKETING_VERSION` in `App/project.yml`), `Scripts/test-release.sh` (the shell tests for the version, changelog and release scripts), a release build of the package in which any Swift warning is an error (the package has no dependencies, so every warning is in its own sources), `swift test`, `Scripts/build-app.sh release`, and `Scripts/smoke-app.sh`. Each stage prints a `==>` line first, and the script exits non-zero on the first failure. It needs Xcode 27 and XcodeGen.
 
 GitHub runs the same script on every push and pull request (`.github/workflows/ci.yml`, on a hosted `xcode-27` runner). The composite action `.github/actions/setup-tools` selects the newest Xcode 27 on the runner and installs XcodeGen 2.49.0, checked against the SHA-256 that GitHub publishes for it.
 
