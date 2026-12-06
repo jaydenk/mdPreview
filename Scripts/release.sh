@@ -46,6 +46,10 @@ ARCHIVE_LIMIT_SECONDS=1200
 ARCHIVE_STALLED="the archive didn't finish in 20 minutes; a keychain prompt may be waiting (codesign wants to use the Developer ID key: choose Always Allow), then run again from the start"
 # On a runner nobody can answer a prompt: the key's access list is what blocks codesign there.
 ARCHIVE_STALLED_CI="the archive didn't finish in 20 minutes; the signing key's access list may be blocking codesign"
+# The export signs the app again with the Developer ID key, so it can stall on the same prompt. It takes seconds.
+EXPORT_LIMIT_SECONDS=600
+EXPORT_STALLED="the export didn't finish in 10 minutes; a keychain prompt may be waiting (codesign wants to use the Developer ID key: choose Always Allow), then run again from the start"
+EXPORT_STALLED_CI="the export didn't finish in 10 minutes; the signing key's access list may be blocking codesign"
 
 # Two submissions must fit the workflow's job beside the tests and the archive, so each gets 25 minutes.
 NOTARY_LIMIT_SECONDS=1500
@@ -317,10 +321,14 @@ has_identifier() {
 
 # has_no_entitlements <path>: the signature carries no entitlement keys (a release has no use for any; get-task-allow
 # would also let a debugger attach). Xcode embeds an empty entitlements dictionary on the hardened-runtime app, which is
-# none: it is the keys that count.
+# none: it is the keys that count. A codesign that can't read the signature fails the check: "couldn't read" is not "none".
 has_no_entitlements() {
   local entitlements keys
-  entitlements=$(codesign -d --entitlements - --xml "$1" 2>/dev/null || true)
+  if ! entitlements=$(codesign -d --entitlements - --xml "$1" 2>/dev/null); then
+    echo "codesign couldn't read the entitlements of $1:"
+    codesign -d --entitlements - --xml "$1" 2>&1 >/dev/null | sed 's/^/  /'
+    return 1
+  fi
   keys=$(plutil -convert json -o - - <<<"${entitlements:-<plist><dict/></plist>}" 2>/dev/null || echo "unreadable")
   if [[ "$keys" != "{}" ]]; then
     echo "entitlements found: $keys"
@@ -441,8 +449,14 @@ build_app() {
 
   step "Export the app (Developer ID)"
   write_export_options "$identity"
-  if ! xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportOptionsPlist "$OUT/ExportOptions.plist" \
-      -exportPath "$EXPORT" >"$OUT/export.log" 2>&1 3>&-; then
+  status=0
+  run_with_limit "$EXPORT_LIMIT_SECONDS" "$OUT/export.log" \
+    xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportOptionsPlist "$OUT/ExportOptions.plist" \
+      -exportPath "$EXPORT" || status=$?
+  if (( status == 124 )); then
+    if [[ -n "${GITHUB_ACTIONS:-}" ]]; then die "$EXPORT_STALLED_CI"; fi
+    die "$EXPORT_STALLED"
+  elif (( status != 0 )); then
     tail -40 "$OUT/export.log" >&2
     die "the export failed, full log in $OUT/export.log"
   fi
@@ -607,6 +621,10 @@ gatekeeper_accepts() {
   echo "$said"
   grep -qE ': accepted$' <<<"$said" && grep -qxF "$NOTARISED_SOURCE" <<<"$said"
 }
+# gatekeeper_status: whether Gatekeeper's assessments are enabled on this machine (spctl --status), recorded in the report
+# and never a verdict. With assessments disabled, none of the three spctl checks can report "source=Notarized Developer
+# ID", so the report says why before the first of them fails.
+gatekeeper_status() { spctl --status 2>&1 || true; }
 spctl_open() { gatekeeper_accepts -a -t open --context context:primary-signature -vvv "$1"; }
 spctl_exec() { gatekeeper_accepts -a -t exec -vvv "$1"; }
 
@@ -658,6 +676,7 @@ syspolicy_findings_pass() {
 # source, the stapled tickets, syspolicy_check) is skipped under RELEASE_SKIP_NOTARY.
 final_checks() {
   local version="$1" dmg="$2" archive="$3" extracted
+  report "Gatekeeper on this machine (spctl --status; recorded, not a check)" gatekeeper_status
   step "Final checks on the disk image"
   report "DMG: signature verifies" signature_verifies "$dmg" || die "the DMG's signature doesn't verify"
   report "DMG: signed by Developer ID Application, team $TEAM" signed_by_team "$dmg" || die "the DMG isn't signed by a Developer ID Application identity for $TEAM"
@@ -710,7 +729,7 @@ notarise_app() {
 package_dmg() {
   local dmg="$1" identity="$2"
   step "Make the disk image"
-  Scripts/make-dmg.sh "$APP" "$dmg"
+  "$SCRIPTS_DIR/make-dmg.sh" "$APP" "$dmg"
   sign_dmg "$dmg" "$identity"
   if (( SKIP_NOTARY == 0 )); then
     notarise "$dmg" "$OUT/notary-log-dmg.json"

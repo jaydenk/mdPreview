@@ -1,6 +1,10 @@
 name: CI
 on:
+  # Every branch, but no release tag: a v* tag starts the Release workflow, which runs Scripts/ci.sh itself on the tagged
+  # commit. GitHub runs a push workflow that filters only tags for no branch at all, so branches is spelt out too.
   push:
+    branches: ['**']
+    tags-ignore: ['v*']
   pull_request:
 permissions:
   contents: read

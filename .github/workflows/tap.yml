@@ -4,12 +4,10 @@ name: Update the Homebrew tap
 # jaydenk/homebrew-tap. Drafts and pre-releases never reach the tap, and a release older than the one the tap already
 # holds is left out.
 #
-# Which activity type: GitHub's webhook documentation for the release event says "published" is "A release, pre-release,
-# or draft of a release was published" (so it also fires for a pre-release), and "released" is "A release was published,
-# or a pre-release was changed to a release". So "released" alone fires exactly once when a non-pre-release release
-# becomes available, whether it was published straight from a draft or promoted from a pre-release later, and never for
-# a pre-release or a draft. ("published" would fire for the pre-release and "released" would then fire again on
-# promotion, which "published" alone would miss.) The job's own condition below stays as a second guard.
+# Which activity type: "released" fires when a release is published, or when a pre-release is changed to a release; it
+# never fires for a draft or a pre-release. "published" is not used because it also fires when a pre-release is
+# published, which must not reach the tap (GitHub's webhook documentation for the release event). The job's own
+# condition below stays as a second guard.
 #
 # The tap's deploy key lives in the environment "tap", apart from the signing material in "release", and only this job
 # is given it. Nothing from the event is written into a script: the release's tag name is untrusted text, so it is
@@ -114,18 +112,13 @@ jobs:
           printf '%s\n' "$TAP_DEPLOY_KEY" | ssh-add - 2> /dev/null
 
           git clone --quiet --depth 1 --branch main git@github.com:jaydenk/homebrew-tap.git "$RUNNER_TEMP/tap"
-          # A release published after a newer one (v0.1.0 after v0.2.0) must not put the tap back. The version the tap
-          # holds is the formula's own version line; a tap without a formula yet takes whatever comes first.
-          if [[ -f "$RUNNER_TEMP/tap/Formula/mdpreview.rb" ]]; then
-            held=$(sed -nE 's/^  version "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$RUNNER_TEMP/tap/Formula/mdpreview.rb")
-            if [[ -z "$held" ]]; then
-              echo "error: the tap's formula holds no version line" >&2
-              exit 1
-            fi
-            if [[ "$(Scripts/version-compare.sh "$VERSION" "$held")" == older ]]; then
-              echo "The tap holds mdpreview $held, newer than $VERSION; leaving it as it is."
-              exit 0
-            fi
+          # A release published after a newer one (v0.1.0 after v0.2.0) must not put the tap back. The guard reads the
+          # formula's one version line (none or two is an error); a tap without a formula yet takes whatever comes first.
+          # Its answer is assigned on a line of its own, so a failure stops the step instead of letting the release through.
+          decision=$(Scripts/tap-version-guard.sh "$VERSION" "$RUNNER_TEMP/tap/Formula/mdpreview.rb")
+          if [[ "$decision" == keep ]]; then
+            echo "The tap holds a newer mdpreview than $VERSION; leaving it as it is."
+            exit 0
           fi
           cp -R "$RUNNER_TEMP/tap-files/." "$RUNNER_TEMP/tap/"
           cd "$RUNNER_TEMP/tap"

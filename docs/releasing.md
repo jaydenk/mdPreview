@@ -317,7 +317,11 @@ Failures this pipeline is built to name:
   history --keychain-profile mdpreview-notary` on this Mac lists it. Run again.
 - **A submission is "not notarised".** The message lists Apple's issues, and the full log is in `notary-log-app.json`,
   `notary-log-dmg.json` or `notary-log-tool.json` in the `dry-run-logs` artefact.
-- **"Gatekeeper doesn't accept … as notarised Developer ID".** See "What a dry run cannot prove" below for the terminal
+- **"Gatekeeper doesn't accept … as notarised Developer ID".** First read the report's section "Gatekeeper on this
+  machine", which records `spctl --status` before the final checks. If it says `assessments disabled`, Gatekeeper is
+  off on the runner and none of the three Gatekeeper checks (the DMG, the app in the DMG, the extracted terminal tool)
+  can pass there, whatever Apple said: the run stops at the first, the DMG, and the other two are never reached. See
+  "What a dry run cannot prove" below for what to do. If assessments are enabled, see that section for the terminal
   tool; for the DMG or the app, the report's `spctl` output says what Gatekeeper said.
 - **The DMG can't be made or attached.** `Scripts/make-dmg.sh` stops with "still attached" or "still holds the lock" if
   the new image isn't free when it is made, and the final checks stop with "couldn't attach … read-only:" followed by
@@ -352,8 +356,16 @@ was signed but not notarised, but it has not yet been seen to accept a notarised
 is the first desk run or the first dry run, whichever comes first, settles it. If it fails there on a tool that Apple
 accepted (`notary-log-tool.json` says `Accepted`), swap in the alternative described in the comment above that function
 (`codesign --verify --strict -R="notarized"`), through a pull request with its own test, rather than an ad hoc edit to
-get a run through. On a runner, `spctl` may also report that assessments are disabled instead of giving a verdict; if the
-report shows that, treat it the same way.
+get a run through.
+
+Nor is it known whether Gatekeeper's assessments are enabled on the hosted runner. `Scripts/release.sh` records
+`spctl --status` in the signing report (the section "Gatekeeper on this machine") before the final checks, so the first
+dry run shows it. If it says `assessments disabled`, the dry run fails at "Gatekeeper doesn't accept the DMG as notarised
+Developer ID", and the app and tool checks would fail the same way for the same reason. The notarisation itself is not
+in doubt if the notary logs say `Accepted` and the stapled tickets validated (both come earlier in the report). Don't
+remove or weaken the checks to get a run through: a release is only cut when all of them pass. A desk run of the same
+commit ("Running it at a desk") shows whether the files pass on a Mac with Gatekeeper on; then change how the workflow
+makes these checks through a pull request with its own test.
 
 ## Running it at a desk
 

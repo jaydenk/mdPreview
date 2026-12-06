@@ -233,8 +233,11 @@ signed_copy() {
 }
 plist_head='<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0">'
 expect 0 "no entitlement" "has_no_entitlements: a signature with none passes" has_no_entitlements "$(signed_copy plain "")"
-expect 0 "no entitlement" "has_no_entitlements: an empty entitlements dictionary passes" has_no_entitlements "$(signed_copy empty "$plist_head<dict/></plist>")"
+expect 0 "no entitlement" "has_no_entitlements: an empty entitlements dictionary passes" has_no_entitlements "$(signed_copy empty-entitlements "$plist_head<dict/></plist>")"
 expect 1 "get-task-allow" "has_no_entitlements: get-task-allow fails" has_no_entitlements "$(signed_copy debuggable "$plist_head<dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>")"
+echo "not signed" >"$work/unsigned-file"
+expect 1 "couldn't read the entitlements" "has_no_entitlements: a file codesign can't read fails, not passes" has_no_entitlements "$work/unsigned-file"
+expect 1 "not signed at all" "has_no_entitlements: the failure shows codesign's own message" has_no_entitlements "$work/unsigned-file"
 
 echo "release.sh notary_verdict:" >&2
 canned() { printf '%s' "$2" >"$work/$1"; echo "$work/$1"; }
@@ -307,7 +310,16 @@ expect 0 "Adhoc Signed App" "syspolicy_findings_pass: a Warning alone passes, an
 expect 1 "Notary Ticket Missing" "syspolicy_findings_pass: a Fatal finding fails" syspolicy_findings_pass "$sp_fatal"
 expect 1 "no readable findings" "syspolicy_findings_pass: output that isn't JSON fails" syspolicy_findings_pass "$truncated"
 
-echo "make-dmg.sh:" >&2
+echo "release.sh gatekeeper_status (spctl stubbed):" >&2
+# shellcheck disable=SC2329 # called by gatekeeper_status
+spctl() { [[ "$1" == --status ]] || return 2; echo "assessments disabled"; return 1; }
+expect 0 "assessments disabled" "gatekeeper_status: disabled assessments are recorded, and never fail the run" gatekeeper_status
+# shellcheck disable=SC2329 # called by gatekeeper_status
+spctl() { [[ "$1" == --status ]] || return 2; echo "assessments enabled"; }
+expect 0 "assessments enabled" "gatekeeper_status: enabled assessments are recorded" gatekeeper_status
+unset -f spctl
+
+echo "make-dmg.sh, mount_dmg and detach_dmg:" >&2
 dummy_app="$work/mdPreview.app"
 mkdir -p "$dummy_app/Contents/MacOS"
 echo "not a program" >"$dummy_app/Contents/MacOS/mdPreview"
@@ -629,7 +641,8 @@ expect 0 "history --keychain-profile mdpreview-notary --keychain $keychain_file"
   "signing-material install: proves the stored profile with notarytool history" cat "$sign_dir/stub.log"
 # No password in any security argument: the four commands that take one are driven through security -i.
 argv_log="$sign_dir/security-argv.log"
-expect 0 "-i" "signing-material install: drives security through -i" cat "$argv_log"
+# A logged argument list that is exactly -i: a substring match would also pass on find-identity.
+expect 0 "" "signing-material install: drives security through -i" grep -qxF -- -i "$argv_log"
 for word in create-keychain unlock-keychain set-key-partition-list throwaway-password; do
   expect_absent "signing-material install: '$word' is in no security argument" "$word" cat "$argv_log"
 done
@@ -677,8 +690,8 @@ else
 fi
 
 echo "release.sh keeps release names until the end:" >&2
-# A rejected notarisation of the DMG, with codesign and make-dmg.sh stubbed: nothing with a release name may be left
-# outside the work folder.
+# A rejected notarisation of the DMG, with codesign and notarytool stubbed (make-dmg.sh runs for real, on an empty
+# app): nothing with a release name may be left outside the work folder.
 fail_out="$work/fail-out"; mkdir -p "$fail_out/work"
 fail_app="$work/fail.app"; mkdir -p "$fail_app/Contents"
 # shellcheck disable=SC2329 # called by sign_dmg
@@ -777,12 +790,37 @@ expect 1 "not a version" "version-compare.sh: a version that is not X.Y.Z is ref
 expect 1 "not a version" "version-compare.sh: an empty version is refused" "$compare" 0.1.0 ""
 expect 2 "usage" "version-compare.sh: one argument is a usage error" "$compare" 0.1.0
 
+echo "tap-version-guard.sh:" >&2
+guard="$scripts/tap-version-guard.sh"
+# formula <name> <lines...>: a formula file holding the given lines.
+formula() { local file="$work/formula-$1.rb"; shift; printf '%s\n' 'class Mdpreview < Formula' "$@" 'end' >"$file"; echo "$file"; }
+held_020=$(formula held020 '  version "0.2.0"')
+expect 0 "update" "tap-version-guard.sh: no formula yet: update" "$guard" 0.1.0 "$work/no-such-formula.rb"
+expect 0 "update" "tap-version-guard.sh: a newer release than the tap's: update" "$guard" 0.3.0 "$held_020"
+expect 0 "update" "tap-version-guard.sh: the same release: update (the push step finds nothing to change)" "$guard" 0.2.0 "$held_020"
+expect 0 "keep" "tap-version-guard.sh: an older release than the tap's: keep" "$guard" 0.1.0 "$held_020"
+two=$(formula two '  version "0.2.0"' '  version "0.9.0"')
+expect 1 "2 version lines" "tap-version-guard.sh: two version lines fail, not let the release through" "$guard" 0.1.0 "$two"
+odd=$(formula odd '  version "0.2.0"' '  version "v0.9"')
+expect 1 "2 version lines" "tap-version-guard.sh: a second, malformed version line is counted too" "$guard" 0.1.0 "$odd"
+none=$(formula none '  desc "no version"')
+expect 1 "0 version lines" "tap-version-guard.sh: no version line fails" "$guard" 0.1.0 "$none"
+bad=$(formula bad '  version "0.2"')
+expect 1 "is not 'version" "tap-version-guard.sh: a version line not of the form X.Y.Z fails" "$guard" 0.1.0 "$bad"
+expect 1 "not a version" "tap-version-guard.sh: a release version not of the form X.Y.Z fails" "$guard" v0.1.0 "$held_020"
+expect 2 "usage" "tap-version-guard.sh: one argument is a usage error" "$guard" 0.1.0
+# The way the workflow calls it, under errexit: a failing guard must stop the step before anything is pushed.
+guard_step() { bash -eo pipefail -c 'decision=$("$1" "$2" "$3"); [[ "$decision" == keep ]] && exit 0; echo pushed' _ "$guard" "$@"; }
+expect 1 "" "tap-version-guard.sh: in the workflow's form, two version lines stop the step" guard_step 0.1.0 "$two"
+expect_absent "tap-version-guard.sh: in the workflow's form, two version lines push nothing" "pushed" guard_step 0.1.0 "$two"
+expect 0 "pushed" "tap-version-guard.sh: in the workflow's form, a newer release is pushed" guard_step 0.3.0 "$held_020"
+
 # The Homebrew test installs the formula from a temporary tap on this machine's Homebrew, so it runs only on request:
 #   MDP_TEST_BREW=1 Scripts/test-release.sh
 # It needs the unnotarised artefacts Scripts/release.sh leaves with RELEASE_SKIP_NOTARY=1 in build/release (named
 # mdpreview-<version>-macos-arm64-unnotarised.tar.gz and mdPreview-<version>-unnotarised.dmg, each with a .sha256), which
 # it serves from a temporary folder under the real names. It changes this machine's Homebrew only by the tap
-# mdpreview-test/tmp, the trust Homebrew 7 asks for in that tap, the formula mdpreview installed from it, their
+# mdpreview-test/tmp, the trust Homebrew asks for in that tap (required by default since Homebrew 6.0.0), the formula mdpreview installed from it, their
 # cache entries and developer mode (which brew tap-new turns on); it puts all of those back on every exit path,
 # and installs no cask (the cask is checked with brew style, audit and fetch only). It stops without changing anything
 # if the tap, an installed mdpreview formula or $(brew --prefix)/bin/mdpreview already exists. brew style also
@@ -822,7 +860,7 @@ brew_tap_test() {
   trap brew_tap_cleanup EXIT
   must brew tap-new --no-git "$tap" || return 1
   tap_dir=$(brew --repository "$tap") || return 1
-  # Homebrew 7 loads a non-official tap's files only once they are trusted (docs.brew.sh/Tap-Trust).
+  # Since Homebrew 6.0.0 a non-official tap's files load only once they are trusted (docs.brew.sh/Tap-Trust).
   must brew trust --formula "$tap/mdpreview" || return 1
   must brew trust --cask "$tap/mdpreview-app" || return 1
 

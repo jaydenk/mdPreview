@@ -65,6 +65,8 @@ class Mdpreview < Formula
 end
 RUBY
 
+# The cask's depends_on macos: is the bare symbol. The plan said ">= :golden_gate"; Homebrew's Cask Cookbook asks for the
+# bare symbol, which it reads as the minimum release (an array would be an exact set), so that is what is written.
 cat >"$out/Casks/mdpreview-app.rb" <<RUBY
 cask "mdpreview-app" do
   version "$version"
