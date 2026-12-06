@@ -1,0 +1,434 @@
+# Releasing mdPreview
+
+A tag named `vX.Y.Z` makes GitHub build the Mac app and the terminal tool, sign both with a Developer ID certificate,
+notarise them with Apple and attach them to a draft GitHub release. A person checks the draft and publishes it, and
+publishing updates the Homebrew tap. This page covers the one-off setup that lets GitHub do that, how to cut a release,
+how to try the pipeline without releasing, how to run the same script on this Mac, and what to do when the certificate
+expires or a key leaks.
+
+Nothing on this page has been seen to work end to end yet: the first dry run, the first desk run and the first tag are
+still to come. "What a dry run cannot prove" lists what each of them will settle.
+
+Fixed values used throughout:
+
+| Item | Value |
+| --- | --- |
+| Apple Developer team ID | `X72LEXP4DY` |
+| App bundle ID | `io.github.jaydenk.mdPreview` |
+| Terminal tool signing identifier | `io.github.jaydenk.mdpreview` |
+| DMG signing identifier | `io.github.jaydenk.mdPreview.dmg` |
+| Signing identity | `Developer ID Application: … (X72LEXP4DY)`, found in the keychain by team, never by a hash |
+| GitHub repository | `jaydenk/mdPreview` |
+| GitHub environments | `release` (signing) and `tap` (the tap's deploy key) |
+| Secrets in `release` | `DEVELOPER_ID_P12_BASE64`, `DEVELOPER_ID_P12_PASSWORD`, `NOTARY_APPLE_ID`, `NOTARY_PASSWORD`, `NOTARY_TEAM_ID` |
+| Secret in `tap` | `TAP_DEPLOY_KEY` |
+| Notary keychain profile | `mdpreview-notary` |
+| Homebrew tap | `jaydenk/homebrew-tap`: formula `mdpreview` (terminal tool), cask `mdpreview-app` (Mac app) |
+| Runner | `xcode-27` (GitHub-hosted) |
+| Version | `MARKETING_VERSION` in `App/project.yml`; `Arguments.version` in `Sources/MDPreviewTerminal/Arguments.swift` must equal it (`Scripts/version.sh` checks) |
+| Release files | in `build/release/`: `mdPreview-<version>.dmg`, `mdpreview-<version>-macos-arm64.tar.gz`, a `.sha256` file beside each, and `notes.md` |
+
+Only the Account Holder of the Apple Developer team can create or revoke a Developer ID certificate.
+
+## How secrets are handled
+
+No secret is ever typed on a terminal command line, pasted into a chat or written into a document or the repository's
+checkout. They go from a password manager, or from the clipboard (`pbcopy`), into a secure prompt or GitHub's secret
+form.
+
+There is one written exception, on the GitHub runner only. `xcrun notarytool store-credentials` takes the notary
+app-specific password either at an interactive prompt or as `--password`, and `.github/scripts/signing-material.sh`
+cannot drive a prompt, so it passes `NOTARY_PASSWORD` to `--password`. The exposure is that one command, on a runner
+used once and thrown away, in a process list nobody else reads, with GitHub masking the value in the log, for a password
+that does nothing but notarise and that you can revoke on its own (see "If a key leaks"). The `.p12` password and the
+temporary keychain's own password never appear on a command line: they reach `security` on standard input. On this Mac
+the guide always uses the secure prompt.
+
+## One-off setup
+
+Do this once, in order. It produces a `.p12` file, a notary password and a deploy key, and puts them into two GitHub
+environments that only the right runs can read.
+
+### a. The Developer ID Application certificate
+
+The certificate and its private key already exist in this Mac's login keychain. This step exports them as a `.p12` file
+so GitHub can sign. (To issue a new certificate instead, see "Renewing".)
+
+1. Run `security find-identity -v -p codesigning`. A line like `Developer ID Application: … (X72LEXP4DY)` must be listed,
+   once. `Scripts/release.sh` refuses to run if the keychain search list holds none, or two.
+2. In Keychain Access, select the login keychain and the My Certificates category. Expand the Developer ID Application
+   certificate so its private key shows underneath, select the certificate (not the key), and choose File ▸ Export
+   Items. Save it as `DeveloperID.p12` in `~/Desktop` (never inside the repository's folder), in the `.p12` format.
+3. When asked for a password, use a new random one: run `openssl rand -base64 24 | pbcopy`, which puts it on the
+   clipboard without printing it, then paste it into Keychain Access's export dialog and into your password manager
+   straight away. The pipeline needs it later as `DEVELOPER_ID_P12_PASSWORD`.
+4. macOS may then ask for the login keychain's password to allow the export. That is your Mac's login password, not
+   the new one.
+
+### b. The notary password
+
+`notarytool` signs in to Apple's notary service with your Apple ID and an app-specific password: a separate password
+that can do nothing but this and can be revoked on its own.
+
+1. Sign in at https://account.apple.com and go to Sign-In and Security ▸ App-Specific Passwords.
+2. Choose + and name the password `mdpreview-notary`. Apple shows it once, in the form `xxxx-xxxx-xxxx-xxxx`.
+3. Copy it into your password manager straight away. Don't paste it into a terminal command line, a chat or a
+   document. Apple can't show it again, but you can make a new one at any time.
+4. Store it for this Mac, so the script can notarise here. Run this, with the Apple ID's email address in place of
+   `<Apple ID email>`:
+
+   ```sh
+   xcrun notarytool store-credentials mdpreview-notary --apple-id <Apple ID email> --team-id X72LEXP4DY
+   ```
+
+   Leave out `--password`. With the Apple ID and team given, `notarytool` asks for the app-specific password at a secure
+   prompt, where nothing you type or paste is shown. It checks the password with Apple and, only if Apple accepts it,
+   stores it in your login keychain under the profile name `mdpreview-notary`. If Apple refuses it, check the Apple ID
+   and the password and run the command again. Running it again for an existing name replaces that profile.
+
+### c. The `release` environment and its five secrets
+
+The environment is what stops a workflow on any other branch, or in a pull request, from reading the signing material.
+It doesn't stop a `v*` tag on any commit: that tag satisfies the environment's rule and runs that commit's copy of
+`release.yml`, which the workflow's own "the tag is on `main`" check can't guard against if the file was changed. So
+anyone who can push tags can use the signing material; today that is the owner alone. The workflow's check catches a tag
+put on the wrong commit by mistake.
+
+The environment already exists on `jaydenk/mdPreview`, limited to the branch `main` and tags `v*`, and holds no secrets
+yet. Check it rather than create it:
+
+```sh
+gh api repos/jaydenk/mdPreview/environments/release/deployment-branch-policies --jq '.branch_policies[] | {name,type}'
+```
+
+This must print exactly two lines: `main` with type `branch` and `v*` with type `tag`. (On GitHub, the same is under
+Settings ▸ Environments ▸ `release` ▸ Deployment branches and tags.) `main` is allowed because a manually started run (a
+dry run) runs from a branch.
+
+1. Under the environment's secrets (Settings ▸ Environments ▸ `release` ▸ Add environment secret), add these five,
+   one at a time. For the `.p12`, put its base64 on the clipboard with `base64 -i ~/Desktop/DeveloperID.p12 | pbcopy`,
+   then paste it into the secret's value. For the passwords, copy them from your password manager. Don't paste any
+   secret into a terminal command line, a chat or a document.
+
+   | Secret | Value |
+   | --- | --- |
+   | `DEVELOPER_ID_P12_BASE64` | `base64 -i` of `DeveloperID.p12`, from (a) |
+   | `DEVELOPER_ID_P12_PASSWORD` | The password chosen in (a), step 3, with no line break in it (the pipeline refuses one) |
+   | `NOTARY_APPLE_ID` | The Apple ID's email address, from (b) |
+   | `NOTARY_PASSWORD` | The app-specific password from (b) |
+   | `NOTARY_TEAM_ID` | `X72LEXP4DY` |
+
+2. Check the list shows all five names (it never shows a value):
+
+   ```sh
+   gh secret list --env release --repo jaydenk/mdPreview
+   ```
+
+3. Optional hardening, your choice:
+   - Add yourself as a required reviewer on the `release` environment (Settings ▸ Environments ▸ `release` ▸
+     Required reviewers). Every release and every dry run then waits for your approval before it can read the
+     secrets.
+   - Add a tag ruleset (Settings ▸ Rules ▸ Rulesets ▸ New ruleset ▸ New tag ruleset) targeting tags matching
+     `v*`, with Restrict creations, Restrict updates and Restrict deletions turned on and the Repository admin
+     role in its bypass list, so no one else with write access can push or move a release tag.
+
+### d. The tap, its deploy key and the `tap` environment
+
+Homebrew installs from a tap: the public repository `jaydenk/homebrew-tap`. The Update the Homebrew tap workflow
+(`.github/workflows/tap.yml`) pushes the formula and cask to its `main` branch whenever a normal release is published (the
+workflow's trigger is the release event type `released`: never a draft or a pre-release, and once for a pre-release that
+is later promoted). If the tap already holds a newer version, it leaves the tap as it is. It signs
+in with a deploy key: an SSH key that can reach that one repository and nothing else, kept in its own environment so the
+signing secrets are never in the same job.
+
+This part is not done yet. These steps record what is to exist; when they are done, run the check at the end.
+
+1. **The repository.** Create the public repository `jaydenk/homebrew-tap` with a `main` branch holding a README and
+   the two folders `Formula/` and `Casks/`. Git doesn't keep empty folders, so each holds a placeholder file. The README
+   is `Packaging/homebrew/README.md` from this repository. In a scratch folder outside the checkout:
+
+   ```sh
+   cd "$(mktemp -d)"
+   gh repo create jaydenk/homebrew-tap --public --description "Homebrew formula and cask for mdPreview"
+   git init -b main homebrew-tap && cd homebrew-tap
+   cp /path/to/md-preview/Packaging/homebrew/README.md README.md
+   mkdir Formula Casks && touch Formula/.gitkeep Casks/.gitkeep
+   git add . && git commit -m "Start the tap"
+   git remote add origin git@github.com:jaydenk/homebrew-tap.git
+   git push -u origin main
+   ```
+
+   Replace `/path/to/md-preview` with this repository's folder. The workflow clones `main`, so it must exist before the
+   first publish.
+
+2. **The deploy key.** Make a new key in a scratch folder, with no passphrase (a passphrase would only be one more
+   secret the workflow cannot type), and add its public half to the tap with write access:
+
+   ```sh
+   keydir=$(mktemp -d)
+   ssh-keygen -t ed25519 -N '' -C "mdPreview release workflow" -f "$keydir/tap-deploy-key"
+   gh repo deploy-key add "$keydir/tap-deploy-key.pub" --repo jaydenk/homebrew-tap --allow-write --title "mdPreview release workflow"
+   ```
+
+   Keep the shell open, because step 4 needs `$keydir`. A deploy key is accepted by one repository only, so a key used
+   here can't be reused elsewhere.
+
+3. **The environment.** On `jaydenk/mdPreview`, go to Settings ▸ Environments ▸ New environment and name it `tap`. Under
+   Deployment branches and tags, choose selected branches and tags and add a tag rule `v*`: a run triggered by a
+   published release runs from the release's tag (`refs/tags/vX.Y.Z`), so a `v*` tag rule admits it and nothing else.
+   This restriction hasn't been seen to work yet; if the first publish's tap run is refused by the environment, this
+   rule is the first thing to check.
+
+4. **The secret.** Put the private key on the clipboard with `pbcopy < "$keydir/tap-deploy-key"`, then paste it into a new
+   environment secret named `TAP_DEPLOY_KEY` in `tap` (Settings ▸ Environments ▸ `tap` ▸ Add environment secret). Then
+   delete the key files: `rm -rf "$keydir"`. The secret is the only copy; a lost key is replaced as in "If a key leaks",
+   not recovered.
+
+5. **Check.**
+
+   ```sh
+   gh repo view jaydenk/homebrew-tap --json visibility,defaultBranchRef --jq '.visibility, .defaultBranchRef.name'
+   gh repo deploy-key list --repo jaydenk/homebrew-tap --json title,readOnly
+   gh secret list --env tap --repo jaydenk/mdPreview
+   ```
+
+   These must show `PUBLIC` and `main`; one deploy key titled `mdPreview release workflow` with `"readOnly":false`; and
+   `TAP_DEPLOY_KEY`. Nothing here proves the key can push: only a published release does that (see "What a dry run cannot
+   prove").
+
+To replace the key (it leaked, or you want a new one), do steps 2 to 5 again with a new key, after deleting the old one
+from the tap's Settings ▸ Deploy keys, and replace the secret's value instead of adding a new secret.
+
+### e. Clean up
+
+1. Delete `DeveloperID.p12` from `~/Desktop` and anywhere else you saved it, empty the Trash, and clear the clipboard
+   (copy any harmless text). The certificate and its private key stay in your login keychain, which is what desk runs
+   use.
+2. Keep the `.p12` password and the app-specific password in your password manager, so a lost secret can be replaced
+   without issuing a new certificate. Apple can't show an app-specific password again, but a new one can be made at
+   any time.
+3. Run `security find-identity -v -p codesigning` and confirm the Developer ID identity is still listed, once, and
+   `xcrun notarytool history --keychain-profile mdpreview-notary` lists your past submissions (or none) without an
+   error.
+
+## Cutting a release
+
+1. Set `MARKETING_VERSION` in `App/project.yml` to the new version (the first release is `0.1.0`, already set), and
+   `Arguments.version` in `Sources/MDPreviewTerminal/Arguments.swift` to the same. `Scripts/version.sh` prints the
+   version and fails, naming the file, if they differ.
+2. Add a section for that version to `CHANGELOG.md`. The release notes are taken from it, and the release script
+   refuses a tag with no section, an empty one, or one with sub-headings and nothing under them.
+3. In the commit that will be tagged, replace `Unreleased` in that version's heading with the release date, from
+   `date +%F` (for example `## [0.1.0] - 2026-12-06`). On a tag the release script refuses a heading that still says
+   `Unreleased` or whose date isn't in `YYYY-MM-DD` form.
+4. Merge these changes to `main` through a pull request.
+5. From an up-to-date `main`, tag and push:
+
+   ```sh
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
+   ```
+
+   The tag must be `vX.Y.Z` (three numbers), match `MARKETING_VERSION` and be on `main`. The workflow refuses it
+   otherwise, before it uses any secret.
+6. Watch the Release workflow in the repository's Actions tab. In order, it checks the tag, installs XcodeGen, checks
+   that the signing secrets work (a wrong password or a refused notary password fails the run early, and the check
+   removes everything it installed), runs `Scripts/ci.sh`, installs the signing material afresh, builds, signs and
+   notarises both tools, removes the signing material, and creates a **draft** release holding the DMG, the terminal
+   tool's archive and a `.sha256` file for each, with the changelog section as its notes. Apple is asked three times
+   (the app, the DMG, the terminal tool), and each wait is limited to 25 minutes; the archive is limited to 20 minutes
+   and the whole job to 90. If a limit is reached the job fails with a message saying which, and re-running the job
+   starts again from the beginning, submitting again.
+7. Before starting the checklist, open the draft's page in a private browser window (signed out of GitHub) and check
+   that neither the draft nor its assets can be seen.
+8. Work through [docs/release-checklist.md](release-checklist.md) on the draft's files. If every step before
+   "Publish" passes, publish the draft as a **normal release**, not a pre-release: leave "Set as a pre-release"
+   unticked and "Set as the latest release" ticked. The first release, 0.1.0, is published this way too. The Update the
+   Homebrew tap workflow skips drafts and pre-releases, so a pre-release never reaches the tap.
+9. Finish the checklist's last part, the two `brew install` commands, once the tap workflow has run (Actions ▸ Update the
+   Homebrew tap; the tap then holds a commit titled `mdpreview X.Y.Z`).
+
+If the draft fails the checklist, delete the draft and its tag, fix the problem, merge and tag again:
+
+```sh
+gh release delete vX.Y.Z --yes --repo jaydenk/mdPreview
+git push origin :refs/tags/vX.Y.Z
+git tag -d vX.Y.Z
+```
+
+If a step after publishing fails, the tap already holds the version. Fix forward with a new patch version, and if the tap's
+files are wrong, revert the tap's last commit in `jaydenk/homebrew-tap`.
+
+## A dry run
+
+A dry run does everything a release does except create the GitHub release. It does send the app, the DMG and the terminal
+tool to Apple's notary service for real, three submissions. Use it to try the pipeline before the first tag, or after
+changing the workflow or a script.
+
+1. The workflow file must be on `main` first, because GitHub lists "Run workflow" only for workflows on the default
+   branch. On GitHub, go to Actions ▸ Release ▸ Run workflow, choose the `main` branch and run it.
+2. When it finishes, open the run. It keeps the signing report and Apple's notary replies and logs for 7 days, in the
+   `dry-run-logs` artefact (`signing-report.txt` and `notary-*.json`). A good dry run is green, creates no release
+   (`gh release list --repo jaydenk/mdPreview` shows none new), and its `signing-report.txt` holds a passing line for
+   every check `Scripts/release.sh` makes: both tools' signatures, identifiers, hardened runtime and secure timestamps, no
+   entitlements, arm64 only, versions, the app's notices, both stapled tickets, `source=Notarized Developer ID` for the
+   DMG, the app inside it and the extracted terminal tool, `syspolicy_check`, and the archive's contents.
+3. It never keeps the DMG or the archive. The repository is public, and any signed-in GitHub user can download a
+   workflow artefact, which would put a notarised build out before it passed its checklist.
+
+A dry run can only run from `main`, because the `release` environment admits only `main` and `v*` tags.
+
+### If a dry run fails
+
+The step that failed and its message say where to look. `release.sh` stops at the first check that fails and says which.
+Failures this pipeline is built to name:
+
+- **"Check the signing credentials" fails.** The message says which part: a secret empty or missing; a `.p12` that isn't
+  valid base64; an import that failed (check `DEVELOPER_ID_P12_BASE64` and `DEVELOPER_ID_P12_PASSWORD`); Apple refusing
+  the notary credentials (check `NOTARY_APPLE_ID`, `NOTARY_PASSWORD` and `NOTARY_TEAM_ID`); or "the Developer ID
+  certificate isn't valid on this runner". The last can mean the runner lacks Apple's Developer ID G2 intermediate
+  certificate, so the certificate doesn't chain to a trusted root; the fix is in `.github/scripts/signing-material.sh`.
+  This has not been met yet and the fix has not been tried.
+- **The archive "didn't finish in 20 minutes".** On a runner nobody can answer a prompt, so the signing key's access list
+  may be blocking `codesign`. Fix it in `signing-material.sh`'s `security import`.
+- **Notarising a file "didn't finish within the time limit".** Apple may still be processing it. `xcrun notarytool
+  history --keychain-profile mdpreview-notary` on this Mac lists it. Run again.
+- **A submission is "not notarised".** The message lists Apple's issues, and the full log is in `notary-log-app.json`,
+  `notary-log-dmg.json` or `notary-log-tool.json` in the `dry-run-logs` artefact.
+- **"Gatekeeper doesn't accept … as notarised Developer ID".** See "What a dry run cannot prove" below for the terminal
+  tool; for the DMG or the app, the report's `spctl` output says what Gatekeeper said.
+- **The DMG can't be attached on the runner** ("couldn't mount … read-only"). Run the job again.
+
+Change the pipeline through a pull request, as for any change, then run the dry run again.
+
+### What a dry run cannot prove
+
+A dry run runs from `main`, never from a tag, and the tap workflow runs only when a release is published, so these run
+for real for the first time at the first tag or publish:
+
+- the workflow's check that the tag is `vX.Y.Z` and on `main`'s history (`.github/scripts/check-release-ref.sh`, which
+  `Scripts/test-release.sh` tries against a throwaway repository);
+- `TAG_VERSION` matching `MARKETING_VERSION`, and the changelog heading's date (both tried on canned input by
+  `Scripts/test-release.sh`);
+- `gh release create --draft --verify-tag`;
+- that the draft's assets can't be seen by someone signed out: check in a private browser window before starting the
+  checklist (Cutting a release, step 7);
+- the tap workflow: the files it writes are checked by `Scripts/test-release.sh` and, on request, by Homebrew itself (see
+  "Running it at a desk"), but the `tap` environment, the deploy key's write access and the push are first used when the
+  first release is published;
+- `brew install` of the published formula and cask: the last part of the checklist.
+
+One check is not yet settled and is not a matter of dry run against tag. `Scripts/release.sh` must tell a notarised
+terminal tool from an un-notarised one, and a bare executable carries no stapled ticket, so macOS answers from Apple's
+records. The check is the single function `tool_is_notarised` (`spctl -a -t install`). On this Mac it rejected a tool that
+was signed but not notarised, but it has not yet been seen to accept a notarised one. The first real notarised run, which
+is the first desk run or the first dry run, whichever comes first, settles it. If it fails there on a tool that Apple
+accepted (`notary-log-tool.json` says `Accepted`), swap in the alternative described in the comment above that function
+(`codesign --verify --strict -R="notarized"`), through a pull request with its own test, rather than an ad hoc edit to
+get a run through. On a runner, `spctl` may also report that assessments are disabled instead of giving a verdict; if the
+report shows that, treat it the same way.
+
+## Running it at a desk
+
+`Scripts/release.sh` is the script the workflow runs, and it works on this Mac too. It finds the Developer ID identity in
+your keychain and signs in to the notary service through the `mdpreview-notary` keychain profile that setup (b), step 4,
+stored in your login keychain. It needs no exported secret and takes no argument. It needs Xcode 27 and XcodeGen
+(`brew install xcodegen`).
+
+1. In the repository, with a clean working tree (no changes and no untracked files, which it lists if it refuses),
+   run:
+
+   ```sh
+   Scripts/release.sh
+   ```
+
+2. Optional settings, as environment variables:
+
+   | Variable | Effect |
+   | --- | --- |
+   | `TAG_VERSION` | For example `TAG_VERSION=0.1.0`. The script refuses to run unless it equals `MARKETING_VERSION` and `CHANGELOG.md`'s heading for it carries the release date. The workflow sets it from the tag. |
+   | `NOTARY_PROFILE` | The keychain profile's name (default `mdpreview-notary`). |
+   | `NOTARY_KEYCHAIN` | The path of a keychain file holding that profile (unset means your default keychains). The workflow uses it for its temporary keychain. A desk run needs neither. |
+   | `RELEASE_SKIP_NOTARY` | `1` skips notarisation (below). |
+
+3. It writes, in `build/release/`, `mdPreview-<version>.dmg` and `mdpreview-<version>-macos-arm64.tar.gz`, each with its
+   `.sha256` file, and `notes.md` (the version's changelog section, both checksums and the two Homebrew commands). It
+   prints the two artefacts' absolute paths, one per line, and nothing else on standard output. Everything else goes to
+   standard error. Beside them stay `signing-report.txt` (the output of every check), `notary-*.json` (Apple's reply and
+   log for each submission, kept whatever the verdict) and the archive, export and build logs.
+4. The files with release names are built and checked in `build/release/work` and moved up only when every check has
+   passed, so a run that stops leaves none of them. The script empties `build/release` at the start. It stops with a
+   message at the first check that fails.
+5. Every release is a clean build with its own derived data under `build/release`, so it takes longer than an incremental
+   one. If the archive hasn't finished after 20 minutes, the script stops: a keychain prompt may be waiting for you to
+   let `codesign` use the Developer ID key. Choose Always Allow, then run the script again from the start (a signature
+   answered that late fails anyway). Each of the three notary waits is limited to 25 minutes.
+6. To try the build without uploading anything to Apple, set `RELEASE_SKIP_NOTARY=1`. The script then skips the notary
+   profile check, sends nothing to Apple, staples nothing, and skips the checks that need a notarised file (Gatekeeper's
+   source, the tickets, `syspolicy_check`). The two artefacts and the notes carry `-unnotarised` in their names
+   (`mdPreview-<version>-unnotarised.dmg`, `mdpreview-<version>-macos-arm64-unnotarised.tar.gz`,
+   `notes-unnotarised.md`), and `notes-unnotarised.md` begins by saying it isn't a release. The script refuses
+   `RELEASE_SKIP_NOTARY=1` when `CI` or `GITHUB_ACTIONS` is set: it is for a desk only.
+
+### Trying the tap's files with Homebrew
+
+`Scripts/test-release.sh` is fast and runs the shell tests on canned input. One more test is opt in, because it uses this
+Mac's Homebrew: it installs the formula from a temporary tap, with the unnotarised artefacts above served from a
+temporary folder under their real names, and checks the cask with `brew style`, `brew audit` and `brew fetch` only (it
+installs no cask).
+
+```sh
+RELEASE_SKIP_NOTARY=1 Scripts/release.sh
+MDP_TEST_BREW=1 Scripts/test-release.sh
+```
+
+The second command changes Homebrew only by the tap `mdpreview-test/tmp`, the trust Homebrew asks for in it, the
+formula installed from it, their cache entries and developer mode, and puts all of those back when it ends. It stops
+without changing anything if that tap, an installed `mdpreview` formula or `$(brew --prefix)/bin/mdpreview` already
+exists. `brew style` installs Homebrew's own style gems the first time, which it doesn't undo.
+
+## Renewing
+
+The Developer ID Application certificate lasts five years. A new one signs apps with the same team, so users see no
+difference, but there are things only you can do, in this order:
+
+1. Before the certificate expires, issue a new one. On this Mac, open Keychain Access and choose Keychain Access ▸
+   Certificate Assistant ▸ Request a Certificate from a Certificate Authority. Enter your email address and a common
+   name, leave the CA email blank, choose "Saved to disk" and save the request file. This also creates the private key in
+   your login keychain, so do the rest of this on the same Mac.
+2. Sign in at developer.apple.com and go to Certificates, Identifiers & Profiles ▸ Certificates ▸ +. Choose the Developer
+   ID Application type, using the G2 Sub-CA option, upload the request file, and download the `.cer` file. Open it
+   (double-click) so it is added to your login keychain.
+3. Run `security find-identity -v -p codesigning`. It now lists two Developer ID Application identities for the team, and
+   `Scripts/release.sh` refuses to run on this Mac while it does (with two, which one signs would be a guess). Export the
+   new one as in (a), choosing the new certificate. Once the new certificate has passed a dry run, delete the old
+   certificate and its key from the login keychain in Keychain Access, so one is left.
+4. Replace the secrets `DEVELOPER_ID_P12_BASE64` and `DEVELOPER_ID_P12_PASSWORD` in the `release` environment, then do
+   (e) again.
+5. Run a dry run to prove the new certificate works before the next tag.
+
+An expired certificate drops out of `security find-identity -v` by itself, so a second one is only a problem while both
+are valid.
+
+## If a key leaks
+
+Act on the part that leaked, then replace its secrets. Don't wait to find out whether it was used.
+
+- **The certificate or its `.p12` (or the `.p12` password together with the file):** at developer.apple.com, go to
+  Certificates ▸ the Developer ID Application certificate ▸ Revoke. Then issue a new certificate as in "Renewing", do (a)
+  and (c) again, then (e), and run a dry run.
+- **The notary app-specific password (or it has stopped working):** at https://account.apple.com, go to Sign-In and
+  Security ▸ App-Specific Passwords and revoke `mdpreview-notary`. Then create a new one as in (b), replace
+  `NOTARY_PASSWORD` in the `release` environment, run the `store-credentials` command from (b), step 4, again on this
+  Mac, and run a dry run. Changing the Apple ID's main password revokes every app-specific password, so the same steps
+  apply after that. This is also what to do if `NOTARY_PASSWORD` ever shows in a log (the runner masks it, but a copy
+  elsewhere isn't masked) or if you doubt the single command line the runner uses (see "How secrets are handled"): the
+  password can do nothing but notarise, so revoking it ends the exposure.
+- **The tap's deploy key (`TAP_DEPLOY_KEY`):** the key can push to the tap, and what is in the tap is what users install.
+  Delete the key from `jaydenk/homebrew-tap` (Settings ▸ Deploy keys), look through the tap's commits for any you don't
+  recognise (every genuine commit is titled `mdpreview X.Y.Z`, made by the workflow), revert any you find, then make and
+  add a new key and replace the secret as in the end of (d).
+- **The temporary keychain's password:** it is made on the runner for each run and never leaves it, so there is nothing
+  to replace.
+
+After a revocation, check the repository's Actions history for runs you don't recognise.

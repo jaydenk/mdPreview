@@ -2,6 +2,30 @@
 
 mdPreview shows Markdown files as a rendered preview and lets you tick task list items in place, changing exactly one byte of the file. This repository holds the Swift core library (`MDPreviewCore`) and the terminal tool (`mdpreview`); the Mac app (`mdPreview.app`) is described under "Mac app" below.
 
+## Install
+
+mdPreview needs macOS 27 or later and an Apple silicon Mac. Each release is signed with a Developer ID certificate and notarised by Apple, so it opens without a Gatekeeper warning beyond macOS's usual first-open question for a downloaded app.
+
+### With Homebrew
+
+```sh
+brew install jaydenk/tap/mdpreview               # the terminal tool
+brew install --cask jaydenk/tap/mdpreview-app    # the Mac app
+```
+
+The formula and cask live in the tap [jaydenk/homebrew-tap](https://github.com/jaydenk/homebrew-tap), which each published release updates (`.github/workflows/tap.yml`, using `Scripts/tap-files.sh`; the tap's own README is `Packaging/homebrew/README.md`). Homebrew 6 and later load a third-party tap's files only once you trust them; installing by the full name above, which names the tap, trusts just that formula or cask. To remove the app along with its settings and saved state, run `brew uninstall --cask --zap mdpreview-app`.
+
+### Direct download
+
+Download from the [releases page](https://github.com/jaydenk/mdPreview/releases):
+
+- `mdPreview-<version>.dmg`: open it and drag `mdPreview.app` onto the Applications link.
+- `mdpreview-<version>-macos-arm64.tar.gz`: extract it and put `mdpreview` somewhere on your `PATH`, for example `/usr/local/bin`. It also holds the licence and the third-party notices. The terminal tool is notarised but cannot carry Apple's ticket with it, so the first run needs the Mac to be online.
+
+Each file has a `.sha256` file beside it; to check a download, run `shasum -a 256 -c <file>.sha256` in the folder holding both.
+
+The rest of this page is for building from source.
+
 ## What the core provides
 
 - Parse: turns Markdown into an immutable `Document` of blocks and inlines using the vendored md4c (`MarkdownParser`). Every block records the source line it starts on, and the document carries a headings outline with GitHub-style anchors that are unique within the document, plus every task-list item.
@@ -95,7 +119,7 @@ The Mac app is built from `App/project.yml` with XcodeGen, on top of the `MDPrev
 Scripts/build-app.sh debug      # or: release
 ```
 
-The script generates `App/mdPreview.xcodeproj` (git-ignored), builds with `xcodebuild` into `.build/app`, and prints the path of the app: `.build/app/Build/Products/Debug/mdPreview.app` (or `Release`). It is ad hoc signed; Developer ID signing and notarisation come later.
+The script generates `App/mdPreview.xcodeproj` (git-ignored), builds with `xcodebuild` into `.build/app`, and prints the path of the app: `.build/app/Build/Products/Debug/mdPreview.app` (or `Release`). It is ad hoc signed, which is for development: releases are signed with Developer ID and notarised (see "Releasing").
 
 The app opens Markdown files in document windows: a headings sidebar, a toolbar with task progress and Find, and the rendered page, where boxes can be ticked. With nothing to open it shows the Open panel. It has the usual Mac menu bar:
 
@@ -153,17 +177,6 @@ MDPREVIEW_APP_SUPPORT_DIR="$(mktemp -d)" .build/app/Build/Products/Debug/mdPrevi
 
 The `MDPDocumentBase` target is a few lines of Objective-C. It exists only to tell Swift that `NSDocument`'s `-init` runs off the main thread when documents are read concurrently, which the SDK does not declare.
 
-## Install with Homebrew
-
-Each published release updates the Homebrew tap [jaydenk/homebrew-tap](https://github.com/jaydenk/homebrew-tap) (`.github/workflows/tap.yml`, using `Scripts/tap-files.sh`; the tap's own README is `Packaging/homebrew/README.md`). Both need macOS 27 and an Apple silicon Mac.
-
-```sh
-brew install jaydenk/tap/mdpreview               # the terminal tool
-brew install --cask jaydenk/tap/mdpreview-app    # the Mac app
-```
-
-Homebrew 6 and later load a third-party tap's files only once you trust them; installing by the full name above trusts just that formula or cask.
-
 ## Build
 
 ```sh
@@ -197,11 +210,17 @@ This runs, in order: `Scripts/version.sh` (prints the version, and fails if the 
 
 GitHub runs the same script on every push and pull request (`.github/workflows/ci.yml`, on a hosted `xcode-27` runner). The composite action `.github/actions/setup-tools` selects the newest Xcode 27 on the runner and installs XcodeGen 2.49.0, checked against the SHA-256 that GitHub publishes for it.
 
-Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`: it checks that the tag is of that form and on `main`, checks the signing credentials, runs `Scripts/ci.sh`, then runs `Scripts/release.sh` and creates a **draft** GitHub release holding the DMG, the terminal tool's archive and a `.sha256` file for each; a person publishes it. A manual run of the workflow from `main` is a dry run: everything except the release, keeping only the signing report and the notary logs for 7 days. The job runs in the `release` environment, which holds the five signing secrets (`DEVELOPER_ID_P12_BASE64`, `DEVELOPER_ID_P12_PASSWORD`, `NOTARY_APPLE_ID`, `NOTARY_PASSWORD`, `NOTARY_TEAM_ID`). `.github/scripts/signing-material.sh` puts them in a temporary keychain for the run and removes it again (the .p12 and keychain passwords reach `security` on standard input, never as arguments; the notary password is the one exception, passed to `notarytool store-credentials --password`, which offers no other non-interactive way); `.github/scripts/check-release-ref.sh` refuses a tag that is malformed or not on `main`. `Scripts/test-release.sh` tests both with a throwaway certificate and a stubbed `notarytool`.
+Pushing a tag `vX.Y.Z` runs the release workflow instead; see "Releasing".
+
+## Releasing
+
+Pushing a tag `vX.Y.Z` (on `main`, matching `MARKETING_VERSION`) runs `.github/workflows/release.yml`: it checks the tag, checks the signing credentials, runs `Scripts/ci.sh`, then runs `Scripts/release.sh` to build, sign and notarise both tools and creates a **draft** GitHub release holding the DMG, the terminal tool's archive and a `.sha256` file for each. A person checks the draft against `docs/release-checklist.md` and publishes it, which updates the Homebrew tap. A manual run of the workflow from `main` is a dry run: everything except the release. `Scripts/release.sh` also runs at a desk, on this Mac, with `RELEASE_SKIP_NOTARY=1` to build without uploading anything to Apple.
+
+`docs/releasing.md` is the guide: the one-off setup (the Developer ID certificate, the notary password, the `release` and `tap` environments and their secrets), cutting a release, a dry run, running at a desk, renewing the certificate and what to do if a key leaks. The signing scripts are `.github/scripts/signing-material.sh` (a temporary keychain on the runner, removed afterwards) and `.github/scripts/check-release-ref.sh`; `Scripts/test-release.sh` tests them with a throwaway certificate and a stubbed `notarytool`.
 
 ## Version and changelog
 
-Both tools share one version. `MARKETING_VERSION` in `App/project.yml` is the source and the app's `Info.plist` reads it; `Arguments.version` in `Sources/MDPreviewTerminal/Arguments.swift` must be changed by hand to match, and `Scripts/version.sh` fails if it differs. `CHANGELOG.md` records changes in Keep a Changelog layout; `Scripts/changelog-section.sh <version> [--require-date]` prints one version's section (the release notes), and fails if it is missing or empty, or, with `--require-date`, if its heading has no `YYYY-MM-DD` date.
+Both tools share one version. `MARKETING_VERSION` in `App/project.yml` is the source and the app's `Info.plist` reads it; `Arguments.version` in `Sources/MDPreviewTerminal/Arguments.swift` must be changed by hand to match, and `Scripts/version.sh` fails if it differs. `CHANGELOG.md` records changes in Keep a Changelog layout; `Scripts/changelog-section.sh <version> [--require-date]` prints one version's section (the release notes), and fails if it is missing or empty, or, with `--require-date`, if its heading has no `YYYY-MM-DD` date. A release's heading takes its date when it is cut (see `docs/releasing.md`).
 
 ## Licence
 
