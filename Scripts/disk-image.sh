@@ -54,6 +54,15 @@ eject_image() {
     diskutil eject "$dev" >&2 || true
   done
   left=$(image_devices "$1") || { echo "error: couldn't list the attached disk images (hdiutil info)" >&2; return 1; }
+  # Something may still have a file on the volume open (Gatekeeper has just read the app). These images are only ever
+  # read, so nothing is lost by insisting; a refusal here would otherwise stop a release after its notary submissions.
+  if [[ -n "$left" ]]; then
+    for dev in $left; do
+      echo "  $dev would not eject; ejecting it with force" >&2
+      diskutil eject force "$dev" >&2 || true
+    done
+    left=$(image_devices "$1") || { echo "error: couldn't list the attached disk images (hdiutil info)" >&2; return 1; }
+  fi
   if [[ -n "$left" ]]; then
     echo "error: $1 is still attached as $(paste -sd ' ' - <<<"$left")" >&2
     return 1

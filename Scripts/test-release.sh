@@ -9,7 +9,15 @@ scripts="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=./release.sh
 source "$scripts/release.sh"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# release_test_images: detaches every disk image under the work folder, so a test stopped part-way (Ctrl-C in the soak,
+# a failed step between attach and detach) leaves nothing attached. Only images under the work folder are touched.
+release_test_images() {
+  local image
+  while IFS= read -r image; do
+    eject_image "$image" >/dev/null 2>&1 || echo "warning: $image is still attached" >&2
+  done < <(find "$work" -name '*.dmg' -type f 2>/dev/null)
+}
+trap 'release_test_images; rm -rf "$work"' EXIT
 failures=0
 
 # expect <wanted status> <text the output must contain, or ""> <case> <command...>
@@ -548,7 +556,7 @@ restore_search_list() {
     security list-keychains -d user -s "${paths[@]}"
   fi
 }
-trap 'restore_search_list; rm -rf "$work"' EXIT
+trap 'restore_search_list; release_test_images; rm -rf "$work"' EXIT
 sign_dir="$work/signing"
 mkdir -p "$sign_dir/bin"
 # A self-signed code-signing certificate named like Developer ID's, and its .p12 (a throwaway password, not a secret).
