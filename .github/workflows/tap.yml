@@ -1,14 +1,22 @@
 name: Update the Homebrew tap
 # When a release is published (a person does that, after the release checklist, on the draft the Release workflow made),
 # this writes the formula mdpreview and the cask mdpreview-app for it (Scripts/tap-files.sh) and pushes them to
-# jaydenk/homebrew-tap. Drafts and pre-releases never reach the tap.
+# jaydenk/homebrew-tap. Drafts and pre-releases never reach the tap, and a release older than the one the tap already
+# holds is left out.
+#
+# Which activity type: GitHub's webhook documentation for the release event says "published" is "A release, pre-release,
+# or draft of a release was published" (so it also fires for a pre-release), and "released" is "A release was published,
+# or a pre-release was changed to a release". So "released" alone fires exactly once when a non-pre-release release
+# becomes available, whether it was published straight from a draft or promoted from a pre-release later, and never for
+# a pre-release or a draft. ("published" would fire for the pre-release and "released" would then fire again on
+# promotion, which "published" alone would miss.) The job's own condition below stays as a second guard.
 #
 # The tap's deploy key lives in the environment "tap", apart from the signing material in "release", and only this job
 # is given it. Nothing from the event is written into a script: the release's tag name is untrusted text, so it is
 # passed in the environment and checked against vX.Y.Z before anything uses it.
 on:
   release:
-    types: [published]
+    types: [released]
 permissions:
   contents: read
 defaults:
@@ -106,6 +114,19 @@ jobs:
           printf '%s\n' "$TAP_DEPLOY_KEY" | ssh-add - 2> /dev/null
 
           git clone --quiet --depth 1 --branch main git@github.com:jaydenk/homebrew-tap.git "$RUNNER_TEMP/tap"
+          # A release published after a newer one (v0.1.0 after v0.2.0) must not put the tap back. The version the tap
+          # holds is the formula's own version line; a tap without a formula yet takes whatever comes first.
+          if [[ -f "$RUNNER_TEMP/tap/Formula/mdpreview.rb" ]]; then
+            held=$(sed -nE 's/^  version "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$RUNNER_TEMP/tap/Formula/mdpreview.rb")
+            if [[ -z "$held" ]]; then
+              echo "error: the tap's formula holds no version line" >&2
+              exit 1
+            fi
+            if [[ "$(Scripts/version-compare.sh "$VERSION" "$held")" == older ]]; then
+              echo "The tap holds mdpreview $held, newer than $VERSION; leaving it as it is."
+              exit 0
+            fi
+          fi
           cp -R "$RUNNER_TEMP/tap-files/." "$RUNNER_TEMP/tap/"
           cd "$RUNNER_TEMP/tap"
           git add --all

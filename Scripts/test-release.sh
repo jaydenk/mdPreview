@@ -664,6 +664,32 @@ else
   failures=$((failures + 1))
 fi
 
+echo "tap-files.sh MDP_DOWNLOAD_BASE refusals:" >&2
+for bad in 'file:///a"b' 'file:///a\b' 'file:///a#{version}b' $'file:///a\nb' $'file:///a\rb'; do
+  expect 1 "MDP_DOWNLOAD_BASE" "tap-files.sh: a download base with a quote, backslash, #{ or line break is refused ($(printf %q "$bad"))" \
+    env_call MDP_DOWNLOAD_BASE="$bad" "$tap_script" 0.1.0 "$dmg_digest" "$tool_digest" "$work/tap-bad-base"
+done
+if [[ ! -e "$work/tap-bad-base" ]]; then
+  echo "ok: tap-files.sh: a refused download base writes nothing" >&2
+else
+  echo "FAIL: tap-files.sh: a refused download base wrote files" >&2
+  failures=$((failures + 1))
+fi
+
+echo "version-compare.sh:" >&2
+compare="$scripts/version-compare.sh"
+expect 0 "newer" "version-compare.sh: 0.2.0 is newer than 0.1.0" "$compare" 0.2.0 0.1.0
+expect 0 "older" "version-compare.sh: 0.1.0 is older than 0.2.0" "$compare" 0.1.0 0.2.0
+expect 0 "same" "version-compare.sh: 0.1.0 is the same as 0.1.0" "$compare" 0.1.0 0.1.0
+expect 0 "newer" "version-compare.sh: 0.10.0 is newer than 0.9.0 (numbers, not text)" "$compare" 0.10.0 0.9.0
+expect 0 "older" "version-compare.sh: 0.9.0 is older than 0.10.0" "$compare" 0.9.0 0.10.0
+expect 0 "newer" "version-compare.sh: 1.0.0 is newer than 0.99.99" "$compare" 1.0.0 0.99.99
+expect 0 "newer" "version-compare.sh: 0.1.10 is newer than 0.1.9" "$compare" 0.1.10 0.1.9
+expect 0 "same" "version-compare.sh: 0.08.0 is the same as 0.8.0 (no octal)" "$compare" 0.08.0 0.8.0
+expect 1 "not a version" "version-compare.sh: a version that is not X.Y.Z is refused" "$compare" 0.1 0.1.0
+expect 1 "not a version" "version-compare.sh: an empty version is refused" "$compare" 0.1.0 ""
+expect 2 "usage" "version-compare.sh: one argument is a usage error" "$compare" 0.1.0
+
 # The Homebrew test installs the formula from a temporary tap on this machine's Homebrew, so it runs only on request:
 #   MDP_TEST_BREW=1 Scripts/test-release.sh
 # It needs the unnotarised artefacts Scripts/release.sh leaves with RELEASE_SKIP_NOTARY=1 in build/release (named
@@ -680,22 +706,26 @@ brew_lists() { local listed; listed=$("${@:2}" 2>/dev/null) || true; grep -qxF "
 # Homebrew's cache entries for anything named mdpreview (any case): the downloads, the links to them and half-finished ones.
 brew_cache_entries() { find "$(brew --cache)" -maxdepth 2 -iname '*mdpreview*' -not -path '*/api/*' 2>/dev/null | sort; }
 brew_developer_state() { git -C "$(brew --repository)" config --get homebrew.devcmdrun 2>/dev/null || echo false; }
+# Runs a command with its output on standard error; a failure says which command, and is the caller's to act on.
+must() { "$@" >&2 || { echo "error: failed: $*" >&2; return 1; }; }
 brew_tap_test() {
   # No automatic update, cleanup or removal of other formulae that nothing needs (uninstalling would otherwise
   # remove those too).
   export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_AUTOREMOVE=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_ANALYTICS=1
   local tap="$brew_test_tap" release="$scripts/../build/release" version served tool_sha dmg_sha tap_dir printed said
   local zeros; zeros=$(printf '0%.0s' {1..64})
-  version=$("$scripts/version.sh")
+  # This runs where errexit is off (expect calls it in a command substitution, in a || list), so every command that
+  # matters is checked by hand: "|| return 1" after each, and must for the Homebrew commands, which show their output.
+  version=$("$scripts/version.sh") || return 1
   if brew_lists "$tap" brew tap || brew_lists mdpreview brew list --formula || [[ -e "$(brew --prefix)/bin/mdpreview" ]]; then
     echo "error: the tap $tap, an installed mdpreview formula or $(brew --prefix)/bin/mdpreview exists; not touching it" >&2
     return 1
   fi
-  served="$work/brew-served"; mkdir -p "$served"
-  cp "$release/mdpreview-$version-macos-arm64-unnotarised.tar.gz" "$served/mdpreview-$version-macos-arm64.tar.gz"
-  cp "$release/mdPreview-$version-unnotarised.dmg" "$served/mdPreview-$version.dmg"
-  tool_sha=$(shasum -a 256 "$served/mdpreview-$version-macos-arm64.tar.gz" | cut -d' ' -f1)
-  dmg_sha=$(shasum -a 256 "$served/mdPreview-$version.dmg" | cut -d' ' -f1)
+  served="$work/brew-served"; mkdir -p "$served" || return 1
+  cp "$release/mdpreview-$version-macos-arm64-unnotarised.tar.gz" "$served/mdpreview-$version-macos-arm64.tar.gz" || return 1
+  cp "$release/mdPreview-$version-unnotarised.dmg" "$served/mdPreview-$version.dmg" || return 1
+  tool_sha=$(shasum -a 256 "$served/mdpreview-$version-macos-arm64.tar.gz" | cut -d' ' -f1) || return 1
+  dmg_sha=$(shasum -a 256 "$served/mdPreview-$version.dmg" | cut -d' ' -f1) || return 1
   export MDP_DOWNLOAD_BASE="file://$served"
 
   # Registered before anything is created, so a failure at any point removes whatever exists by then.
@@ -703,36 +733,36 @@ brew_tap_test() {
   brew_cache_before="$work/brew-cache-before"
   brew_cache_entries >"$brew_cache_before"
   trap brew_tap_cleanup EXIT
-  brew tap-new --no-git "$tap" >&2
-  tap_dir=$(brew --repository "$tap")
+  must brew tap-new --no-git "$tap" || return 1
+  tap_dir=$(brew --repository "$tap") || return 1
   # Homebrew 7 loads a non-official tap's files only once they are trusted (docs.brew.sh/Tap-Trust).
-  brew trust --formula "$tap/mdpreview" >&2
-  brew trust --cask "$tap/mdpreview-app" >&2
+  must brew trust --formula "$tap/mdpreview" || return 1
+  must brew trust --cask "$tap/mdpreview-app" || return 1
 
   echo "-- a wrong checksum makes brew fetch fail, on the checksum" >&2
-  "$tap_script" "$version" "$dmg_sha" "$zeros" "$tap_dir" 2>/dev/null
+  "$tap_script" "$version" "$dmg_sha" "$zeros" "$tap_dir" 2>/dev/null || return 1
   if said=$(brew fetch --formula --force "$tap/mdpreview" 2>&1); then echo "error: the formula with a wrong checksum was fetched" >&2; return 1; fi
   [[ "$said" == *"reports different checksum"* ]] || { echo "error: the formula failed, but not on its checksum: $said" >&2; return 1; }
   echo "the formula: refused on its checksum" >&2
-  "$tap_script" "$version" "$zeros" "$tool_sha" "$tap_dir" 2>/dev/null
+  "$tap_script" "$version" "$zeros" "$tool_sha" "$tap_dir" 2>/dev/null || return 1
   if said=$(brew fetch --cask --force "$tap/mdpreview-app" 2>&1); then echo "error: the cask with a wrong checksum was fetched" >&2; return 1; fi
   [[ "$said" == *"reports different checksum"* ]] || { echo "error: the cask failed, but not on its checksum: $said" >&2; return 1; }
   echo "the cask: refused on its checksum" >&2
 
   echo "-- the right checksums fetch, and style and audit report nothing" >&2
-  "$tap_script" "$version" "$dmg_sha" "$tool_sha" "$tap_dir" 2>/dev/null
-  brew fetch --formula --force "$tap/mdpreview" >&2
-  brew fetch --cask --force "$tap/mdpreview-app" >&2
-  brew style "$tap_dir/Formula/mdpreview.rb" "$tap_dir/Casks/mdpreview-app.rb" >&2
-  brew audit --strict --formula "$tap/mdpreview" >&2
-  brew audit --strict --cask "$tap/mdpreview-app" >&2
+  "$tap_script" "$version" "$dmg_sha" "$tool_sha" "$tap_dir" 2>/dev/null || return 1
+  must brew fetch --formula --force "$tap/mdpreview" || return 1
+  must brew fetch --cask --force "$tap/mdpreview-app" || return 1
+  must brew style "$tap_dir/Formula/mdpreview.rb" "$tap_dir/Casks/mdpreview-app.rb" || return 1
+  must brew audit --strict --formula "$tap/mdpreview" || return 1
+  must brew audit --strict --cask "$tap/mdpreview-app" || return 1
 
   echo "-- the formula installs, and the tool prints its version" >&2
-  brew install --formula "$tap/mdpreview" >&2
-  printed=$("$(brew --prefix)/bin/mdpreview" --version)
+  must brew install --formula "$tap/mdpreview" || return 1
+  printed=$("$(brew --prefix)/bin/mdpreview" --version) || return 1
   [[ "$printed" == *"$version"* ]] || { echo "error: mdpreview --version printed '$printed', not $version" >&2; return 1; }
   echo "mdpreview --version printed: $printed" >&2
-  brew test "$tap/mdpreview" >&2
+  must brew test "$tap/mdpreview" || return 1
 }
 # Removes the installed formula, the trust, the temporary tap and the downloads cached for them, turns developer mode
 # off again if it was off, and says what it did. Runs as the exit trap of brew_tap_test's subshell.

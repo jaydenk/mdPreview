@@ -4,8 +4,9 @@
 # checksums come from the release; the checksums are the 64 hex digits in the release's .sha256 files.
 # Usage: Scripts/tap-files.sh <version> <dmg-sha256> <tool-sha256> <out-dir>
 # Downloads come from the release at https://github.com/jaydenk/mdPreview/releases/download/v<version>/. For tests,
-# MDP_DOWNLOAD_BASE replaces that folder's address (for example a file:// address). MDP_ROOT overrides the repository
-# root.
+# MDP_DOWNLOAD_BASE replaces that folder's address (for example a file:// address); it is for tests only, the workflow
+# never sets it, and the script refuses a value that could break out of the Ruby string it is written into. MDP_ROOT
+# overrides the repository root.
 set -euo pipefail
 
 if [[ $# -ne 4 ]]; then
@@ -27,6 +28,12 @@ readme="$root/Packaging/homebrew/README.md"
 repository="https://github.com/jaydenk/mdPreview"
 # shellcheck disable=SC2016 # #{version} is Ruby's, for the generated file
 base='https://github.com/jaydenk/mdPreview/releases/download/v#{version}'
+# shellcheck disable=SC1003 # the backslash pattern is a literal backslash, not an escaped quote
+case "${MDP_DOWNLOAD_BASE:-}" in
+  *'"'* | *'\'* | *'#{'* | *$'\n'* | *$'\r'*)
+    echo "error: MDP_DOWNLOAD_BASE must not hold a double quote, a backslash, #{ or a line break" >&2
+    exit 1 ;;
+esac
 base="${MDP_DOWNLOAD_BASE:-$base}"
 base="${base%/}"
 # A formula's url is read before its version is known, so it carries the version itself (and the version is stated,
