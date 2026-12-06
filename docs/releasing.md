@@ -6,9 +6,10 @@ publishing updates the Homebrew tap. This page covers the one-off setup that let
 how to try the pipeline without releasing, how to run the same script on this Mac, and what to do when the certificate
 expires or a key leaks.
 
-The commands on this page are written for Bash, which this Mac's login shell (fish) doesn't read the same way. Where a
-block sets a variable or runs several lines together, the step says to start `bash` first (type `bash`, run the block,
-then `exit`); every other command is a single plain command that runs the same in either shell.
+The commands on this page are written for Bash, which this Mac's login shell (fish) doesn't read the same way. One
+block needs Bash: the one that makes the tap's repository in (d), which runs several lines together and says to start
+`bash` first (type `bash`, run the block, then `exit`). Every other command is a single plain command that runs the same
+in either shell.
 
 Nothing on this page has been seen to work end to end yet: the first dry run, the first desk run and the first tag are
 still to come. "What a dry run cannot prove" lists what each of them will settle.
@@ -60,15 +61,19 @@ so GitHub can sign. (To issue a new certificate instead, see "Renewing".)
 
 1. Run `security find-identity -v -p codesigning`. A line like `Developer ID Application: … (X72LEXP4DY)` must be listed,
    once. `Scripts/release.sh` refuses to run if the keychain search list holds none, or two.
-2. Make a folder for the secrets that iCloud doesn't sync and Time Machine skips. Desktop and Documents may be synced to
-   iCloud, which would upload the signing key and keep it after you delete the file, and the repository's folder must
-   never hold it. Run:
+2. Make a folder for the secrets that iCloud doesn't sync and Time Machine doesn't back up. Desktop and Documents may be
+   synced to iCloud, which would upload the signing key and keep it after you delete the file, and the repository's
+   folder must never hold it. Run:
 
    ```sh
    mkdir -m 700 /tmp/mdpreview-secrets
+   tmutil isexcluded /tmp/mdpreview-secrets
    ```
 
-   (`/tmp` is cleared at a restart. If the folder exists already, a step was left half done: do (e) first.)
+   The second command must print `[Excluded]` before the folder's path: Time Machine won't back it up. (It did on macOS
+   27.2 when this was written.) If it prints `[Included]`, run `tmutil addexclusion /tmp/mdpreview-secrets` and check
+   again before putting anything in the folder. `/tmp` is cleared at a restart. If the folder exists already, a step was
+   left half done: do (e) first.
 3. In Keychain Access, select the login keychain and the My Certificates category. Expand the Developer ID Application
    certificate so its private key shows underneath, select the certificate (not the key), and choose File ▸ Export
    Items. In the save panel, press Shift-Command-G (Go to Folder), type `/tmp/mdpreview-secrets` and press Return, name
@@ -94,10 +99,10 @@ that can do nothing but this and can be revoked on its own.
 3. Copy it into your password manager straight away. Don't paste it into a terminal command line, a chat or a
    document. Apple can't show it again, but you can make a new one at any time.
 4. Store it for this Mac, so the script can notarise here. Run this, with the Apple ID's email address in place of
-   `<Apple ID email>`:
+   `APPLE_ID_EMAIL`:
 
    ```sh
-   xcrun notarytool store-credentials mdpreview-notary --apple-id <Apple ID email> --team-id X72LEXP4DY
+   xcrun notarytool store-credentials mdpreview-notary --apple-id APPLE_ID_EMAIL --team-id X72LEXP4DY
    ```
 
    Leave out `--password`. With the Apple ID and team given, `notarytool` asks for the app-specific password at a secure
@@ -151,6 +156,28 @@ dry run) runs from a branch.
      `v*`, with Restrict creations, Restrict updates and Restrict deletions turned on and the Repository admin
      role in its bypass list, so no one else with write access can push or move a release tag.
 
+4. Turn on immutable releases, so a published release's files can't be swapped. Without it, anyone with write access
+   can replace a published release's DMG or archive together with its `.sha256` file; Homebrew users are protected by
+   the tap's own checksum, people who download from the release page are not. On GitHub, open `jaydenk/mdPreview` ▸
+   Settings, scroll to Releases and select Enable release immutability. What GitHub's documentation ("Immutable
+   releases" and "Preventing changes to your releases") says it does:
+   - It applies only to releases published after it is turned on.
+   - Once a release is published, its tag can't be moved and its assets can't be changed or deleted. Its title, notes
+     and pre-release or latest status can still be edited.
+   - If an immutable release is deleted, its tag can be deleted, but the same tag name can't be used again.
+   - It recommends attaching the assets to a draft and then publishing, which is what the Release workflow does. It
+     says nothing more about drafts, so it doesn't say whether deleting a draft (as "Cutting a release" does when a
+     draft fails) keeps its tag name from being used again. If GitHub refuses a tag name after a deleted draft, release
+     the next patch version instead.
+
+   Check it (this reads the setting and changes nothing):
+
+   ```sh
+   gh api repos/jaydenk/mdPreview/immutable-releases
+   ```
+
+   It must print `"enabled":true`. (GitHub's REST documentation says a 404 here also means it is off.)
+
 ### d. The tap, its deploy key and the `tap` environment
 
 Homebrew installs from a tap: the public repository `jaydenk/homebrew-tap`. The Update the Homebrew tap workflow
@@ -160,12 +187,14 @@ is later promoted). If the tap already holds a newer version, it leaves the tap 
 in with a deploy key: an SSH key that can reach that one repository and nothing else, kept in its own environment so the
 signing secrets are never in the same job.
 
-This part is not done yet. These steps record what is to exist; when they are done, run the check at the end.
+All of this exists: it was set up on 2026-12-06. Check it with the commands in step 5; steps 1 to 4 say how each part
+was made, should it ever need making again.
 
-1. **The repository.** Create the public repository `jaydenk/homebrew-tap` with a `main` branch holding a README and
-   the two folders `Formula/` and `Casks/`. Git doesn't keep empty folders, so each holds a placeholder file. The README
-   is `Packaging/homebrew/README.md` from this repository. Start `bash`, run this block in one go (it works in a new
-   scratch folder outside the checkout), then `exit`:
+1. **The repository.** The public repository `jaydenk/homebrew-tap` has a `main` branch holding a README (a copy of
+   `Packaging/homebrew/README.md` from this repository) and the two folders `Formula/` and `Casks/`, each with a
+   placeholder file because Git doesn't keep empty folders. The workflow clones `main`, so it must exist before a
+   release is published. To make it again: start `bash`, run this block in one go (it works in a new scratch folder
+   outside the checkout), then `exit`:
 
    ```sh
    cd "$(mktemp -d)"
@@ -178,12 +207,12 @@ This part is not done yet. These steps record what is to exist; when they are do
    git push -u origin main
    ```
 
-   Replace `/path/to/md-preview` with this repository's folder. The workflow clones `main`, so it must exist before the
-   first publish.
+   Replace `/path/to/md-preview` with this repository's folder.
 
-2. **The deploy key.** Make a new key in the same unsynced folder as in (a), with no passphrase (a passphrase would only be
-   one more secret the workflow cannot type), and add its public half to the tap with write access. These are plain
-   commands, with no variable, so any shell runs them (the first fails harmlessly if the folder exists from (a)):
+2. **The deploy key.** The tap has one deploy key, titled `mdPreview release workflow`, with write access. It is an
+   ed25519 key with no passphrase (a passphrase would only be one more secret the workflow cannot type). A deploy key
+   is accepted by one repository only, so it can't be reused elsewhere. To make a new one, in the same unsynced folder
+   as in (a) (these are plain commands, so any shell runs them; the first fails harmlessly if the folder exists):
 
    ```sh
    mkdir -m 700 /tmp/mdpreview-secrets
@@ -191,41 +220,55 @@ This part is not done yet. These steps record what is to exist; when they are do
    gh repo deploy-key add /tmp/mdpreview-secrets/tap-deploy-key.pub --repo jaydenk/homebrew-tap --allow-write --title "mdPreview release workflow"
    ```
 
-   A deploy key is accepted by one repository only, so a key used
-   here can't be reused elsewhere.
+3. **The environment.** `jaydenk/mdPreview` has an environment `tap` whose deployment branches and tags are limited to
+   the tag rule `v*`: a run triggered by a published release runs from the release's tag (`refs/tags/vX.Y.Z`), so the
+   rule admits it and nothing else. (Settings ▸ Environments ▸ New environment makes one; choose selected branches and
+   tags under Deployment branches and tags and add the tag rule.) The rule hasn't been seen to admit a real run yet; if
+   the first publish's tap run is refused by the environment, it is the first thing to check.
 
-3. **The environment.** On `jaydenk/mdPreview`, go to Settings ▸ Environments ▸ New environment and name it `tap`. Under
-   Deployment branches and tags, choose selected branches and tags and add a tag rule `v*`: a run triggered by a
-   published release runs from the release's tag (`refs/tags/vX.Y.Z`), so a `v*` tag rule admits it and nothing else.
-   This restriction hasn't been seen to work yet; if the first publish's tap run is refused by the environment, this
-   rule is the first thing to check.
+4. **The secret.** The environment `tap` holds the deploy key's private half as `TAP_DEPLOY_KEY`, and the key files were
+   deleted afterwards: the secret is the only copy, and a lost key is replaced as below, not recovered. To set it from a
+   new key, either of these works. The first reads the file straight into the secret, so the key passes through no
+   clipboard:
 
-4. **The secret.** Put the private key on the clipboard with `pbcopy < /tmp/mdpreview-secrets/tap-deploy-key`, then paste
-   it into a new environment secret named `TAP_DEPLOY_KEY` in `tap` (Settings ▸ Environments ▸ `tap` ▸ Add environment
-   secret). The key's own trailing line break is kept, and is wanted: the workflow adds one anyway. Then do (e) to delete the
-   key files. The secret is the only copy; a lost key is replaced as in "If a key leaks",
-   not recovered.
+   ```sh
+   gh secret set TAP_DEPLOY_KEY --env tap --repo jaydenk/mdPreview < /tmp/mdpreview-secrets/tap-deploy-key
+   ```
+
+   Or put it on the clipboard with `pbcopy < /tmp/mdpreview-secrets/tap-deploy-key` and paste it into the secret
+   (Settings ▸ Environments ▸ `tap` ▸ the secret, or Add environment secret). Either way the key's own trailing line
+   break is kept, which is harmless: the workflow adds one anyway. Then do (e) to delete the key files.
 
 5. **Check.**
 
    ```sh
    gh repo view jaydenk/homebrew-tap --json visibility,defaultBranchRef --jq '.visibility, .defaultBranchRef.name'
-   gh repo deploy-key list --repo jaydenk/homebrew-tap --json title,readOnly
+   gh api repos/jaydenk/homebrew-tap/keys --jq '.[] | {title, read_only}'
+   gh api repos/jaydenk/mdPreview/environments/tap/deployment-branch-policies --jq '.branch_policies[] | {name,type}'
    gh secret list --env tap --repo jaydenk/mdPreview
    ```
 
-   These must show `PUBLIC` and `main`; one deploy key titled `mdPreview release workflow` with `"readOnly":false`; and
-   `TAP_DEPLOY_KEY`. Nothing here proves the key can push: only a published release does that (see "What a dry run cannot
-   prove").
+   These must show `PUBLIC` and `main`; one line, `{"read_only":false,"title":"mdPreview release workflow"}`; one
+   line, `{"name":"v*","type":"tag"}`; and `TAP_DEPLOY_KEY`. Nothing here proves the key can push: only a published
+   release does that (see "What a dry run cannot prove").
 
-To replace the key (it leaked, or you want a new one), do steps 2 to 5 again with a new key, after deleting the old one
-from the tap's Settings ▸ Deploy keys, and replace the secret's value instead of adding a new secret.
+To replace the key (it leaked, or you want a new one), delete the old one from the tap's Settings ▸ Deploy keys, then do
+steps 2, 4 and 5 with a new key (`gh secret set` replaces the secret's value; on GitHub, edit the existing secret rather
+than adding a new one), and do (e).
 
 ### e. Clean up
 
-1. Delete the secrets folder, which holds `DeveloperID.p12` and the tap's deploy key, and anywhere else you saved either:
-   `rm -rf /tmp/mdpreview-secrets`. Empty the Trash, and clear the clipboard (copy any harmless text). The certificate and its private key stay in your login keychain, which is what desk runs
-   use.
+1. Delete the secrets folder, which holds `DeveloperID.p12` and the tap's deploy key:
+
+   ```sh
+   rm -rf /tmp/mdpreview-secrets
+   ls /tmp/mdpreview-secrets
+   ```
+
+   The second command must say `No such file or directory`. (`rm` deletes outright; nothing goes to the Trash.) If you
+   saved either file anywhere else, delete it there too, and empty the Trash if you deleted it in Finder. Then clear the
+   clipboard (copy any harmless text). The certificate and its private key stay in your login keychain, which is what
+   desk runs use.
 2. Keep the `.p12` password and the app-specific password in your password manager, so a lost secret can be replaced
    without issuing a new certificate. Apple can't show an app-specific password again, but a new one can be made at
    any time.
@@ -261,14 +304,28 @@ from the tap's Settings ▸ Deploy keys, and replace the secret's value instead 
    (the app, the DMG, the terminal tool), and each wait is limited to 25 minutes; the archive is limited to 20 minutes
    and the whole job to 90. If a limit is reached the job fails with a message saying which, and re-running the job
    starts again from the beginning, submitting again.
+
+   If the job fails in its last step, "Create the draft release", after the draft was made (an asset's upload failed,
+   say), a re-run would submit three more times to Apple and then fail with "already exists". Delete the draft first,
+   keeping the tag, then re-run the job:
+
+   ```sh
+   gh release delete vX.Y.Z --yes --repo jaydenk/mdPreview
+   ```
+
+   (Without `--cleanup-tag`, `gh release delete` leaves the tag alone.)
 7. Before starting the checklist, open the draft's page in a private browser window (signed out of GitHub) and check
    that neither the draft nor its assets can be seen.
 8. Work through [docs/release-checklist.md](release-checklist.md) on the draft's files. If every step before
    "Publish" passes, publish the draft as a **normal release**, not a pre-release: leave "Set as a pre-release"
    unticked and "Set as the latest release" ticked. The first release, 0.1.0, is published this way too. The Update the
-   Homebrew tap workflow skips drafts and pre-releases, so a pre-release never reaches the tap.
+   Homebrew tap workflow skips drafts and pre-releases, so a pre-release never reaches the tap. With immutable releases
+   on (setup (c), step 4), publishing is final for the files: the tag can't be moved and the DMG, the archive and their
+   `.sha256` files can't be changed or deleted, and deleting the release doesn't free the tag name. A mistake found
+   after publishing is fixed with a new version.
 9. Finish the checklist's last part, the two `brew install` commands, once the tap workflow has run (Actions ▸ Update the
-   Homebrew tap; the tap then holds a commit titled `mdpreview X.Y.Z`).
+   Homebrew tap; the tap then holds a commit titled `mdpreview X.Y.Z`, authored by `mdPreview release` with the
+   github-actions[bot] email address `41898282+github-actions[bot]@users.noreply.github.com`).
 
 If the draft fails the checklist, delete the draft and its tag, fix the problem, merge and tag again:
 
@@ -489,8 +546,11 @@ Act on the part that leaked, then replace its secrets. Don't wait to find out wh
   password can do nothing but notarise, so revoking it ends the exposure.
 - **The tap's deploy key (`TAP_DEPLOY_KEY`):** the key can push to the tap, and what is in the tap is what users install.
   Delete the key from `jaydenk/homebrew-tap` (Settings ▸ Deploy keys), look through the tap's commits for any you don't
-  recognise (every genuine commit is titled `mdpreview X.Y.Z`, made by the workflow), revert any you find, then make and
-  add a new key and replace the secret as in the end of (d).
+  recognise, revert any you find, then make and add a new key and replace the secret as in the end of (d). Every genuine
+  commit is titled `mdpreview X.Y.Z` and authored by `mdPreview release` with the github-actions[bot] email address
+  (`41898282+github-actions[bot]@users.noreply.github.com`); check the author as well as the title. Both are set by
+  the workflow, and anyone holding the key could copy them, so a commit you can't match to a published release is
+  suspect even when they look right.
 - **The temporary keychain's password:** it is made on the runner for each run and never leaves it, so there is nothing
   to replace.
 

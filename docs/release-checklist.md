@@ -55,12 +55,13 @@ Ticking changes this file, so work on a copy.
 ## Publish
 
 - [ ] Every item above is ticked, and the draft's page was checked in a private browser window → neither the draft nor its assets could be seen while signed out.
+- [ ] Run `gh api repos/jaydenk/mdPreview/immutable-releases` → it prints `"enabled":true`, so the release's tag and files can't be changed once it is published (setup (c), step 4, in [Releasing](releasing.md)). If it doesn't, turn it on before publishing: it applies only to releases published after it is on.
 - [ ] Publish the draft on GitHub as a normal release, not a pre-release (leave "Set as a pre-release" unticked) → it shows as the latest release, and the Actions tab shows the Update the Homebrew tap workflow running.
 
 ## After publishing
 
 On the same Mac. The tap is only updated by publishing, so this section cannot be done on the draft. Wait for the Update
-the Homebrew tap run to finish (a green run, and a commit titled `mdpreview <version>` in `jaydenk/homebrew-tap`).
+the Homebrew tap run to finish (a green run, and a commit titled `mdpreview <version>` in `jaydenk/homebrew-tap`, authored by `mdPreview release` with the email address `41898282+github-actions[bot]@users.noreply.github.com`).
 
 - [ ] Move the app you installed from the DMG to the Trash, and delete the extracted terminal tool's folder → neither is left, so Homebrew has nothing to collide with.
 - [ ] Run `brew install jaydenk/tap/mdpreview` → it downloads the archive from the release, installs it, and finishes without an error. Since Homebrew 6.0.0 a third-party tap must be trusted, and Homebrew's documentation says installing a fully qualified name trusts just that item, so note whether it asks anything more than that (it shouldn't).

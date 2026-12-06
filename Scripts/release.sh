@@ -109,7 +109,7 @@ refuse_unless_tag_matches() {
 refuse_unless_notary_profile() {
   local said
   if ! said=$(xcrun notarytool history "${notary_auth[@]}" 2>&1 >/dev/null); then
-    echo "error: the notarytool keychain profile $NOTARY_PROFILE doesn't work; set it up with: xcrun notarytool store-credentials $NOTARY_PROFILE --apple-id <Apple ID> --team-id $TEAM" >&2
+    echo "error: the notarytool keychain profile $NOTARY_PROFILE doesn't work; set it up with: xcrun notarytool store-credentials $NOTARY_PROFILE --apple-id APPLE_ID_EMAIL --team-id $TEAM" >&2
     # shellcheck disable=SC2001 # a per-line prefix is not a plain substitution
     [[ -z "$said" ]] || sed 's/^/  notarytool: /' <<<"$said" >&2
     exit 1
