@@ -499,6 +499,7 @@ exec /usr/bin/security "$@"
 WRAPPER
 chmod +x "$sign_dir/bin/security"
 # A second certificate file whose password holds a space, double quotes, a backslash, a percent sign and more.
+# shellcheck disable=SC2016 # the characters are meant literally
 odd_password='odd pa"ss wor\d %s %d '"'"'q'"'"' $x `y` #z;'
 P12PW="$odd_password" /usr/bin/openssl pkcs12 -export -inkey "$sign_dir/key.pem" -in "$sign_dir/cert.pem" \
   -passout env:P12PW -out "$sign_dir/odd.p12" 2>/dev/null
