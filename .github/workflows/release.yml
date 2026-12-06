@@ -38,7 +38,7 @@ jobs:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          # The build number is the number of commits, and the tag check needs main's history.
+          # The tag check needs main's history. (The build number is the constant CURRENT_PROJECT_VERSION in App/project.yml, not a count of commits.)
           fetch-depth: 0
           # The job's token can write releases; it isn't left in .git/config for ci.sh and release.sh to find. The
           # repository is public, so nothing here needs it, and gh is given it on the one step that does.

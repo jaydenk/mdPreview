@@ -63,13 +63,14 @@ On the same Mac. The tap is only updated by publishing, so this section cannot b
 the Homebrew tap run to finish (a green run, and a commit titled `mdpreview <version>` in `jaydenk/homebrew-tap`).
 
 - [ ] Move the app you installed from the DMG to the Trash, and delete the extracted terminal tool's folder → neither is left, so Homebrew has nothing to collide with.
-- [ ] Run `brew install jaydenk/tap/mdpreview` → it downloads the archive from the release, installs it, and finishes without an error. Naming the tap in the command is enough for Homebrew 6 and later; it asks nothing more.
+- [ ] Run `brew install jaydenk/tap/mdpreview` → it downloads the archive from the release, installs it, and finishes without an error. Since Homebrew 6.0.0 a third-party tap must be trusted, and Homebrew's documentation says installing a fully qualified name trusts just that item, so note whether it asks anything more than that (it shouldn't).
 - [ ] Run `mdpreview --version` → it prints `mdpreview <version>`, with no Gatekeeper block.
 - [ ] Run `brew install --cask jaydenk/tap/mdpreview-app` → it installs `mdPreview.app` into `/Applications` without an error.
 - [ ] Open mdPreview from `/Applications` and open `~/Desktop/release-check/tick.md` → it opens with no warning beyond the ordinary first-open question, and shows the file.
 - [ ] Run `brew uninstall mdpreview` → it finishes, and `command -v mdpreview` prints nothing.
 - [ ] Quit mdPreview, then run `brew uninstall --cask --zap mdpreview-app` → it finishes, and `/Applications/mdPreview.app` is gone.
 - [ ] Run `ls ~/Library/Application\ Support/mdPreview ~/Library/Preferences/io.github.jaydenk.mdPreview.plist` → both report `No such file or directory`: the app's state is removed along with it.
+- [ ] Run `ls ~/Library/Saved\ Application\ State/io.github.jaydenk.mdPreview.savedState` → it reports `No such file or directory` too (the cask's third zap path).
 
 ## If the draft fails
 

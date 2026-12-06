@@ -6,6 +6,8 @@ mdPreview shows Markdown files as a rendered preview and lets you tick task list
 
 mdPreview needs macOS 27 or later and an Apple silicon Mac. Each release is signed with a Developer ID certificate and notarised by Apple, so it opens without a Gatekeeper warning beyond macOS's usual first-open question for a downloaded app.
 
+The first release, 0.1.0, is not out yet; these commands and downloads work from then.
+
 ### With Homebrew
 
 ```sh
@@ -13,7 +15,7 @@ brew install jaydenk/tap/mdpreview               # the terminal tool
 brew install --cask jaydenk/tap/mdpreview-app    # the Mac app
 ```
 
-The formula and cask live in the tap [jaydenk/homebrew-tap](https://github.com/jaydenk/homebrew-tap), which each published release updates (`.github/workflows/tap.yml`, using `Scripts/tap-files.sh`; the tap's own README is `Packaging/homebrew/README.md`). Homebrew 6 and later load a third-party tap's files only once you trust them; installing by the full name above, which names the tap, trusts just that formula or cask. To remove the app along with its settings and saved state, run `brew uninstall --cask --zap mdpreview-app`.
+The formula and cask live in the tap [jaydenk/homebrew-tap](https://github.com/jaydenk/homebrew-tap), which each published release updates (`.github/workflows/tap.yml`, using `Scripts/tap-files.sh`; the tap's own README is `Packaging/homebrew/README.md`). Homebrew 6.0.0 and later load a third-party tap's files only once you trust them; installing by the full name above, which names the tap, trusts just that formula or cask. To remove the app along with its settings and saved state, run `brew uninstall --cask --zap mdpreview-app`.
 
 ### Direct download
 

@@ -6,6 +6,10 @@ publishing updates the Homebrew tap. This page covers the one-off setup that let
 how to try the pipeline without releasing, how to run the same script on this Mac, and what to do when the certificate
 expires or a key leaks.
 
+The commands on this page are written for Bash, which this Mac's login shell (fish) doesn't read the same way. Where a
+block sets a variable or runs several lines together, the step says to start `bash` first (type `bash`, run the block,
+then `exit`); every other command is a single plain command that runs the same in either shell.
+
 Nothing on this page has been seen to work end to end yet: the first dry run, the first desk run and the first tag are
 still to come. "What a dry run cannot prove" lists what each of them will settle.
 
@@ -56,13 +60,28 @@ so GitHub can sign. (To issue a new certificate instead, see "Renewing".)
 
 1. Run `security find-identity -v -p codesigning`. A line like `Developer ID Application: … (X72LEXP4DY)` must be listed,
    once. `Scripts/release.sh` refuses to run if the keychain search list holds none, or two.
-2. In Keychain Access, select the login keychain and the My Certificates category. Expand the Developer ID Application
+2. Make a folder for the secrets that iCloud doesn't sync and Time Machine skips. Desktop and Documents may be synced to
+   iCloud, which would upload the signing key and keep it after you delete the file, and the repository's folder must
+   never hold it. Run:
+
+   ```sh
+   mkdir -m 700 /tmp/mdpreview-secrets
+   ```
+
+   (`/tmp` is cleared at a restart. If the folder exists already, a step was left half done: do (e) first.)
+3. In Keychain Access, select the login keychain and the My Certificates category. Expand the Developer ID Application
    certificate so its private key shows underneath, select the certificate (not the key), and choose File ▸ Export
-   Items. Save it as `DeveloperID.p12` in `~/Desktop` (never inside the repository's folder), in the `.p12` format.
-3. When asked for a password, use a new random one: run `openssl rand -base64 24 | pbcopy`, which puts it on the
-   clipboard without printing it, then paste it into Keychain Access's export dialog and into your password manager
-   straight away. The pipeline needs it later as `DEVELOPER_ID_P12_PASSWORD`.
-4. macOS may then ask for the login keychain's password to allow the export. That is your Mac's login password, not
+   Items. In the save panel, press Shift-Command-G (Go to Folder), type `/tmp/mdpreview-secrets` and press Return, name
+   the file `DeveloperID.p12`, and choose the Personal Information Exchange (.p12) format.
+4. When asked for a password, use a new random one: run the command below, which puts it on the clipboard without
+   printing it (and without a trailing line break, which the pipeline refuses), then paste it into Keychain Access's
+   export dialog and into your password manager straight away. The pipeline needs it later as
+   `DEVELOPER_ID_P12_PASSWORD`.
+
+   ```sh
+   openssl rand -base64 24 | tr -d '\n' | pbcopy
+   ```
+5. macOS may then ask for the login keychain's password to allow the export. That is your Mac's login password, not
    the new one.
 
 ### b. The notary password
@@ -106,14 +125,14 @@ Settings ▸ Environments ▸ `release` ▸ Deployment branches and tags.) `main
 dry run) runs from a branch.
 
 1. Under the environment's secrets (Settings ▸ Environments ▸ `release` ▸ Add environment secret), add these five,
-   one at a time. For the `.p12`, put its base64 on the clipboard with `base64 -i ~/Desktop/DeveloperID.p12 | pbcopy`,
-   then paste it into the secret's value. For the passwords, copy them from your password manager. Don't paste any
+   one at a time. For the `.p12`, put its base64 on the clipboard with `base64 -i /tmp/mdpreview-secrets/DeveloperID.p12 | pbcopy`,
+   then paste it into the secret's value (a trailing line break there is harmless: the pipeline's decoder ignores it). For the passwords, copy them from your password manager. Don't paste any
    secret into a terminal command line, a chat or a document.
 
    | Secret | Value |
    | --- | --- |
    | `DEVELOPER_ID_P12_BASE64` | `base64 -i` of `DeveloperID.p12`, from (a) |
-   | `DEVELOPER_ID_P12_PASSWORD` | The password chosen in (a), step 3, with no line break in it (the pipeline refuses one) |
+   | `DEVELOPER_ID_P12_PASSWORD` | The password chosen in (a), step 4, with no line break in it (the pipeline refuses one) |
    | `NOTARY_APPLE_ID` | The Apple ID's email address, from (b) |
    | `NOTARY_PASSWORD` | The app-specific password from (b) |
    | `NOTARY_TEAM_ID` | `X72LEXP4DY` |
@@ -145,7 +164,8 @@ This part is not done yet. These steps record what is to exist; when they are do
 
 1. **The repository.** Create the public repository `jaydenk/homebrew-tap` with a `main` branch holding a README and
    the two folders `Formula/` and `Casks/`. Git doesn't keep empty folders, so each holds a placeholder file. The README
-   is `Packaging/homebrew/README.md` from this repository. In a scratch folder outside the checkout:
+   is `Packaging/homebrew/README.md` from this repository. Start `bash`, run this block in one go (it works in a new
+   scratch folder outside the checkout), then `exit`:
 
    ```sh
    cd "$(mktemp -d)"
@@ -161,16 +181,17 @@ This part is not done yet. These steps record what is to exist; when they are do
    Replace `/path/to/md-preview` with this repository's folder. The workflow clones `main`, so it must exist before the
    first publish.
 
-2. **The deploy key.** Make a new key in a scratch folder, with no passphrase (a passphrase would only be one more
-   secret the workflow cannot type), and add its public half to the tap with write access:
+2. **The deploy key.** Make a new key in the same unsynced folder as in (a), with no passphrase (a passphrase would only be
+   one more secret the workflow cannot type), and add its public half to the tap with write access. These are plain
+   commands, with no variable, so any shell runs them (the first fails harmlessly if the folder exists from (a)):
 
    ```sh
-   keydir=$(mktemp -d)
-   ssh-keygen -t ed25519 -N '' -C "mdPreview release workflow" -f "$keydir/tap-deploy-key"
-   gh repo deploy-key add "$keydir/tap-deploy-key.pub" --repo jaydenk/homebrew-tap --allow-write --title "mdPreview release workflow"
+   mkdir -m 700 /tmp/mdpreview-secrets
+   ssh-keygen -t ed25519 -N '' -C "mdPreview release workflow" -f /tmp/mdpreview-secrets/tap-deploy-key
+   gh repo deploy-key add /tmp/mdpreview-secrets/tap-deploy-key.pub --repo jaydenk/homebrew-tap --allow-write --title "mdPreview release workflow"
    ```
 
-   Keep the shell open, because step 4 needs `$keydir`. A deploy key is accepted by one repository only, so a key used
+   A deploy key is accepted by one repository only, so a key used
    here can't be reused elsewhere.
 
 3. **The environment.** On `jaydenk/mdPreview`, go to Settings ▸ Environments ▸ New environment and name it `tap`. Under
@@ -179,9 +200,10 @@ This part is not done yet. These steps record what is to exist; when they are do
    This restriction hasn't been seen to work yet; if the first publish's tap run is refused by the environment, this
    rule is the first thing to check.
 
-4. **The secret.** Put the private key on the clipboard with `pbcopy < "$keydir/tap-deploy-key"`, then paste it into a new
-   environment secret named `TAP_DEPLOY_KEY` in `tap` (Settings ▸ Environments ▸ `tap` ▸ Add environment secret). Then
-   delete the key files: `rm -rf "$keydir"`. The secret is the only copy; a lost key is replaced as in "If a key leaks",
+4. **The secret.** Put the private key on the clipboard with `pbcopy < /tmp/mdpreview-secrets/tap-deploy-key`, then paste
+   it into a new environment secret named `TAP_DEPLOY_KEY` in `tap` (Settings ▸ Environments ▸ `tap` ▸ Add environment
+   secret). The key's own trailing line break is kept, and is wanted: the workflow adds one anyway. Then do (e) to delete the
+   key files. The secret is the only copy; a lost key is replaced as in "If a key leaks",
    not recovered.
 
 5. **Check.**
@@ -201,8 +223,8 @@ from the tap's Settings ▸ Deploy keys, and replace the secret's value instead 
 
 ### e. Clean up
 
-1. Delete `DeveloperID.p12` from `~/Desktop` and anywhere else you saved it, empty the Trash, and clear the clipboard
-   (copy any harmless text). The certificate and its private key stay in your login keychain, which is what desk runs
+1. Delete the secrets folder, which holds `DeveloperID.p12` and the tap's deploy key, and anywhere else you saved either:
+   `rm -rf /tmp/mdpreview-secrets`. Empty the Trash, and clear the clipboard (copy any harmless text). The certificate and its private key stay in your login keychain, which is what desk runs
    use.
 2. Keep the `.p12` password and the app-specific password in your password manager, so a lost secret can be replaced
    without issuing a new certificate. Apple can't show an app-specific password again, but a new one can be made at
@@ -346,10 +368,10 @@ stored in your login keychain. It needs no exported secret and takes no argument
 
    | Variable | Effect |
    | --- | --- |
-   | `TAG_VERSION` | For example `TAG_VERSION=0.1.0`. The script refuses to run unless it equals `MARKETING_VERSION` and `CHANGELOG.md`'s heading for it carries the release date. The workflow sets it from the tag. |
+   | `TAG_VERSION` | For example `env TAG_VERSION=0.1.0 Scripts/release.sh` (the `env` keeps fish happy). The script refuses to run unless it equals `MARKETING_VERSION` and `CHANGELOG.md`'s heading for it carries the release date. The workflow sets it from the tag. |
    | `NOTARY_PROFILE` | The keychain profile's name (default `mdpreview-notary`). |
    | `NOTARY_KEYCHAIN` | The path of a keychain file holding that profile (unset means your default keychains). The workflow uses it for its temporary keychain. A desk run needs neither. |
-   | `RELEASE_SKIP_NOTARY` | `1` skips notarisation (below). |
+   | `RELEASE_SKIP_NOTARY` | `1` skips notarisation (below), for example `env RELEASE_SKIP_NOTARY=1 Scripts/release.sh`. |
 
 3. It writes, in `build/release/`, `mdPreview-<version>.dmg` and `mdpreview-<version>-macos-arm64.tar.gz`, each with its
    `.sha256` file, and `notes.md` (the version's changelog section, both checksums and the two Homebrew commands). It
@@ -378,8 +400,8 @@ temporary folder under their real names, and checks the cask with `brew style`, 
 installs no cask).
 
 ```sh
-RELEASE_SKIP_NOTARY=1 Scripts/release.sh
-MDP_TEST_BREW=1 Scripts/test-release.sh
+env RELEASE_SKIP_NOTARY=1 Scripts/release.sh
+env MDP_TEST_BREW=1 Scripts/test-release.sh
 ```
 
 The second command changes Homebrew only by the tap `mdpreview-test/tmp`, the trust Homebrew asks for in it, the
@@ -417,6 +439,15 @@ Act on the part that leaked, then replace its secrets. Don't wait to find out wh
 - **The certificate or its `.p12` (or the `.p12` password together with the file):** at developer.apple.com, go to
   Certificates ▸ the Developer ID Application certificate ▸ Revoke. Then issue a new certificate as in "Renewing", do (a)
   and (c) again, then (e), and run a dry run.
+- **Only the `.p12` password:** a password alone opens nothing without the file, but treat it as spent. Export the same
+  certificate again with a new password as in (a), replace both `DEVELOPER_ID_P12_BASE64` and `DEVELOPER_ID_P12_PASSWORD`
+  (the file's contents change with the password), do (e), and run a dry run. The certificate itself needn't be revoked
+  unless the file leaked too.
+- **The Apple ID itself (its password, or the account is compromised):** change the Apple ID's password at
+  https://account.apple.com, which revokes every app-specific password, and check the account's sign-in activity and
+  trusted devices. Then replace `NOTARY_PASSWORD` as in the next item. Check Certificates at developer.apple.com for any
+  you didn't make (revoke them), tell Apple Developer support if the team's membership may have been touched, and treat
+  the Developer ID certificate as leaked if you can't rule that out.
 - **The notary app-specific password (or it has stopped working):** at https://account.apple.com, go to Sign-In and
   Security ▸ App-Specific Passwords and revoke `mdpreview-notary`. Then create a new one as in (b), replace
   `NOTARY_PASSWORD` in the `release` environment, run the `store-credentials` command from (b), step 4, again on this
