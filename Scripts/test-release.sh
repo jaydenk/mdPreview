@@ -267,7 +267,7 @@ xcrun() {
   case "$2" in
     submit)
       echo "$*" >"$work/submit-arguments"
-      if [[ "$STUB_VERDICT" == Hang ]]; then sleep 31; fi
+      if [[ "$STUB_VERDICT" == Hang ]]; then echo "$BASHPID" >"$work/hang-pid"; sleep 31; fi
       printf '{"id":"%s","message":"Processing complete","status":"%s"}' "$ID" "$STUB_VERDICT" ;;
     log)
       if [[ "$STUB_VERDICT" == Accepted ]]; then cat "$log_accepted" >"${!#}"; else cat "$log_invalid" >"${!#}"; fi ;;
@@ -288,7 +288,9 @@ STUB_VERDICT=Hang
 rm -f "$notary_log"
 expect 1 "time limit" "notarise: a notarytool that outlasts the limit dies with the time-limit message" \
   env_call NOTARY_LIMIT_SECONDS=2 notarise "$carrier" "$notary_log"
-if pgrep -f "sleep 31" >/dev/null; then
+# The stub's own pid (it runs the sleep as a child), not a search by name that could match another process.
+hang_pid=$(cat "$work/hang-pid" 2>/dev/null || true)
+if [[ -z "$hang_pid" ]] || pgrep -P "$hang_pid" >/dev/null || kill -0 "$hang_pid" 2>/dev/null; then
   echo "FAIL: notarise: the stalled notarytool left a child process" >&2
   failures=$((failures + 1))
 else
@@ -337,9 +339,9 @@ sleep 1
 cp "$tool_stub" "$work/tool-stub-2"; cp "$work/LICENSE-stub" "$work/LICENSE-stub-2"; cp "$work/NOTICES-stub" "$work/NOTICES-stub-2"
 make_tool_archive "$work/tool-stub-2" "$work/LICENSE-stub-2" "$work/NOTICES-stub-2" "$work/second.tar.gz" 1796000000
 if cmp -s "$work/first.tar.gz" "$work/second.tar.gz"; then
-  echo "ok: make_tool_archive: two archives made a second apart are byte-identical" >&2
+  echo "ok: make_tool_archive: the same files made a second apart give byte-identical archives" >&2
 else
-  echo "FAIL: make_tool_archive: two archives made a second apart differ" >&2
+  echo "FAIL: make_tool_archive: the same files made a second apart give different archives" >&2
   failures=$((failures + 1))
 fi
 listing=$(TZ=UTC tar -tvzf "$work/first.tar.gz")
@@ -549,6 +551,42 @@ else
   echo "FAIL: signing-material: the user keychain search list changed" >&2
   failures=$((failures + 1))
 fi
+
+echo "release.sh keeps release names until the end:" >&2
+# A rejected notarisation of the DMG, with codesign and make-dmg.sh stubbed: nothing with a release name may be left
+# outside the work folder.
+fail_out="$work/fail-out"; mkdir -p "$fail_out/work"
+fail_app="$work/fail.app"; mkdir -p "$fail_app/Contents"
+# shellcheck disable=SC2329 # called by sign_dmg
+codesign() { return 0; }
+# shellcheck disable=SC2329 # called by notarise
+xcrun() {
+  case "$2" in
+    submit) printf '{"id":"%s","status":"Invalid"}' "$ID" ;;
+    log) cat "$log_invalid" >"${!#}" ;;
+  esac
+}
+expect 1 "was not notarised" "package_dmg: a rejected notarisation dies" \
+  env_call OUT="$fail_out" APP="$fail_app" SKIP_NOTARY=0 package_dmg "$fail_out/work/mdPreview-0.1.0.dmg" "identity"
+unset -f codesign xcrun
+leftover=$(find "$fail_out" -mindepth 1 -maxdepth 1 \( -name '*.dmg' -o -name '*.tar.gz' -o -name '*.sha256' -o -name 'notes*.md' \) | paste -sd ' ' -)
+if [[ -z "$leftover" ]]; then
+  echo "ok: a failed notarisation leaves no file with a release name outside the work folder" >&2
+else
+  echo "FAIL: release-named files left outside the work folder: $leftover" >&2
+  failures=$((failures + 1))
+fi
+ok_out="$work/ok-out"; mkdir -p "$ok_out/work"
+touch "$ok_out/work/a.dmg" "$ok_out/work/a.dmg.sha256" "$ok_out/work/notes.md"
+publish_artefacts "$ok_out/work" "$ok_out"
+if [[ -e "$ok_out/a.dmg" && -e "$ok_out/a.dmg.sha256" && -e "$ok_out/notes.md" && ! -e "$ok_out/work" ]]; then
+  echo "ok: publish_artefacts moves every file into place and removes the work folder" >&2
+else
+  echo "FAIL: publish_artefacts left files behind" >&2
+  failures=$((failures + 1))
+fi
+MDP_ROOT="$notes_root" env_call SKIP_NOTARY=1 write_notes 0.1.0 "$sums/mdPreview-0.1.0.dmg" "$sums/mdpreview-0.1.0-macos-arm64.tar.gz" "$sums/notes-u.md"
+expect 0 "UNNOTARISED" "write_notes: an unnotarised build says so" cat "$sums/notes-u.md"
 
 if ((failures > 0)); then
   echo "$failures shell test(s) failed" >&2

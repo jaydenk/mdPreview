@@ -21,7 +21,9 @@
 #   signing-report.txt                           the output of every check, which must all pass
 #   notary-*.json                                each submission's reply and the notary service's log
 # plus the archive, export and Swift build logs. With RELEASE_SKIP_NOTARY=1 nothing is submitted or stapled, the two
-# artefacts carry "-unnotarised" in their names, and the checks that need a notarised file are skipped.
+# artefacts and notes carry "-unnotarised" in their names, and the checks that need a notarised file are skipped.
+# The files with release names are built and checked in build/release/work and moved up as the last act, so a run that
+# fails leaves none of them.
 # Standard output holds the two artefacts' absolute paths, one per line, and nothing else.
 set -euo pipefail
 
@@ -170,9 +172,11 @@ run_with_limit() {
   local marker watcher status=0
   marker=$(mktemp "${TMPDIR:-/tmp}/mdpreview-limit.XXXXXX")
   rm -f "$marker"
-  "$@" >"$log" 2>&1 &
+  # fd 3 (main's standard output, held for the final paths) is closed for the child: a stuck child must not hold a
+  # caller's $(Scripts/release.sh) open.
+  "$@" >"$log" 2>&1 3>&- &
   RUNNING_PID=$!
-  watchdog "$RUNNING_PID" "$limit" "$marker" &
+  watchdog "$RUNNING_PID" "$limit" "$marker" 3>&- &
   watcher=$!
   wait "$RUNNING_PID" 2>/dev/null || status=$?
   RUNNING_PID=""
@@ -382,6 +386,7 @@ cleanup() {
   if [[ -n "$RUNNING_PID" ]]; then kill_tree "$RUNNING_PID"; fi
   detach_dmg
   rm -f "$OUT"/notary-carrier-*.zip
+  if [[ -n "$EXTRACTED" ]]; then rm -rf "$EXTRACTED"; fi
 }
 
 # write_export_options <identity>: the export options, written into build/release so the identity's name is not in the
@@ -435,7 +440,7 @@ build_app() {
   step "Export the app (Developer ID)"
   write_export_options "$identity"
   if ! xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportOptionsPlist "$OUT/ExportOptions.plist" \
-      -exportPath "$EXPORT" >"$OUT/export.log" 2>&1; then
+      -exportPath "$EXPORT" >"$OUT/export.log" 2>&1 3>&-; then
     tail -40 "$OUT/export.log" >&2
     die "the export failed, full log in $OUT/export.log"
   fi
@@ -448,7 +453,7 @@ build_app() {
 build_tool() {
   local identity="$1" bin
   step "Build the terminal tool (release, arm64)"
-  if ! swift build -c release --arch arm64 --product mdpreview --scratch-path "$OUT/swift-build" >"$OUT/swift-build.log" 2>&1; then
+  if ! swift build -c release --arch arm64 --product mdpreview --scratch-path "$OUT/swift-build" >"$OUT/swift-build.log" 2>&1 3>&-; then
     tail -40 "$OUT/swift-build.log" >&2
     die "swift build failed, full log in $OUT/swift-build.log"
   fi
@@ -470,7 +475,8 @@ carrier_zip() {
 }
 
 # make_tool_archive <tool> <licence> <notices> <archive.tar.gz> <epoch>: the terminal tool's archive, the same bytes
-# whenever the same files and epoch go in. It is made from copies in a temporary folder, with the owner (root:wheel),
+# whenever the same files and epoch go in. (Two full release runs differ all the same: each signs with a fresh secure
+# timestamp, so the tool's bytes differ.) It is made from copies in a temporary folder, with the owner (root:wheel),
 # the modes, the order and the times fixed, no extended attributes or AppleDouble files, the ustar format (whose
 # headers hold only the one time) and no timestamp in the gzip header, which bsdtar otherwise writes.
 make_tool_archive() {
@@ -509,6 +515,10 @@ write_checksum() {
 write_notes() {
   local version="$1" dmg="$2" archive="$3" notes="$4"
   {
+    if (( SKIP_NOTARY == 1 )); then
+      echo "**UNNOTARISED desk build (RELEASE_SKIP_NOTARY=1): not a release; Gatekeeper rejects these files.**"
+      echo
+    fi
     "$SCRIPTS_DIR/changelog-section.sh" "$version"
     echo
     echo "## Checksums (SHA-256)"
@@ -527,6 +537,7 @@ write_notes() {
 }
 
 MOUNT=""
+EXTRACTED=""
 mount_dmg() {
   MOUNT=$(mktemp -d "${TMPDIR:-/tmp}/mdpreview-dmg.XXXXXX")
   hdiutil attach -quiet -nobrowse -readonly -mountpoint "$MOUNT" "$1" || die "couldn't mount $1 read-only"
@@ -637,7 +648,8 @@ final_checks() {
 
   step "Final checks on the terminal tool's archive"
   extracted=$(mktemp -d "${TMPDIR:-/tmp}/mdpreview-extract.XXXXXX")
-  tar -xzf "$archive" -C "$extracted"
+  EXTRACTED="$extracted"
+  tar -xzf "$archive" -C "$extracted" || die "couldn't extract $archive"
   report "archive: holds mdpreview, LICENSE and THIRD-PARTY-NOTICES.md" \
     test "$(find "$extracted" -mindepth 1 -maxdepth 1 -exec basename {} \; | LC_ALL=C sort | paste -sd ' ' -)" == "LICENSE THIRD-PARTY-NOTICES.md mdpreview" || die "the archive's contents are wrong"
   report "extracted mdpreview: signature verifies" signature_verifies "$extracted/mdpreview" || die "the extracted tool's signature doesn't verify"
@@ -647,6 +659,7 @@ final_checks() {
     report "extracted mdpreview: Gatekeeper, $NOTARISED_SOURCE" tool_is_notarised "$extracted/mdpreview" || die "Gatekeeper doesn't accept the extracted tool as notarised Developer ID"
   fi
   rm -rf "$extracted"
+  EXTRACTED=""
 }
 
 # notarise_app: the exported app goes to the notary service as a zip, a carrier only; its ticket is then stapled to the
@@ -678,7 +691,7 @@ package_dmg() {
 
 # package_tool <archive>: the terminal tool is zipped as a carrier and notarised. A bare executable can't be stapled (a
 # ticket attaches only to a bundle, a package or a disk image), so the archive holds the signed tool and Gatekeeper finds
-# the notarisation by asking the notary service online. The archive's bytes depend only on the files and the commit time.
+# the notarisation by asking the notary service online. The same files and commit time give the same archive; two full runs still differ, as the tool is signed afresh.
 package_tool() {
   local archive="$1" zip="$OUT/notary-carrier-tool.zip"
   if (( SKIP_NOTARY == 0 )); then
@@ -689,6 +702,15 @@ package_tool() {
   fi
   step "Archive the terminal tool"
   make_tool_archive "$TOOL" LICENSE THIRD-PARTY-NOTICES.md "$archive" "$(git log -1 --format=%ct)"
+}
+
+# publish_artefacts <work folder> <out folder>: moves the finished files into place, the last act of a release. Every file
+# is built and checked in the work folder under its final name, so a release that stops part-way leaves no file with a
+# release name in the out folder.
+publish_artefacts() {
+  local work="$1" out="$2" file
+  for file in "$work"/*; do mv "$file" "$out/"; done
+  rmdir "$work"
 }
 
 main() {
@@ -733,8 +755,10 @@ main() {
   build_tool "$identity"
   check_signed_tools "$version"
 
-  dmg="$OUT/mdPreview-$version$suffix.dmg"
-  archive="$OUT/mdpreview-$version-macos-arm64$suffix.tar.gz"
+  # Built and checked in a work folder under their final names, and moved into place only when all of it has passed.
+  mkdir -p "$OUT/work"
+  dmg="$OUT/work/mdPreview-$version$suffix.dmg"
+  archive="$OUT/work/mdpreview-$version-macos-arm64$suffix.tar.gz"
   if (( SKIP_NOTARY == 0 )); then notarise_app; fi
   package_dmg "$dmg" "$identity"
   package_tool "$archive"
@@ -742,12 +766,15 @@ main() {
   step "Checksums and release notes"
   write_checksum "$dmg"
   write_checksum "$archive"
-  write_notes "$version" "$dmg" "$archive" "$OUT/notes.md"
+  write_notes "$version" "$dmg" "$archive" "$OUT/work/notes$suffix.md"
 
   final_checks "$version" "$dmg" "$archive"
 
+  publish_artefacts "$OUT/work" "$OUT"
+  dmg="$OUT/$(basename "$dmg")"
+  archive="$OUT/$(basename "$archive")"
   echo
-  echo "Released $version: $dmg and $archive, with checksums and $OUT/notes.md (report: $REPORT)"
+  echo "Released $version: $dmg and $archive, with checksums and $OUT/notes$suffix.md (report: $REPORT)"
   echo "$PWD/$dmg" >&3
   echo "$PWD/$archive" >&3
 }
