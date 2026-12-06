@@ -152,6 +152,8 @@ private final class HighlightCalls: Sendable {
     /// Runs straight after a successful tick, before the session reads the file back.
     var afterToggle: (() -> Void)?
     private(set) var changes = 0
+    /// What a chosen theme resolves to; a test changes it to stand for a theme file going or returning.
+    var resolveTheme: (String) -> String = { $0 }
 
     init(_ bytes: Data, name: String = "doc.md", highlighter: Highlighter = sharedHighlighter,
          documentByteLimit: Int = HighlightCache.maximumDocumentBytes, highlightTimeout: Duration = .seconds(30),
@@ -189,6 +191,7 @@ private final class HighlightCalls: Sendable {
         session = DocumentSession(
             url: file, loaded: loaded, page: page, settings: settings, positions: positions,
             highlights: highlights, undoManager: undoManager, environment: environment,
+            resolveTheme: { [unowned self] in resolveTheme($0) },
             positionSaveInterval: positionSaveInterval, highlightRefreshInterval: highlightRefreshInterval)
         session.onChange = { [unowned self] in
             changes += 1
@@ -920,6 +923,30 @@ private let tasksText = """
         harness.settings.themeID = "builtin:github"
         #expect(await harness.page.waitForEvent(since: mark) { $0 == .theme("builtin:github") })
         #expect(harness.page.patches(since: mark).isEmpty)
+    }
+
+    @Test func theShownThemeFollowsWhatTheChoiceResolvesTo() async throws {
+        let harness = try Harness("# Title\n")
+        defer { harness.cleanUp() }
+        var available = true
+        harness.resolveTheme = { available ? $0 : AppSettings.defaultThemeID }
+        harness.settings.themeID = "user:night.css"
+        harness.open()
+        #expect(harness.page.events.contains(.theme("user:night.css")))
+
+        // The theme's file goes: the choice is unchanged, but the page must be given the default.
+        var mark = harness.page.mark
+        available = false
+        harness.session.refreshTheme()
+        #expect(harness.page.events[mark...] == [.theme(AppSettings.defaultThemeID)])
+        harness.session.refreshTheme()
+        #expect(harness.page.events.count == mark + 1, "nothing is sent while nothing changes")
+
+        // It comes back.
+        mark = harness.page.mark
+        available = true
+        harness.session.refreshTheme()
+        #expect(harness.page.events[mark...] == [.theme("user:night.css")])
     }
 
     @Test func settingsOfAnotherInstanceAreIgnored() async throws {

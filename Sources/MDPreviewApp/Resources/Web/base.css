@@ -683,6 +683,12 @@ details > :last-child {
         display: none !important;
     }
 
+    /* Where the keyboard happens to be is not part of the document. */
+    :focus,
+    :focus-visible {
+        outline: none !important;
+    }
+
     pre {
         overflow: visible;
         border: 1px solid #ddd;

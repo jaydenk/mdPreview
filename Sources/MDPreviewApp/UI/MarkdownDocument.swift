@@ -79,7 +79,10 @@ public final class MarkdownDocument: MDPDocumentBase {
         case .notAFile: (.fileReadUnknown, "That is not a file.")
         case .tooLarge: (.fileReadTooLarge, "The file is larger than 16 MB, the most mdPreview opens.")
         }
-        var userInfo: [String: Any] = [NSLocalizedDescriptionKey: message]
+        // The alert for a file that cannot be opened is AppKit's: "The document "x" could not be
+        // opened." followed by the error's failure reason, which for a Cocoa error without one is
+        // AppKit's own text for the code ("The item is too large."). So the message goes in both.
+        var userInfo: [String: Any] = [NSLocalizedDescriptionKey: message, NSLocalizedFailureReasonErrorKey: message]
         if let url { userInfo[NSURLErrorKey] = url }
         return NSError(domain: NSCocoaErrorDomain, code: code.rawValue, userInfo: userInfo)
     }

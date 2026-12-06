@@ -88,6 +88,8 @@ import os
     private weak var page: (any PageSink)?
     private let settings: AppSettings
     private let positions: PositionStore
+    /// The theme a chosen theme is shown as: itself, or the default while its file cannot be loaded.
+    private let resolveTheme: (String) -> String
     private let highlights: HighlightCache
     private let undoManager: UndoManager
     private let environment: Environment
@@ -107,7 +109,7 @@ import os
     private var hasRendered = false
     private var shown: [Chunk] = []
     private var shownBlockedImages = 0
-    private var shownThemeID = ""
+    private(set) var shownThemeID = ""
     private var shownAlwaysLoad = false
     /// The revision of the last patch sent. The page echoes it with each click, so a click made
     /// on content that has since been replaced (whose task indexes may now mean other tasks) can
@@ -167,6 +169,7 @@ import os
     /// that arrived while more is still coming; tests change them.
     init(url: URL, loaded: LoadedDocument, page: any PageSink, settings: AppSettings,
          positions: PositionStore, highlights: HighlightCache, undoManager: UndoManager, environment: Environment,
+         resolveTheme: @escaping (String) -> String = { $0 },
          positionSaveInterval: Duration = .seconds(1), highlightRefreshInterval: Duration = .milliseconds(150))
     {
         self.url = url
@@ -177,6 +180,7 @@ import os
         self.highlights = highlights
         self.undoManager = undoManager
         self.environment = environment
+        self.resolveTheme = resolveTheme
         self.positionSaveInterval = positionSaveInterval
         self.highlightRefreshInterval = highlightRefreshInterval
     }
@@ -330,7 +334,7 @@ import os
         hasRendered = true
         // The theme first: the page keeps a position restored while the theme's stylesheet loads
         // and places it again once the stylesheet has loaded, so it holds in the theme's metrics.
-        shownThemeID = settings.themeID
+        shownThemeID = resolveTheme(settings.themeID)
         page.setTheme(id: shownThemeID)
         if let position = latestPosition ?? positions.position(for: url) {
             page.scroll(to: position)
@@ -523,12 +527,21 @@ import os
 
     // MARK: - Settings
 
+    /// Gives the page the theme the chosen one resolves to now, if that is not what it shows. The
+    /// page is told which stylesheet to show, never left to ask for the choice again: a stylesheet
+    /// it has already loaded is not fetched a second time, so a theme whose file went (or came
+    /// back) would otherwise stay as it was.
+    public func refreshTheme() {
+        guard !isStopped, hasRendered else { return }
+        let id = resolveTheme(settings.themeID)
+        guard id != shownThemeID else { return }
+        shownThemeID = id
+        page?.setTheme(id: id)
+    }
+
     private func settingsChanged() {
         guard !isStopped, hasRendered else { return }
-        if settings.themeID != shownThemeID {
-            shownThemeID = settings.themeID
-            page?.setTheme(id: shownThemeID)
-        }
+        refreshTheme()
         if settings.alwaysLoadRemoteImages != shownAlwaysLoad {
             shownAlwaysLoad = settings.alwaysLoadRemoteImages
             refreshPage()

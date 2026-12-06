@@ -130,7 +130,7 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 ## Remote images
 
 - [ ] Open `images.md` with remote images off (the default) → the image is not loaded, a bar says the document has 1 remote image, and no request is made.
-- [ ] Press Load Remote Images in the bar → the image loads (or shows its alternative text if the host is unreachable), and the bar disappears. Closing and reopening the document puts the bar back.
+- [ ] Press Load Remote Images in the bar → the image loads (or a broken-image mark or its alternative text if the host has no such image or cannot be reached), and the bar disappears. Closing and reopening the document puts the bar back.
 - [ ] Turn on Settings > Always load remote images → `images.md` loads its image on opening, and there is no bar.
 - [ ] Choose View > Load Remote Images with the setting off → it loads them for the front document only.
 
@@ -141,7 +141,7 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Add `[to a heading](#section-3)` to `long.md` and click it → the page scrolls to "Section 3" in the same window.
 - [ ] Click a link to `https://example.com` → it opens in your default browser, and mdPreview stays as it is.
 - [ ] Add `[a script](run-me.command)` and click it → Finder opens with the file selected; the script does not run (no `RAN-THE-SCRIPT` file appears).
-- [ ] Add `[odd](ftp://example.com/x)` and click it → a notice says that kind of link is not opened.
+- [ ] Add `[odd](ftp://example.com/x)` and click it → the text is shown plain, not as a link, and clicking it does nothing (only web, mail and file links are made into links).
 - [ ] Press Option-Tab until a link has focus, then press Return → the link opens as if it had been clicked.
 
 ## Printing, export and the editor
@@ -165,7 +165,7 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Open a document, then open Activity Monitor, choose View > All Processes, Hierarchically, expand mdPreview, and select its Web Content process (the one under mdPreview, not Safari's). Click the stop button and choose Force Quit → the document window rebuilds itself within a moment and shows the same content at the same place, with no error shown.
 - [ ] After that recovery, press Undo Tick for a tick made before it → nothing is undone (earlier ticks can no longer be undone), and no tick is made elsewhere.
 - [ ] Open a document with a Swift code block (`long.md` has 600) → the code shows in colours. (A block requested while the highlighter is recovering from an overrun stays plain until the page is next rendered again, when the file changes; that is a known limit, not a failure.)
-- [ ] Try to open a file larger than 16 MB (`mkfile 17m big.md`) → a message says the file is larger than 16 MB, and no window opens.
+- [ ] Try to open a file larger than 16 MB (`mkfile 17m big.md`) → a message says the document could not be opened because the file is larger than 16 MB, and no window opens.
 
 ## Memory
 

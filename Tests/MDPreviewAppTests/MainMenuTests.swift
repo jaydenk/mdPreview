@@ -415,13 +415,17 @@ import Testing
         let controller = try fixture.makeController()
         defer { controller.stop() }
         let settings = fixture.services.settings
+        // The page has drawn, so it has a theme to change.
+        controller.session.handle(.ready)
 
         settings.themeID = "user:night.css"
         #expect(controller.themeFallbackNotices == 0)
+        #expect(controller.session.shownThemeID == "user:night.css")
 
         try FileManager.default.removeItem(at: night)
         controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
         #expect(controller.themeFallbackNotices == 1)
+        #expect(controller.session.shownThemeID == AppSettings.defaultThemeID, "the page is given the default")
         #expect(settings.themeID == "user:night.css", "the reader's choice is kept")
         controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
         settings.alwaysLoadRemoteImages = true
@@ -430,6 +434,7 @@ import Testing
         // The file comes back, then goes again: a new occurrence.
         try Data(":root { --mdp-color-background: #000; }\n".utf8).write(to: night)
         controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+        #expect(controller.session.shownThemeID == "user:night.css", "and the theme again when it returns")
         try FileManager.default.removeItem(at: night)
         controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
         #expect(controller.themeFallbackNotices == 2)

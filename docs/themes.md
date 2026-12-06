@@ -23,6 +23,11 @@ A file is used when it:
 Any other `.css` file is left out of the theme menu and Settings. If the theme you chose stops loading (deleted,
 broken, too large), mdPreview shows the System theme instead and tells you.
 
+A variable your theme does not set keeps its built-in value, which is the System theme's light
+colour. That suits a light theme that changes a few things. A dark theme has to set every colour
+variable (headings, secondary text, code backgrounds, borders and the rest), or those parts stay
+light: dark headings on a dark page, white boxes behind code.
+
 The page only loads files the app serves: `@import`, web fonts and `url()` images in a theme do not
 load. Use fonts installed on the Mac.
 

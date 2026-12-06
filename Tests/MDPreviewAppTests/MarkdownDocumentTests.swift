@@ -94,6 +94,8 @@ import WebKit
         ]
         for (error, message) in messages {
             #expect(MarkdownDocument.error(for: error, url: nil).localizedDescription == message)
+            // The reason is what AppKit's "could not be opened" alert shows.
+            #expect(MarkdownDocument.error(for: error, url: nil).localizedFailureReason == message)
         }
 
         let fixture = try WindowFixture()

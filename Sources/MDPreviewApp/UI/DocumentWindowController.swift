@@ -92,7 +92,8 @@ final class PageInputs: Sendable {
         self.page = page
         self.session = DocumentSession(
             url: url, loaded: loaded, page: page, settings: services.settings, positions: services.positions,
-            highlights: services.highlights, undoManager: ticksUndoManager, environment: environment)
+            highlights: services.highlights, undoManager: ticksUndoManager, environment: environment,
+            resolveTheme: Self.themeResolver(services.themes))
 
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: Self.defaultContentSize),
@@ -147,6 +148,11 @@ final class PageInputs: Sendable {
     override var undoManager: UndoManager? { ticksUndoManager }
 
     // MARK: - Page and session
+
+    /// The theme a choice is shown as: the default while the chosen one cannot be loaded.
+    private static func themeResolver(_ themes: ThemeCatalog) -> (String) -> String {
+        { themes.resolve(id: $0).theme.id }
+    }
 
     private static func makeServer(inputs: PageInputs, themes: ThemeCatalog) -> ResourceServer {
         // The server holds its fetcher, so the fetcher's one session goes when the server does.
@@ -257,7 +263,8 @@ final class PageInputs: Sendable {
         let newPage = Self.makePage(server: server)
         let newSession = DocumentSession(
             url: url, loaded: loaded, page: newPage, settings: services.settings, positions: services.positions,
-            highlights: services.highlights, undoManager: ticksUndoManager, environment: environment)
+            highlights: services.highlights, undoManager: ticksUndoManager, environment: environment,
+            resolveTheme: Self.themeResolver(services.themes))
         // Before the page is ready this only sets the allowance; the first render uses it.
         if remoteImagesAllowedHere { newSession.handle(.loadRemoteImages) }
         page = newPage
@@ -338,6 +345,7 @@ final class PageInputs: Sendable {
             page.showNotice(Self.themeFallbackNotice)
         }
         reportedThemeFallback = fellBack ? themeID : nil
+        session.refreshTheme()
     }
 
     /// A theme file may have gone or come back while the window was in the background.
