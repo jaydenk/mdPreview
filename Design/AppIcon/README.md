@@ -23,6 +23,13 @@ swift clip.swift step1.png step2.png
 swift fit.swift step2.png mdPreview-icon-1024.png
 ```
 
+The master was last revised by hand on 6 December 2026 (a full rounded-square
+tile with the page fold drawn inside it), so the scripts above reproduce the
+earlier version, not the current file.
+
+After changing the master, run `Scripts/make-app-icon.sh` from the repository
+root to rebuild the sizes the app uses, then build the app again.
+
 The outline coordinates in `clip.swift` and `fit.swift` are specific to this
 source image. A regenerated picture will need them adjusted.
 
