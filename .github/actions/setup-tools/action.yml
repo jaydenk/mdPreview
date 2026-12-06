@@ -1,0 +1,28 @@
+name: Set up the build tools
+description: >-
+  Selects Xcode 27 and installs the pinned XcodeGen, checked against the SHA-256 GitHub publishes for it.
+  Shared by ci.yml and the release workflow so the two cannot drift. XcodeGen is installed under
+  $RUNNER_TEMP, never in the checkout.
+runs:
+  using: composite
+  steps:
+    - name: Select the newest Xcode 27
+      shell: bash
+      run: |
+        set -euo pipefail
+        xcode="$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)"
+        sudo xcode-select -s "$xcode"
+        xcodebuild -version
+    # XcodeGen 2.49.0, from its release asset, checked against the digest GitHub publishes for it
+    # (gh api repos/yonaskolb/XcodeGen/releases/tags/2.49.0).
+    - name: Install XcodeGen 2.49.0
+      shell: bash
+      run: |
+        set -euo pipefail
+        curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+          https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+        echo "ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  $RUNNER_TEMP/xcodegen.zip" \
+          | shasum -a 256 -c -
+        unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+        echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/xcodegen/bin/xcodegen" --version
