@@ -1,0 +1,136 @@
+name: Release
+# A pushed tag vX.Y.Z builds, signs and notarises the app and the terminal tool (Scripts/release.sh) and attaches both
+# to a draft GitHub release, which a person publishes after the release checklist. A manual run from main is a dry
+# run: everything except the release, and it keeps only the signing report and the notary logs.
+#
+# The signing material lives in the environment "release", which admits only main and v* tags, so no other branch and no
+# pull request can reach it. A v* tag on any commit satisfies that rule and runs that commit's copy of this file, so
+# whoever can push tags (today the owner alone) can run a modified workflow with the secrets; the ancestry check below
+# stops an accidental tag off main, not that. Secrets reach a step only through env: and are used as shell variables,
+# never written into a script by an expression, and no step traces its commands. Nothing from the event (a ref name, a
+# title) is written into a script: the runner's own variables carry it.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  release:
+    runs-on: xcode-27
+    environment: release
+    # A normal run takes well under an hour (the checks, a clean archive, three notary waits that Apple usually answers
+    # in minutes). release.sh gives each submission at most 25 minutes, so a stalled one fails the run there; this
+    # limit is the backstop.
+    timeout-minutes: 90
+    # The job's token writes the draft release.
+    permissions:
+      contents: write
+    # One release at a time, and never one cut short by the next: a cancelled run can leave a notary submission
+    # half-watched.
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          # The build number is the number of commits, and the tag check needs main's history.
+          fetch-depth: 0
+          # The job's token can write releases; it isn't left in .git/config for ci.sh and release.sh to find. The
+          # repository is public, so nothing here needs it, and gh is given it on the one step that does.
+          persist-credentials: false
+
+      # Before any tool is installed or any secret used: a tag must be vX.Y.Z on main's history, and a manual run must
+      # be on main. The script prints TAG_VERSION=<x.y.z> for a tag only, added to the environment here; release.sh
+      # refuses a run whose TAG_VERSION differs from MARKETING_VERSION. GITHUB_REF and GITHUB_SHA are the runner's own
+      # variables, never expressions.
+      - name: Check the tag or branch
+        run: |
+          tag_env=$(.github/scripts/check-release-ref.sh "$GITHUB_REF" "$GITHUB_SHA")
+          if [[ -n "$tag_env" ]]; then echo "$tag_env" >> "$GITHUB_ENV"; fi
+          # The step that creates the release needs gh: a dry run finds out now if it is missing.
+          gh --version
+          # Where the temporary signing keychain lives, for the steps below.
+          echo "KEYCHAIN_PATH=$RUNNER_TEMP/mdpreview-release.keychain-db" >> "$GITHUB_ENV"
+
+      - uses: ./.github/actions/setup-tools
+
+      # Before the tests, so a wrong .p12 password, a refused notary password or a runner without Apple's intermediate
+      # certificate fails the run in its first minutes rather than after the tests. It installs everything in a
+      # throwaway keychain, proves it, and removes it all again on every exit path: no signing material is on the
+      # machine while the tests run.
+      - name: Check the signing credentials
+        env:
+          DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+        run: .github/scripts/signing-material.sh check
+
+      # The tagged commit's checks must pass on the runner that builds it. No signing material is present.
+      - name: Run the CI checks
+        run: Scripts/ci.sh
+
+      # Afresh (a new keychain and password), for release.sh only, and removed straight after it.
+      - name: Install the signing material
+        env:
+          DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+        run: .github/scripts/signing-material.sh install
+
+      # release.sh takes no secret: it finds the Developer ID identity in the keychain search list and reaches the
+      # notary service through the profile mdpreview-notary, stored by the step above in NOTARY_KEYCHAIN. TAG_VERSION is
+      # in the environment on a tag only. Its standard output is the two artefacts' absolute paths, one per line.
+      - name: Build, sign and notarise both tools
+        id: release
+        env:
+          NOTARY_KEYCHAIN: ${{ env.KEYCHAIN_PATH }}
+        run: |
+          paths=$(Scripts/release.sh)
+          echo "dmg=$(sed -n 1p <<<"$paths")" >> "$GITHUB_OUTPUT"
+          echo "archive=$(sed -n 2p <<<"$paths")" >> "$GITHUB_OUTPUT"
+
+      # Straight after release.sh: the keychain holds the certificate's key and the notary credentials, and nothing
+      # after this needs them. (If release.sh failed, the last step does it.)
+      - name: Remove the signing material
+        run: .github/scripts/signing-material.sh remove
+
+      # On a tag only, and only ever a draft: a person publishes it once the release checklist has passed on it. The
+      # tag is not a workflow input: TAG_VERSION is the checked X.Y.Z, and gh verifies the tag exists.
+      - name: Create the draft release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DMG: ${{ steps.release.outputs.dmg }}
+          ARCHIVE: ${{ steps.release.outputs.archive }}
+        run: |
+          gh release create "v$TAG_VERSION" --draft --verify-tag \
+            --title "mdPreview $TAG_VERSION" --notes-file build/release/notes.md \
+            "$DMG" "$DMG.sha256" "$ARCHIVE" "$ARCHIVE.sha256"
+
+      # A dry run keeps no artefact of the build, only what shows whether it worked: the report of every check and the
+      # notary service's replies and logs (none holds a secret). Also after a failure. The repository is public and any
+      # signed-in GitHub user can download a workflow artefact, so never the DMG, the archive or the export.
+      - name: Keep the signing report and the notary logs
+        if: always() && github.event_name == 'workflow_dispatch'
+        # actions/upload-artifact v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: dry-run-logs
+          path: |
+            build/release/signing-report.txt
+            build/release/notary-*.json
+          retention-days: 7
+
+      # Whatever happened above, after a failure or a cancellation too: nothing signing-related stays on the runner.
+      - name: Remove any signing material left
+        if: always()
+        run: .github/scripts/signing-material.sh remove

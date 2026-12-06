@@ -381,6 +381,175 @@ expect 0 "brew install jaydenk/tap/mdpreview" "write_notes: carries the formula'
 expect 0 "brew install --cask jaydenk/tap/mdpreview-app" "write_notes: carries the cask's command" cat "$sums/notes.md"
 expect_absent "write_notes: no heading of the changelog's own" "## [0.1.0]" cat "$sums/notes.md"
 
+echo "check-release-ref.sh:" >&2
+refcheck="$scripts/../.github/scripts/check-release-ref.sh"
+# A repository with main one commit past the first, a side branch off the first commit with one commit of its own, and
+# a clone of it, whose origin/main is what the script compares against (as in the workflow's checkout).
+origin="$work/ref-origin"
+mkdir -p "$origin"
+git -C "$origin" init --quiet --initial-branch=main
+git -C "$origin" -c user.name=test -c user.email=test@example.invalid commit --quiet --allow-empty -m "first"
+git -C "$origin" -c user.name=test -c user.email=test@example.invalid commit --quiet --allow-empty -m "second, on main"
+main_sha=$(git -C "$origin" rev-parse HEAD)
+git -C "$origin" checkout --quiet -b side HEAD~1
+git -C "$origin" -c user.name=test -c user.email=test@example.invalid commit --quiet --allow-empty -m "side"
+side_sha=$(git -C "$origin" rev-parse HEAD)
+git -C "$origin" checkout --quiet main
+refclone="$work/ref-clone"
+git clone --quiet "$origin" "$refclone" 2>/dev/null
+git -C "$refclone" fetch --quiet origin side
+ref_check() { in_dir "$refclone" "$refcheck" "$@"; }
+expect 0 "TAG_VERSION=0.1.0" "check-release-ref: a tag on main prints TAG_VERSION" ref_check refs/tags/v0.1.0 "$main_sha"
+expect 0 "TAG_VERSION=12.30.4" "check-release-ref: multi-digit numbers are accepted" ref_check refs/tags/v12.30.4 "$main_sha"
+tagged=$(in_dir "$refclone" "$refcheck" refs/tags/v0.1.0 "$main_sha" 2>/dev/null)
+if [[ "$tagged" == "TAG_VERSION=0.1.0" ]]; then
+  echo "ok: check-release-ref: standard output holds exactly TAG_VERSION=0.1.0" >&2
+else
+  echo "FAIL: check-release-ref: standard output was '$tagged'" >&2
+  failures=$((failures + 1))
+fi
+expect 0 "TAG_VERSION=0.1.0" "check-release-ref: a tag on an older commit of main passes" ref_check refs/tags/v0.1.0 "$(git -C "$refclone" rev-parse HEAD~1)"
+expect 1 "isn't on main" "check-release-ref: a tag on a side branch fails" ref_check refs/tags/v0.1.0 "$side_sha"
+for malformed in v1 v1.2.3-rc1 vfoo v1.2 v1.2.3.4 1.2.3 'v1.2.3 '; do
+  expect 1 "isn't of the form vX.Y.Z" "check-release-ref: the tag '$malformed' fails" ref_check "refs/tags/$malformed" "$main_sha"
+done
+dry=$(in_dir "$refclone" "$refcheck" refs/heads/main "$main_sha" 2>/dev/null)
+if [[ -z "$dry" ]]; then
+  echo "ok: check-release-ref: refs/heads/main prints nothing on standard output" >&2
+else
+  echo "FAIL: check-release-ref: refs/heads/main printed '$dry'" >&2
+  failures=$((failures + 1))
+fi
+expect 0 "" "check-release-ref: refs/heads/main passes" ref_check refs/heads/main "$main_sha"
+expect 1 "not refs/heads/other" "check-release-ref: refs/heads/other fails" ref_check refs/heads/other "$main_sha"
+expect 1 "not refs/pull/1/merge" "check-release-ref: a pull request ref fails" ref_check refs/pull/1/merge "$main_sha"
+expect 2 "usage" "check-release-ref: a missing argument is a usage error" ref_check refs/heads/main
+nomain="$work/ref-nomain"
+git init --quiet --initial-branch=main "$nomain"
+git -C "$nomain" -c user.name=test -c user.email=test@example.invalid commit --quiet --allow-empty -m "first"
+expect 1 "origin/main isn't in this checkout" "check-release-ref: a tag with no origin/main fails, saying why" \
+  in_dir "$nomain" "$refcheck" refs/tags/v0.1.0 "$(git -C "$nomain" rev-parse HEAD)"
+
+echo "signing-material.sh (a throwaway certificate and keychain, notarytool stubbed):" >&2
+signing="$scripts/../.github/scripts/signing-material.sh"
+# Only the user keychain search list is touched on this Mac, and only while a case runs; whatever happens, the trap puts
+# it back as it was. Nothing is added to the login keychain: the certificate goes into a keychain of its own, in $work.
+search_list_now() { security list-keychains -d user; }
+original_search_list=$(search_list_now)
+restore_search_list() {
+  local paths=() line
+  if [[ "$(search_list_now)" != "$original_search_list" ]]; then
+    while IFS= read -r line; do
+      line="${line#"${line%%[![:space:]]*}"}"; line="${line#\"}"; line="${line%\"}"
+      if [[ -n "$line" ]]; then paths+=("$line"); fi
+    done <<<"$original_search_list"
+    security list-keychains -d user -s "${paths[@]}"
+  fi
+}
+trap 'restore_search_list; rm -rf "$work"' EXIT
+sign_dir="$work/signing"
+mkdir -p "$sign_dir/bin"
+# A self-signed code-signing certificate named like Developer ID's, and its .p12 (a throwaway password, not a secret).
+cat >"$sign_dir/cert.cnf" <<'CONF'
+[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = Developer ID Application: Throwaway Test (X72LEXP4DY)
+[ext]
+keyUsage = critical, digitalSignature
+extendedKeyUsage = critical, codeSigning
+basicConstraints = critical, CA:false
+CONF
+/usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 2 -config "$sign_dir/cert.cnf" \
+  -keyout "$sign_dir/key.pem" -out "$sign_dir/cert.pem" 2>/dev/null
+/usr/bin/openssl pkcs12 -export -inkey "$sign_dir/key.pem" -in "$sign_dir/cert.pem" -passout pass:throwaway-password \
+  -out "$sign_dir/cert.p12" 2>/dev/null
+p12_base64=$(base64 <"$sign_dir/cert.p12" | tr -d '\n')
+# A notarytool that records what it was asked and succeeds (or, with STUB_NOTARY_FAIL=store, refuses the credentials).
+cat >"$sign_dir/bin/xcrun" <<'STUB'
+#!/usr/bin/env bash
+[[ "$1" == notarytool ]] || exit 99
+shift
+sub="$1"
+case "$sub" in
+  store-credentials)
+    # Records everything but the password's value.
+    out=(); skip=0
+    for arg in "$@"; do
+      if (( skip )); then skip=0; out+=("<password>"); continue; fi
+      [[ "$arg" == --password ]] && skip=1
+      out+=("$arg")
+    done
+    echo "${out[*]}" >>"$STUB_LOG"
+    [[ "${STUB_NOTARY_FAIL:-}" != store ]] || exit 1 ;;
+  history) echo "history $*" >>"$STUB_LOG" ;;
+  *) exit 98 ;;
+esac
+STUB
+chmod +x "$sign_dir/bin/xcrun"
+# signing_run <command> [NAME=value...]: the script as the workflow runs it, in a clean environment of its own.
+signing_run() {
+  local command="$1"; shift
+  env -i HOME="$HOME" PATH="$sign_dir/bin:$PATH" RUNNER_TEMP="$sign_dir/runner" \
+    KEYCHAIN_PATH="$sign_dir/runner/release.keychain-db" STUB_LOG="$sign_dir/stub.log" \
+    DEVELOPER_ID_P12_BASE64="$p12_base64" DEVELOPER_ID_P12_PASSWORD=throwaway-password \
+    NOTARY_APPLE_ID=test@example.invalid NOTARY_PASSWORD=app-specific-test NOTARY_TEAM_ID=X72LEXP4DY \
+    "$@" "$signing" "$command"
+}
+mkdir -p "$sign_dir/runner"
+keychain_file="$sign_dir/runner/release.keychain-db"
+# no_signing_trace: nothing the script made is left, and the search list is what it was.
+no_signing_trace() {
+  [[ ! -e "$keychain_file" ]] || { echo "the keychain file is still there"; return 1; }
+  [[ ! -e "$sign_dir/runner/signing-material" ]] || { echo "the working folder is still there"; return 1; }
+  [[ "$(search_list_now)" == "$original_search_list" ]] || { echo "the search list differs: $(search_list_now)"; return 1; }
+}
+: >"$sign_dir/stub.log"
+expect 0 "in place" "signing-material install: succeeds with a good certificate" signing_run install
+expect 0 "" "signing-material install: the keychain file exists" test -f "$keychain_file"
+expect 0 "release.keychain-db" "signing-material install: the keychain is in the search list" search_list_now
+first_listed=$(search_list_now | head -1)
+if [[ "$first_listed" == *release.keychain-db* ]]; then
+  echo "ok: signing-material install: the keychain is first in the search list" >&2
+else
+  echo "FAIL: signing-material install: first in the list was $first_listed" >&2
+  failures=$((failures + 1))
+fi
+expect 0 "Developer ID Application: Throwaway Test (X72LEXP4DY)" "signing-material install: the identity is in the keychain" \
+  security find-identity -p codesigning "$keychain_file"
+expect 0 "store-credentials mdpreview-notary --apple-id test@example.invalid --team-id X72LEXP4DY --password <password> --keychain $keychain_file" \
+  "signing-material install: stores the notary profile mdpreview-notary in the temporary keychain" cat "$sign_dir/stub.log"
+expect 0 "history --keychain-profile mdpreview-notary --keychain $keychain_file" \
+  "signing-material install: proves the stored profile with notarytool history" cat "$sign_dir/stub.log"
+expect_absent "signing-material install: never prints a secret" "app-specific-test" signing_run remove
+expect 0 "" "signing-material remove: leaves no keychain, no folder, and the search list as it was" no_signing_trace
+expect 0 "" "signing-material remove: again, with nothing left, succeeds" signing_run remove
+expect 0 "" "signing-material remove: still leaves nothing" no_signing_trace
+# A wrong .p12 password: fails, names the secrets to check, and leaves nothing behind.
+expect 1 "DEVELOPER_ID_P12_PASSWORD" "signing-material install: a wrong .p12 password fails, naming the secret" \
+  signing_run install DEVELOPER_ID_P12_PASSWORD=wrong-password
+expect 0 "" "signing-material install: a wrong .p12 password leaves nothing behind" no_signing_trace
+expect 1 "isn't valid base64" "signing-material install: garbage for the certificate fails" \
+  signing_run install DEVELOPER_ID_P12_BASE64='!!!not base64!!!'
+expect 0 "" "signing-material install: garbage for the certificate leaves nothing behind" no_signing_trace
+expect 1 "NOTARY_PASSWORD" "signing-material install: a missing secret fails, naming it" signing_run install NOTARY_PASSWORD=
+expect 0 "" "signing-material install: a missing secret leaves nothing behind" no_signing_trace
+expect 1 "notary credentials" "signing-material install: refused notary credentials fail" signing_run install STUB_NOTARY_FAIL=store
+expect 0 "" "signing-material install: refused notary credentials leave nothing behind" no_signing_trace
+# check on this certificate: it installs, then fails (the throwaway chain isn't Apple's, so it isn't valid), and removes.
+expect 1 "isn't valid on this runner" "signing-material check: an invalid certificate fails the check" signing_run check
+expect 0 "" "signing-material check: removes everything on a failure too" no_signing_trace
+expect 2 "usage" "signing-material: an unknown command is a usage error" signing_run bogus
+restore_search_list
+if [[ "$(search_list_now)" == "$original_search_list" ]]; then
+  echo "ok: signing-material: the user keychain search list is exactly as the tests found it" >&2
+else
+  echo "FAIL: signing-material: the user keychain search list changed" >&2
+  failures=$((failures + 1))
+fi
+
 if ((failures > 0)); then
   echo "$failures shell test(s) failed" >&2
   exit 1
