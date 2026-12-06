@@ -153,6 +153,17 @@ MDPREVIEW_APP_SUPPORT_DIR="$(mktemp -d)" .build/app/Build/Products/Debug/mdPrevi
 
 The `MDPDocumentBase` target is a few lines of Objective-C. It exists only to tell Swift that `NSDocument`'s `-init` runs off the main thread when documents are read concurrently, which the SDK does not declare.
 
+## Install with Homebrew
+
+Each published release updates the Homebrew tap [jaydenk/homebrew-tap](https://github.com/jaydenk/homebrew-tap) (`.github/workflows/tap.yml`, using `Scripts/tap-files.sh`; the tap's own README is `Packaging/homebrew/README.md`). Both need macOS 27 and an Apple silicon Mac.
+
+```sh
+brew install jaydenk/tap/mdpreview               # the terminal tool
+brew install --cask jaydenk/tap/mdpreview-app    # the Mac app
+```
+
+Homebrew 6 and later load a third-party tap's files only once you trust them; installing by the full name above trusts just that formula or cask.
+
 ## Build
 
 ```sh

@@ -1,0 +1,119 @@
+name: Update the Homebrew tap
+# When a release is published (a person does that, after the release checklist, on the draft the Release workflow made),
+# this writes the formula mdpreview and the cask mdpreview-app for it (Scripts/tap-files.sh) and pushes them to
+# jaydenk/homebrew-tap. Drafts and pre-releases never reach the tap.
+#
+# The tap's deploy key lives in the environment "tap", apart from the signing material in "release", and only this job
+# is given it. Nothing from the event is written into a script: the release's tag name is untrusted text, so it is
+# passed in the environment and checked against vX.Y.Z before anything uses it.
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  tap:
+    if: ${{ !github.event.release.draft && !github.event.release.prerelease }}
+    runs-on: xcode-27
+    environment: tap
+    timeout-minutes: 10
+    # One tap update at a time, in the order releases are published.
+    concurrency:
+      group: tap
+      cancel-in-progress: false
+    steps:
+      # The tag name is checked here, before it names a ref to check out or a release to download from. Only the
+      # validated version leaves this step, as a step output.
+      - name: Check the tag
+        id: tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "error: the release's tag is not of the form vX.Y.Z" >&2
+            exit 1
+          fi
+          echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: refs/tags/v${{ steps.tag.outputs.version }}
+          # The job's token is read-only, and is not left in .git/config; gh is given it on the one step that needs it.
+          persist-credentials: false
+
+      # The tag's own files must agree with the tag, as the Release workflow requires before it builds.
+      - name: Check the version
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          found=$(Scripts/version.sh)
+          if [[ "$found" != "$VERSION" ]]; then
+            echo "error: the tag says $VERSION but the files say $found" >&2
+            exit 1
+          fi
+
+      # The two checksum files the Release workflow attached, each "<64 hex digits>  <file name>". Whatever they hold
+      # is checked here, before it can go into a generated file.
+      - name: Read the checksums
+        id: sums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          dmg="mdPreview-$VERSION.dmg"
+          tool="mdpreview-$VERSION-macos-arm64.tar.gz"
+          folder="$RUNNER_TEMP/sums"
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --dir "$folder" \
+            --pattern "$dmg.sha256" --pattern "$tool.sha256"
+          for file in "$dmg" "$tool"; do
+            line=$(cat "$folder/$file.sha256")
+            if [[ ! "${line:0:64}" =~ ^[0-9a-f]{64}$ || "${line:64}" != "  $file" ]]; then
+              echo "error: $file.sha256 is not '<64 hex digits>  $file'" >&2
+              exit 1
+            fi
+          done
+          echo "dmg=$(cut -c1-64 "$folder/$dmg.sha256")" >> "$GITHUB_OUTPUT"
+          echo "tool=$(cut -c1-64 "$folder/$tool.sha256")" >> "$GITHUB_OUTPUT"
+
+      - name: Write the tap's files
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+          DMG_SHA256: ${{ steps.sums.outputs.dmg }}
+          TOOL_SHA256: ${{ steps.sums.outputs.tool }}
+        run: Scripts/tap-files.sh "$VERSION" "$DMG_SHA256" "$TOOL_SHA256" "$RUNNER_TEMP/tap-files"
+
+      # The key goes from the secret straight into an ssh-agent, never into a file, and the agent is stopped when the
+      # step ends. The agent's variables last only this step, so the clone, the commit and the push are all here.
+      # GitHub's host key is written into a known_hosts file of this step's own and required, never trusted on first
+      # use. It is the ed25519 key from https://api.github.com/meta ("ssh_keys"), whose fingerprint
+      # SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU is the one GitHub documents at
+      # https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
+      - name: Push the files to the tap
+        env:
+          TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          known_hosts="$RUNNER_TEMP/tap-known-hosts"
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$known_hosts"
+          export GIT_SSH_COMMAND="ssh -o UserKnownHostsFile=$known_hosts -o StrictHostKeyChecking=yes"
+
+          eval "$(ssh-agent -s)" > /dev/null
+          trap 'ssh-agent -k > /dev/null' EXIT
+          printf '%s\n' "$TAP_DEPLOY_KEY" | ssh-add - 2> /dev/null
+
+          git clone --quiet --depth 1 --branch main git@github.com:jaydenk/homebrew-tap.git "$RUNNER_TEMP/tap"
+          cp -R "$RUNNER_TEMP/tap-files/." "$RUNNER_TEMP/tap/"
+          cd "$RUNNER_TEMP/tap"
+          git add --all
+          if git diff --cached --quiet; then
+            echo "The tap already holds mdpreview $VERSION; nothing to push."
+            exit 0
+          fi
+          git -c user.name="mdPreview release" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "mdpreview $VERSION"
+          git push --quiet origin HEAD:main
+          echo "Pushed mdpreview $VERSION to the tap."

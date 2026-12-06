@@ -625,6 +625,145 @@ fi
 MDP_ROOT="$notes_root" env_call SKIP_NOTARY=1 write_notes 0.1.0 "$sums/mdPreview-0.1.0.dmg" "$sums/mdpreview-0.1.0-macos-arm64.tar.gz" "$sums/notes-u.md"
 expect 0 "UNNOTARISED" "write_notes: an unnotarised build says so" cat "$sums/notes-u.md"
 
+echo "tap-files.sh:" >&2
+tap_script="$scripts/tap-files.sh"
+dmg_digest=$(printf 'a%.0s' {1..64}); tool_digest=$(printf 'b%.0s' {1..64})
+tap_out="$work/tap-out"
+expect 0 "" "tap-files.sh: writes the files for a version and two checksums" "$tap_script" 0.1.0 "$dmg_digest" "$tool_digest" "$tap_out"
+expect 0 'version "0.1.0"' "tap-files.sh: the formula states its version" cat "$tap_out/Formula/mdpreview.rb"
+expect_absent "tap-files.sh: the formula has no #{version} to read before it is known" '#{version}' cat "$tap_out/Formula/mdpreview.rb"
+expect 0 "sha256 \"$tool_digest\"" "tap-files.sh: the formula carries the tool's checksum" cat "$tap_out/Formula/mdpreview.rb"
+expect_absent "tap-files.sh: the formula does not carry the DMG's checksum" "$dmg_digest" cat "$tap_out/Formula/mdpreview.rb"
+expect 0 'url "https://github.com/jaydenk/mdPreview/releases/download/v0.1.0/mdpreview-0.1.0-macos-arm64.tar.gz"' "tap-files.sh: the formula downloads the release's archive" cat "$tap_out/Formula/mdpreview.rb"
+expect 0 "depends_on arch: :arm64" "tap-files.sh: the formula needs Apple silicon" cat "$tap_out/Formula/mdpreview.rb"
+expect 0 "depends_on macos: :golden_gate" "tap-files.sh: the formula needs macOS 27" cat "$tap_out/Formula/mdpreview.rb"
+expect 0 'bin.install "mdpreview"' "tap-files.sh: the formula installs the tool into bin" cat "$tap_out/Formula/mdpreview.rb"
+expect 0 "sha256 \"$dmg_digest\"" "tap-files.sh: the cask carries the DMG's checksum" cat "$tap_out/Casks/mdpreview-app.rb"
+expect_absent "tap-files.sh: the cask does not carry the tool's checksum" "$tool_digest" cat "$tap_out/Casks/mdpreview-app.rb"
+# shellcheck disable=SC2016 # #{version} is Ruby's
+expect 0 'url "https://github.com/jaydenk/mdPreview/releases/download/v#{version}/mdPreview-#{version}.dmg"' "tap-files.sh: the cask downloads the release's DMG" cat "$tap_out/Casks/mdpreview-app.rb"
+expect 0 'app "mdPreview.app"' "tap-files.sh: the cask installs the app" cat "$tap_out/Casks/mdpreview-app.rb"
+expect 0 "strategy :github_latest" "tap-files.sh: the cask checks the latest GitHub release" cat "$tap_out/Casks/mdpreview-app.rb"
+expect 0 "io.github.jaydenk.mdPreview.savedState" "tap-files.sh: the cask's zap names the saved state" cat "$tap_out/Casks/mdpreview-app.rb"
+expect 0 "jaydenk/homebrew-tap" "tap-files.sh: the tap's README is copied in" cat "$tap_out/README.md"
+MDP_DOWNLOAD_BASE="file:///some/where/" "$tap_script" 0.1.0 "$dmg_digest" "$tool_digest" "$work/tap-base" 2>/dev/null
+expect 0 'url "file:///some/where/mdpreview-0.1.0-macos-arm64.tar.gz"' "tap-files.sh: MDP_DOWNLOAD_BASE replaces the formula's download folder" cat "$work/tap-base/Formula/mdpreview.rb"
+# shellcheck disable=SC2016 # #{version} is Ruby's
+expect 0 'url "file:///some/where/mdPreview-#{version}.dmg"' "tap-files.sh: MDP_DOWNLOAD_BASE replaces the cask's download folder" cat "$work/tap-base/Casks/mdpreview-app.rb"
+expect 2 "usage" "tap-files.sh: too few arguments are a usage error" "$tap_script" 0.1.0 "$dmg_digest" "$tool_digest"
+expect 2 "usage" "tap-files.sh: too many arguments are a usage error" "$tap_script" 0.1.0 "$dmg_digest" "$tool_digest" "$work/tap-x" extra
+expect 1 "64 hex digits" "tap-files.sh: a short DMG checksum is refused" "$tap_script" 0.1.0 "${dmg_digest:1}" "$tool_digest" "$work/tap-x"
+expect 1 "64 hex digits" "tap-files.sh: a tool checksum with a non-hex character is refused" "$tap_script" 0.1.0 "$dmg_digest" "${tool_digest:1}g" "$work/tap-x"
+expect 1 "64 hex digits" "tap-files.sh: an upper-case checksum is refused" "$tap_script" 0.1.0 "$(tr a-f A-F <<<"$dmg_digest")" "$tool_digest" "$work/tap-x"
+expect 1 "not a version" "tap-files.sh: a version that is not X.Y.Z is refused" "$tap_script" v0.1.0 "$dmg_digest" "$tool_digest" "$work/tap-x"
+expect 1 "not a version" "tap-files.sh: a version carrying a quote is refused" "$tap_script" '0.1.0"' "$dmg_digest" "$tool_digest" "$work/tap-x"
+if [[ ! -e "$work/tap-x" ]]; then
+  echo "ok: tap-files.sh: a refused call writes nothing" >&2
+else
+  echo "FAIL: tap-files.sh: a refused call wrote files" >&2
+  failures=$((failures + 1))
+fi
+
+# The Homebrew test installs the formula from a temporary tap on this machine's Homebrew, so it runs only on request:
+#   MDP_TEST_BREW=1 Scripts/test-release.sh
+# It needs the unnotarised artefacts Scripts/release.sh leaves with RELEASE_SKIP_NOTARY=1 in build/release (named
+# mdpreview-<version>-macos-arm64-unnotarised.tar.gz and mdPreview-<version>-unnotarised.dmg, each with a .sha256), which
+# it serves from a temporary folder under the real names. It changes this machine's Homebrew only by the tap
+# mdpreview-test/tmp, the trust Homebrew 7 asks for in that tap, the formula mdpreview installed from it, their
+# cache entries and developer mode (which brew tap-new turns on); it puts all of those back on every exit path,
+# and installs no cask (the cask is checked with brew style, audit and fetch only). It stops without changing anything
+# if the tap, an installed mdpreview formula or $(brew --prefix)/bin/mdpreview already exists. brew style also
+# installs Homebrew's own style gems the first time, which this does not undo.
+brew_test_tap="mdpreview-test/tmp"
+# Whether a line of a command's output is exactly the given text (no pipe, which pipefail makes a race for grep -q).
+brew_lists() { local listed; listed=$("${@:2}" 2>/dev/null) || true; grep -qxF "$1" <<<"$listed"; }
+# Homebrew's cache entries for anything named mdpreview (any case): the downloads, the links to them and half-finished ones.
+brew_cache_entries() { find "$(brew --cache)" -maxdepth 2 -iname '*mdpreview*' -not -path '*/api/*' 2>/dev/null | sort; }
+brew_developer_state() { git -C "$(brew --repository)" config --get homebrew.devcmdrun 2>/dev/null || echo false; }
+brew_tap_test() {
+  # No automatic update, cleanup or removal of other formulae that nothing needs (uninstalling would otherwise
+  # remove those too).
+  export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_AUTOREMOVE=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_ANALYTICS=1
+  local tap="$brew_test_tap" release="$scripts/../build/release" version served tool_sha dmg_sha tap_dir printed said
+  local zeros; zeros=$(printf '0%.0s' {1..64})
+  version=$("$scripts/version.sh")
+  if brew_lists "$tap" brew tap || brew_lists mdpreview brew list --formula || [[ -e "$(brew --prefix)/bin/mdpreview" ]]; then
+    echo "error: the tap $tap, an installed mdpreview formula or $(brew --prefix)/bin/mdpreview exists; not touching it" >&2
+    return 1
+  fi
+  served="$work/brew-served"; mkdir -p "$served"
+  cp "$release/mdpreview-$version-macos-arm64-unnotarised.tar.gz" "$served/mdpreview-$version-macos-arm64.tar.gz"
+  cp "$release/mdPreview-$version-unnotarised.dmg" "$served/mdPreview-$version.dmg"
+  tool_sha=$(shasum -a 256 "$served/mdpreview-$version-macos-arm64.tar.gz" | cut -d' ' -f1)
+  dmg_sha=$(shasum -a 256 "$served/mdPreview-$version.dmg" | cut -d' ' -f1)
+  export MDP_DOWNLOAD_BASE="file://$served"
+
+  # Registered before anything is created, so a failure at any point removes whatever exists by then.
+  brew_developer_was=$(brew_developer_state)
+  brew_cache_before="$work/brew-cache-before"
+  brew_cache_entries >"$brew_cache_before"
+  trap brew_tap_cleanup EXIT
+  brew tap-new --no-git "$tap" >&2
+  tap_dir=$(brew --repository "$tap")
+  # Homebrew 7 loads a non-official tap's files only once they are trusted (docs.brew.sh/Tap-Trust).
+  brew trust --formula "$tap/mdpreview" >&2
+  brew trust --cask "$tap/mdpreview-app" >&2
+
+  echo "-- a wrong checksum makes brew fetch fail, on the checksum" >&2
+  "$tap_script" "$version" "$dmg_sha" "$zeros" "$tap_dir" 2>/dev/null
+  if said=$(brew fetch --formula --force "$tap/mdpreview" 2>&1); then echo "error: the formula with a wrong checksum was fetched" >&2; return 1; fi
+  [[ "$said" == *"reports different checksum"* ]] || { echo "error: the formula failed, but not on its checksum: $said" >&2; return 1; }
+  echo "the formula: refused on its checksum" >&2
+  "$tap_script" "$version" "$zeros" "$tool_sha" "$tap_dir" 2>/dev/null
+  if said=$(brew fetch --cask --force "$tap/mdpreview-app" 2>&1); then echo "error: the cask with a wrong checksum was fetched" >&2; return 1; fi
+  [[ "$said" == *"reports different checksum"* ]] || { echo "error: the cask failed, but not on its checksum: $said" >&2; return 1; }
+  echo "the cask: refused on its checksum" >&2
+
+  echo "-- the right checksums fetch, and style and audit report nothing" >&2
+  "$tap_script" "$version" "$dmg_sha" "$tool_sha" "$tap_dir" 2>/dev/null
+  brew fetch --formula --force "$tap/mdpreview" >&2
+  brew fetch --cask --force "$tap/mdpreview-app" >&2
+  brew style "$tap_dir/Formula/mdpreview.rb" "$tap_dir/Casks/mdpreview-app.rb" >&2
+  brew audit --strict --formula "$tap/mdpreview" >&2
+  brew audit --strict --cask "$tap/mdpreview-app" >&2
+
+  echo "-- the formula installs, and the tool prints its version" >&2
+  brew install --formula "$tap/mdpreview" >&2
+  printed=$("$(brew --prefix)/bin/mdpreview" --version)
+  [[ "$printed" == *"$version"* ]] || { echo "error: mdpreview --version printed '$printed', not $version" >&2; return 1; }
+  echo "mdpreview --version printed: $printed" >&2
+  brew test "$tap/mdpreview" >&2
+}
+# Removes the installed formula, the trust, the temporary tap and the downloads cached for them, turns developer mode
+# off again if it was off, and says what it did. Runs as the exit trap of brew_tap_test's subshell.
+brew_tap_cleanup() {
+  local tap="$brew_test_tap" cached
+  if brew_lists mdpreview brew list --formula; then brew uninstall --formula --force "$tap/mdpreview" >&2 || true; fi
+  # The cache entries this run added (downloads, and the links to them): those named for the tool or the app that were
+  # not there when it began.
+  while IFS= read -r cached; do
+    grep -qxF "$cached" "$brew_cache_before" || rm -f "$cached"
+  done < <(brew_cache_entries)
+  brew untrust --formula "$tap/mdpreview" >&2 || true
+  brew untrust --cask "$tap/mdpreview-app" >&2 || true
+  if brew_lists "$tap" brew tap; then brew untap "$tap" >&2 || true; fi
+  if [[ "${brew_developer_was:-true}" != true ]]; then brew developer off >&2 || true; fi
+  echo "removed the temporary tap $tap, the formula installed from it, its trust and its cached downloads" >&2
+}
+
+if [[ "${MDP_TEST_BREW:-}" == 1 ]]; then
+  echo "tap files in a temporary Homebrew tap (MDP_TEST_BREW=1):" >&2
+  expect 0 "mdpreview --version printed" "Homebrew accepts, installs and checksums the generated files" brew_tap_test
+  if brew_lists mdpreview-test/tmp brew tap || brew_lists mdpreview brew list --formula; then
+    echo "FAIL: the temporary tap or the formula is still there" >&2
+    failures=$((failures + 1))
+  else
+    echo "ok: the temporary tap and the installed formula are gone" >&2
+  fi
+else
+  echo "skipped: the Homebrew install test (set MDP_TEST_BREW=1 to run it)" >&2
+fi
+
 if ((failures > 0)); then
   echo "$failures shell test(s) failed" >&2
   exit 1
