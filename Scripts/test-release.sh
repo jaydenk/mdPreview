@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # The shell tests for the release scripts, each run against files in a temporary folder (the scripts take the
 # repository root from MDP_ROOT). Prints one ok or FAIL line per case and exits non-zero if any failed.
 # Usage: Scripts/test-release.sh (no arguments).
@@ -270,7 +270,7 @@ xcrun() {
   case "$2" in
     submit)
       echo "$*" >"$work/submit-arguments"
-      if [[ "$STUB_VERDICT" == Hang ]]; then echo "$BASHPID" >"$work/hang-pid"; sleep 31; fi
+      if [[ "$STUB_VERDICT" == Hang ]]; then sh -c 'echo "$PPID"' >"$work/hang-pid"; sleep 31; fi
       printf '{"id":"%s","message":"Processing complete","status":"%s"}' "$ID" "$STUB_VERDICT" ;;
     log)
       if [[ "$STUB_VERDICT" == Accepted ]]; then cat "$log_accepted" >"${!#}"; else cat "$log_invalid" >"${!#}"; fi ;;
@@ -443,14 +443,15 @@ else
   echo "FAIL: make_tool_archive: the same files made a second apart give different archives" >&2
   failures=$((failures + 1))
 fi
-listing=$(TZ=UTC tar -tvzf "$work/first.tar.gz")
+# LC_ALL=C: tar writes the date in the reader's own order ("30 Nov" in Australia, "Nov 30" on the runner).
+listing=$(LC_ALL=C TZ=UTC tar -tvzf "$work/first.tar.gz")
 names=$(awk '{print $NF}' <<<"$listing" | paste -sd ' ' -)
 expect 0 "mdpreview LICENSE THIRD-PARTY-NOTICES.md" "make_tool_archive: holds mdpreview, LICENSE and THIRD-PARTY-NOTICES.md, in that order" echo "$names"
 expect 0 "root   wheel" "make_tool_archive: owner is root:wheel" echo "$listing"
 expect 0 "-rwxr-xr-x" "make_tool_archive: the tool is executable" echo "$listing"
 expect 0 "-rw-r--r--" "make_tool_archive: the documents are plain files" echo "$listing"
 expect_absent "make_tool_archive: no AppleDouble or extended-attribute files" "._" echo "$names"
-expect 0 "30 Nov 00:53" "make_tool_archive: the files carry the given time" echo "$listing"
+expect 0 "Nov 30 00:53" "make_tool_archive: the files carry the given time" echo "$listing"
 make_tool_archive "$tool_stub" "$work/LICENSE-stub" "$work/NOTICES-stub" "$work/third.tar.gz" 1796000001
 if cmp -s "$work/first.tar.gz" "$work/third.tar.gz"; then
   echo "FAIL: make_tool_archive: a different time gave the same archive" >&2

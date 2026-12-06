@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # signing-material.sh install | check | remove: puts the release signing material on a CI runner, and takes it off again
 # (release.yml).
 #

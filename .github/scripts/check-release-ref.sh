@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # check-release-ref.sh <ref> <commit>: the release workflow's first check, before any tool is installed or any secret
 # used. A tag must be refs/tags/vX.Y.Z (three numbers) on a commit that is an ancestor of origin/main, and then
 # the script prints TAG_VERSION=X.Y.Z on standard output, which the workflow adds to the environment (release.sh

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Prints the body of a version's changelog section: the lines after "## [<version>] - <date or Unreleased>" in
 # CHANGELOG.md, up to the next "## [" heading or link reference, without the heading or any leading or trailing blank
 # lines. A release's notes are this text. Exits 1, saying why, when the section is missing, empty, or holds only

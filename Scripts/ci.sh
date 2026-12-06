@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # The checks GitHub runs on every push (.github/workflows/ci.yml): one version for both tools, the shell tests, a
 # release build with no warnings, the test suite, a release build of the Mac app, and the app's smoke test.
 # Needs Xcode 27 and XcodeGen. Usage: Scripts/ci.sh (no arguments).

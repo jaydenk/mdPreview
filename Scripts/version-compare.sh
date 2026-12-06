@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Says how version A stands against version B, numerically by component (0.10.0 is newer than 0.9.0): prints newer,
 # same or older. Both must be X.Y.Z. Used by the tap workflow so a release published late cannot put the tap back to an
 # older version. Usage: Scripts/version-compare.sh <A> <B>

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Decides whether the tap workflow may write a release into the tap: prints "update" when the tap's formula is absent or
 # holds this version or an older one, and "keep" when it holds a newer one (a release published after a newer one must
 # not put the tap back). The version the tap holds is the formula's one version line; a formula with none, or with more

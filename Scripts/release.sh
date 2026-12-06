@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # release.sh: builds the Mac app and the terminal tool for release, signed with Developer ID, from a clean commit. This
 # file is functions until its last line, so Scripts/test-release.sh can source it. Everything it prints goes to standard
 # error. The workflow runs it on a tag, and it runs the same way at a desk.

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # disk-image.sh: functions for the release's disk image, sourced by make-dmg.sh and release.sh; it runs nothing itself.
 # An attached image is always found and detached by its device (/dev/diskN), never by a mount point, which a failed or
 # half-finished attach never has. hdiutil's attach, create and detach are deprecated on macOS 27 in favour of

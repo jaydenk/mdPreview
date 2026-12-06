@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # make-dmg.sh <app> <dmg>
 # A compressed (UDZO), read-only DMG with the volume name "mdPreview", holding the app and a link to /Applications, so
 # the app can be dragged across in Finder. Apple's tools only; no third-party tool. The DMG is unsigned: release.sh

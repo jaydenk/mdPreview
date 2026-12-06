@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Writes the Homebrew tap's three files for a release: Formula/mdpreview.rb (the terminal tool, ready-built),
 # Casks/mdpreview-app.rb (the Mac app) and README.md (kept in Packaging/homebrew/README.md). The version and both
 # checksums come from the release; the checksums are the 64 hex digits in the release's .sha256 files.

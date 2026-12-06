@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Prints the version both tools carry: MARKETING_VERSION in App/project.yml. Exits 1, naming the files, if the terminal
 # tool's constant (Arguments.version in Sources/MDPreviewTerminal/Arguments.swift) or the app's Info.plist
 # (CFBundleShortVersionString) says anything else. The Info.plist reads $(MARKETING_VERSION), so only the terminal
