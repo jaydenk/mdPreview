@@ -20,6 +20,8 @@
     const handler = window.webkit.messageHandlers.mdp;
 
     const remoteText = document.createElement('span');
+    // A polite live region, like the notice: VoiceOver reads the bar when it appears.
+    remoteText.setAttribute('role', 'status');
     const remoteButton = document.createElement('button');
     remoteButton.type = 'button';
     remoteButton.textContent = 'Load Remote Images';
@@ -172,10 +174,11 @@
     // fallbacks, and it reflows when the sheet arrives (or, if it fails, when the previous theme's
     // sheet is dropped). So whatever place the page means to show while a theme is loading is
     // remembered, kept in step with patches and with the reader's own scrolling, and placed again
-    // once the link's load or error fires, or after two seconds if neither does: a sheet that never
-    // arrives must not hold the place for ever, pulling the page back to it on every patch.
+    // once the link's load or error fires, or after `mdp.themeWaitLimit` (two seconds) if neither
+    // does: a sheet that never arrives must not hold the place for ever, pulling the page back to it
+    // on every patch.
     // A place is `{ element, line, offset }` (element may be null) or `{ heading, index }`.
-    const themeWaitLimit = 2000;
+    let themeWaitLimit = 2000;
     let themeLoading = false;
     let intended = null;
     let themeTimer = null;
@@ -191,6 +194,23 @@
         }
         const element = place.element && place.element.isConnected ? place.element : elementForLine(place.line);
         if (element) placeAt(element, place.offset);
+    };
+
+    /**
+     * While a theme loads, takes a scroll the page did not make as the reader's new place to keep.
+     * One exception: when the page gets shorter (base.css's fallbacks can make it so), the scroll
+     * position is clamped to the new bottom. That moves it up to exactly the bottom, which a reader
+     * scrolling up from where the page was placed cannot do, so it is not taken for the reader.
+     * Called from the scroll event and before a patch is placed, since a patch can land between a
+     * reader's scroll and its event.
+     */
+    const adoptReadersScroll = () => {
+        if (!themeLoading) return;
+        const y = window.scrollY;
+        if (Math.abs(y - placedY) < 1) return;
+        const bottom = document.documentElement.scrollHeight - window.innerHeight;
+        if (!(y < placedY && y >= bottom - 1)) intended = anchorAtTop();
+        placedY = y;
     };
 
     /** Remembers `place` as the one to show once the theme has loaded, if one is loading. */
@@ -209,8 +229,14 @@
         // Placing may not scroll at all, and a page off screen gets no scroll events: report here.
         reportScroll();
     };
-    themeLink.addEventListener('load', themeSettled);
-    themeLink.addEventListener('error', themeSettled);
+
+    // A sheet that arrives (or fails) after the page stopped waiting still reflows the page without
+    // scrolling it, so the place at the top has changed: report it either way.
+    const themeArrived = () => {
+        if (themeLoading) themeSettled(); else reportScroll();
+    };
+    themeLink.addEventListener('load', themeArrived);
+    themeLink.addEventListener('error', themeArrived);
 
     let headingElements = [];
 
@@ -245,7 +271,7 @@
     // page is not on screen and frames are not produced. A scroll the page did not make while a
     // theme loads is the reader moving on: that becomes the place to show once it has loaded.
     window.addEventListener('scroll', () => {
-        if (themeLoading && Math.abs(window.scrollY - placedY) >= 1) intended = anchorAtTop();
+        adoptReadersScroll();
         reportScroll();
     }, { passive: true });
 
@@ -411,6 +437,7 @@
 
         // While a theme loads, the place meant to be shown is kept rather than the place at the top
         // of a layout that is about to change. (A heading scrolled to is placed again as itself.)
+        adoptReadersScroll();
         const keepsIntended = intended !== null && intended.heading === undefined;
         const anchor = keepsIntended ? intended : anchorAtTop();
         const focused = stopIdentity(document.activeElement);
@@ -496,7 +523,7 @@
             notePlaced();
         }
         clearTimeout(themeTimer);
-        themeTimer = setTimeout(themeSettled, themeWaitLimit);
+        themeTimer = setTimeout(themeSettled, api.themeWaitLimit);
         themeLink.setAttribute('href', href);
     };
 
@@ -510,6 +537,14 @@
         setTheme,
         /** How long a notice shows, in milliseconds. */
         noticeDuration: 4000,
+        /**
+         * How long, in milliseconds, a theme switch holds the place while its stylesheet has neither
+         * loaded nor failed. Read when a switch starts; a test may change it.
+         */
+        get themeWaitLimit() { return themeWaitLimit; },
+        set themeWaitLimit(value) {
+            if (Number.isFinite(value) && value >= 0) themeWaitLimit = value;
+        },
         /** Shows `text` for `duration` milliseconds (the standard duration unless a test says otherwise). */
         notice(text, duration) {
             noticeElement.textContent = String(text);
@@ -522,11 +557,12 @@
         },
         setRemoteImageNotice(count) {
             const n = Number.isSafeInteger(count) ? count : 0;
+            // Shown before its text is set, so the change is announced (the text is a live region).
+            remoteBar.hidden = n <= 0;
             remoteText.textContent = n === 1
                 ? 'This document has 1 remote image. Loading it tells its host you opened the document.'
                 : 'This document has ' + n
                     + ' remote images. Loading them tells their hosts you opened the document.';
-            remoteBar.hidden = n <= 0;
         },
     };
     Object.freeze(api);

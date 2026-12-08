@@ -691,17 +691,41 @@ import WebKit
         }
     }
 
-    @Test func aThemeLoadThatNeverSettlesStopsHoldingThePlaceAfterTwoSeconds() async throws {
+    /// A script statement making `settled` a promise for the theme's next load or error, kept on
+    /// `window` so a later statement can await it.
+    /// Restores `position` and waits for both reports it causes (the restore's own and its scroll
+    /// event's), so no report from it can be taken for a later one.
+    func restore(_ h: WebHarness, _ position: SavedPosition) async throws {
+        let isScroll: (PageMessage) -> Bool = { if case .scroll = $0 { true } else { false } }
+        let start = h.messages.count
+        h.page.scroll(to: position)
+        try await h.nextMessage(from: start, where: isScroll)
+        let first = try #require(h.messages.indices.first { $0 >= start && isScroll(h.messages[$0]) })
+        try await h.nextMessage(from: first + 1, where: isScroll)
+    }
+
+    static let keepSettled = """
+        \(WebHarness.themeSettled)
+        window.mdpTestSettled = settled;
+        """
+
+    @Test func aThemeLoadThatNeverSettlesStopsHoldingThePlaceAfterTheLimit() async throws {
         try await Self.withPage { h in
             try await h.render(Self.themeDocument)
+            #expect(try await h.jsInt("return mdp.themeWaitLimit") == 2000)
             let start = h.messages.count
-            // The harness never answers this stylesheet: no load or error event will come.
-            let began = try await h.jsDouble("mdp.setTheme('held forever', ''); return performance.now();")
+            // The harness never answers this stylesheet: no load or error event will come. The limit
+            // is injected so the test need not wait two seconds.
+            let began = try await h.jsDouble("""
+                mdp.themeWaitLimit = 200;
+                mdp.setTheme('held forever', '');
+                return performance.now();
+                """)
             // The page stops waiting by itself and reports where it stands. The test waits for that
             // report, not for a fixed time.
             try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
             let waited = try await h.jsDouble("return performance.now()") - began
-            #expect(waited >= 1950, "stopped waiting after \(waited) ms")
+            #expect(waited >= 190, "stopped waiting after \(waited) ms")
             // The reader scrolls and, in the same turn, the file changes: the reload keeps the
             // reader's place, not the one held when the theme was chosen.
             let apply = try h.applyStatement(Self.blocks(Self.paragraphs(600) + ["Appended"]), revision: 1)
@@ -714,13 +738,39 @@ import WebKit
         }
     }
 
+    @Test func aStylesheetArrivingAfterTheLimitIsReported() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.themeDocument)
+            try await restore(h, SavedPosition(line: 601, offset: 4))
+            var start = h.messages.count
+            try await h.js("mdp.themeWaitLimit = 200; mdp.setTheme('held', '');")
+            try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
+            // The page has stopped holding the place; now the sheet arrives and reflows the page.
+            start = h.messages.count
+            try await h.js(Self.keepSettled)
+            h.heldThemes.open()
+            try await h.js("await window.mdpTestSettled;")
+            let report = try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
+            guard case .scroll(let position, _) = report else { return }
+            // The report names the paragraph now at the top, in the new metrics.
+            let atTop = try await h.jsInt("""
+                return Array.from(document.querySelectorAll('#doc p'))
+                    .filter((p) => p.getBoundingClientRect().top <= 0).length - 1;
+                """)
+            #expect(try await h.jsString("return getComputedStyle(\(Self.paragraph("Paragraph 0"))).fontSize") == "26px")
+            #expect(position.line == 2 * atTop + 1)
+            #expect(position.line != 601)
+        }
+    }
+
     @Test func aScrollWhileTheThemeLoadsIsKept() async throws {
         try await Self.withPage { h in
             try await h.render(Self.themeDocument)
-            h.page.scroll(to: SavedPosition(line: 601, offset: 4))
+            try await restore(h, SavedPosition(line: 601, offset: 4))
             #expect(abs(try await topOfParagraph(h, 300) + 4) <= 1)
-            // The stylesheet is held back until the test lets it through.
-            try await h.js("mdp.setTheme('held', '')")
+            // The stylesheet is held back until the test lets it through, and the page waits for it
+            // however long the test takes.
+            try await h.js("mdp.themeWaitLimit = 600000; mdp.setTheme('held', '');")
             // The reader scrolls on to paragraph 400 (line 801) while it is still on its way.
             let start = h.messages.count
             try await h.js("""
@@ -730,10 +780,7 @@ import WebKit
             try await h.nextMessage(from: start) {
                 if case .scroll(let position, _) = $0 { position.line == 801 } else { false }
             }
-            try await h.js("""
-                \(WebHarness.themeSettled)
-                window.mdpTestSettled = settled;
-                """)
+            try await h.js(Self.keepSettled)
             h.heldThemes.open()
             let fontSize = try await h.jsString("""
                 await window.mdpTestSettled;
@@ -742,6 +789,58 @@ import WebKit
             // The theme really did reflow the page, and the reader's paragraph is still at the top.
             #expect(fontSize == "26px")
             #expect(abs(try await topOfParagraph(h, 400) + 4) <= 1)
+        }
+    }
+
+    @Test func aScrollFollowedByAPatchBeforeItsEventIsKept() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.themeDocument)
+            try await restore(h, SavedPosition(line: 601, offset: 4))
+            try await h.js("mdp.themeWaitLimit = 600000; mdp.setTheme('held', '');")
+            // The reader scrolls to paragraph 400 and the file changes in the same turn, before
+            // the scroll event is dispatched.
+            let apply = try h.applyStatement(Self.blocks(Self.paragraphs(600) + ["Appended"]), revision: 1)
+            try await h.js("""
+                const p = \(Self.paragraph("Paragraph 400"));
+                scrollTo(0, p.getBoundingClientRect().top + scrollY + 4);
+                \(apply)
+                """)
+            #expect(abs(try await topOfParagraph(h, 400) + 4) <= 1)
+            try await h.js(Self.keepSettled)
+            h.heldThemes.open()
+            try await h.js("await window.mdpTestSettled;")
+            #expect(abs(try await topOfParagraph(h, 400) + 4) <= 1)
+        }
+    }
+
+    @Test func aClampWhileTheThemeLoadsIsNotTakenForTheReader() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.themeDocument)
+            try await restore(h, SavedPosition(line: 1121, offset: 4))
+            #expect(abs(try await topOfParagraph(h, 560) + 4) <= 1)
+            try await h.js("mdp.themeWaitLimit = 600000; mdp.setTheme('held', '');")
+            // Without the theme the page gets much shorter (as base.css's fallbacks can make it),
+            // so the scroll position is clamped to the new bottom. That is not the reader moving.
+            let start = h.messages.count
+            let clamped = try await h.jsBool("""
+                const before = scrollY;
+                document.documentElement.style.setProperty('--mdp-font-size', '8px');
+                const bottom = document.documentElement.scrollHeight - innerHeight;
+                return scrollY < before && Math.abs(scrollY - bottom) < 1;
+                """)
+            #expect(clamped)
+            try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
+            try await h.js("""
+                document.documentElement.style.removeProperty('--mdp-font-size');
+                \(Self.keepSettled)
+                """)
+            h.heldThemes.open()
+            let fontSize = try await h.jsString("""
+                await window.mdpTestSettled;
+                return getComputedStyle(\(Self.paragraph("Paragraph 560"))).fontSize;
+                """)
+            #expect(fontSize == "26px")
+            #expect(abs(try await topOfParagraph(h, 560) + 4) <= 1)
         }
     }
 
@@ -987,6 +1086,19 @@ import WebKit
             let many = try await h.jsString(text)
             #expect(many == "This document has 3 remote images. Loading them tells their hosts you opened the document.")
             #expect(!one.contains("image(s)") && !many.contains("image(s)"))
+        }
+    }
+
+    /// VoiceOver hears the bar when it appears, as it does a notice, and can find it by name.
+    @Test func remoteImageBarIsALabelledLiveRegion() async throws {
+        try await Self.withPage { h in
+            let roles = try await h.jsString("""
+                const bar = document.getElementById('mdp-remote-images');
+                return [bar.getAttribute('role'), bar.getAttribute('aria-label'),
+                    bar.querySelector('span').getAttribute('role'),
+                    document.getElementById('mdp-notice').getAttribute('role')].join('|');
+                """)
+            #expect(roles == "region|Remote images|status|status")
         }
     }
 

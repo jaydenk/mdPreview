@@ -626,6 +626,21 @@ private func bundledText(_ name: String, in folder: String) throws -> String {
         #expect(catalog.revision(of: theme) != second)
     }
 
+    /// `cp -p` or `touch -r` can put back the size and modification time; the change time still moves.
+    @Test func anEditThatKeepsSizeAndModificationTimeChangesTheRevision() throws {
+        let folder = try TemporaryFolder()
+        let file = try folder.write("night.css", minimalTheme)
+        let stamp: [FileAttributeKey: Any] = [.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)]
+        try FileManager.default.setAttributes(stamp, ofItemAtPath: file.path)
+        let catalog = ThemeCatalog(userFolder: folder.url)
+        let theme = catalog.resolve(id: "user:night.css").theme
+        let before = catalog.revision(of: theme)
+
+        try folder.write("night.css", minimalTheme.replacingOccurrences(of: "#222", with: "#333"))
+        try FileManager.default.setAttributes(stamp, ofItemAtPath: file.path)
+        #expect(catalog.revision(of: theme) != before)
+    }
+
     @Test func builtInThemesHaveNoRevision() {
         let catalog = ThemeCatalog(userFolder: URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)"))
         for theme in catalog.themes() {

@@ -131,6 +131,7 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Move to a checkbox → VoiceOver says its label, that it is a checkbox, and whether it is ticked; pressing Control-Option-Space ticks it, and VoiceOver announces the new state.
 - [ ] Move to a sidebar row → VoiceOver says the heading's text (and, when tasks sit under it, "2 of 5 done"), within the list named Headings.
 - [ ] Move to the toolbar's progress text → VoiceOver reads it as, for example, "3 of 12 tasks done", not as the symbols. When a document has no tasks, there is no empty item to land on.
+- [ ] With VoiceOver on and remote images off, open `images.md` → VoiceOver reads the bar's sentence ("This document has 1 remote image…") as it appears, and the rotor lists a region named "Remote images" holding the Load Remote Images button.
 
 ## Themes and appearance
 

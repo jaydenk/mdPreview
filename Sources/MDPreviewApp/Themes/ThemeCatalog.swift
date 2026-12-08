@@ -73,18 +73,20 @@ public struct ThemeCatalog: Sendable {
     }
 
     /// What changes when `theme`'s stylesheet is edited: "" for a built-in theme (it only changes
-    /// with the app), and the modification time and size of a user theme's file ("" if it cannot be
-    /// read). The page puts it in the stylesheet's address, so an edited theme is fetched again.
+    /// with the app); for a user theme, its file's inode, change time, modification time and size
+    /// ("" if it cannot be read). The change time moves on every write, even one that puts the
+    /// modification time back (`cp -p`, `touch -r`), and the inode changes when a file is replaced.
+    /// The page puts it in the stylesheet's address, so an edited theme is fetched again.
     public func revision(of theme: Theme) -> String {
-        guard theme.id.hasPrefix(Self.userPrefix) else { return "" }
-        let fileName = String(theme.id.dropFirst(Self.userPrefix.count))
-        guard !fileName.isEmpty, !fileName.contains("/") else { return "" }
-        let path = userFolder.appending(path: fileName, directoryHint: .notDirectory).path
+        guard theme.id.hasPrefix(Self.userPrefix),
+              let path = userThemePath(fileName: String(theme.id.dropFirst(Self.userPrefix.count)))
+        else { return "" }
         // stat follows a symbolic link, as reading the theme does, so an edit to its target counts.
         var status = stat()
         guard stat(path, &status) == 0 else { return "" }
+        let changed = status.st_ctimespec
         let modified = status.st_mtimespec
-        return "\(modified.tv_sec).\(modified.tv_nsec)-\(status.st_size)"
+        return "\(status.st_ino)-\(changed.tv_sec).\(changed.tv_nsec)-\(modified.tv_sec).\(modified.tv_nsec)-\(status.st_size)"
     }
 
     public func ensureUserFolderExists() throws {
@@ -188,12 +190,17 @@ public struct ThemeCatalog: Sendable {
         return (valid, rejected)
     }
 
-    private func load(fileName: String) -> Loaded {
+    /// The path of `fileName` in the user folder, or nil when the name cannot be a theme: empty,
+    /// hidden, not `.css`, or not a plain file name.
+    private func userThemePath(fileName: String) -> String? {
         guard !fileName.isEmpty, !fileName.hasPrefix("."), !fileName.contains("/"),
               fileName.lowercased().hasSuffix(".css")
-        else { return .ignored }
+        else { return nil }
+        return userFolder.appending(path: fileName, directoryHint: .notDirectory).path
+    }
 
-        let path = userFolder.appending(path: fileName, directoryHint: .notDirectory).path
+    private func load(fileName: String) -> Loaded {
+        guard let path = userThemePath(fileName: fileName) else { return .ignored }
         guard let data = Self.readRegularFile(atPath: path, limit: Self.maximumByteCount),
               let text = String(validating: data, as: UTF8.self),
               Self.declaresVariable(text)
