@@ -108,8 +108,12 @@ install() {
 
   # Without -v: whether the certificate is valid (its chain reaches Apple's root) is for check to prove.
   identities=$(security find-identity -p codesigning "$KEYCHAIN_PATH")
-  grep -Eq "\"Developer ID Application: .+ \\($TEAM\\)\"" <<<"$identities" \
-    || fail "no Developer ID Application identity for $TEAM in the imported certificate"
+  if ! grep -Eq "\"Developer ID Application: .+ \\($TEAM\\)\"" <<<"$identities"; then
+    # What the file did hold, so the wrong export can be told from a certificate without its private key (none listed).
+    echo "The imported file holds these signing identities (a certificate without its private key is not one):" >&2
+    sed -n 's/^ *[0-9]*) [0-9A-F]* /  /p' <<<"$identities" | LC_ALL=C sort -u >&2
+    fail "no Developer ID Application identity for $TEAM in the imported certificate"
+  fi
 
   # The one secret on a command line: notarytool store-credentials takes the password as --password or from an
   # interactive prompt, and driving a prompt through a pseudo-terminal would be fragile. The exposure: this one command,

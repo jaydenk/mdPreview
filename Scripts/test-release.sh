@@ -705,6 +705,14 @@ expect 0 "" "signing-material install: a wrong .p12 password leaves nothing behi
 expect 1 "isn't valid base64" "signing-material install: garbage for the certificate fails" \
   signing_run install DEVELOPER_ID_P12_BASE64='!!!not base64!!!'
 expect 0 "" "signing-material install: garbage for the certificate leaves nothing behind" no_signing_trace
+# A third certificate file: the same key under another team's name, as when the wrong certificate is exported.
+sed 's/(X72LEXP4DY)/(ABCDE12345)/' "$sign_dir/cert.cnf" >"$sign_dir/other.cnf"
+/usr/bin/openssl req -x509 -new -key "$sign_dir/key.pem" -days 2 -config "$sign_dir/other.cnf" -out "$sign_dir/other.pem" 2>/dev/null
+/usr/bin/openssl pkcs12 -export -inkey "$sign_dir/key.pem" -in "$sign_dir/other.pem" -passout pass:throwaway-password \
+  -out "$sign_dir/other.p12" 2>/dev/null
+expect 1 "Throwaway Test (ABCDE12345)" "signing-material install: a certificate for another team fails, listing what the file held" \
+  signing_run install DEVELOPER_ID_P12_BASE64="$(base64 <"$sign_dir/other.p12" | tr -d '\n')"
+expect 0 "" "signing-material install: a certificate for another team leaves nothing behind" no_signing_trace
 expect 1 "NOTARY_PASSWORD" "signing-material install: a missing secret fails, naming it" signing_run install NOTARY_PASSWORD=
 expect 0 "" "signing-material install: a missing secret leaves nothing behind" no_signing_trace
 expect 1 "notary credentials" "signing-material install: refused notary credentials fail" signing_run install STUB_NOTARY_FAIL=store
