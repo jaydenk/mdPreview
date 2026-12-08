@@ -327,6 +327,29 @@ spctl() { [[ "$1" == --status ]] || return 2; echo "assessments enabled"; }
 expect 0 "assessments enabled" "gatekeeper_status: enabled assessments are recorded" gatekeeper_status
 unset -f spctl
 
+echo "release.sh tool_is_notarised (codesign and spctl stubbed):" >&2
+# codesign fails until it has been asked TICKET_AFTER times (the count is kept in a file: expect runs a subshell).
+# shellcheck disable=SC2329 # called by ticket_is_visible
+codesign() {
+  local asked
+  asked=$(($(cat "$work/ticket-asked" 2>/dev/null || echo 0) + 1)); echo "$asked" >"$work/ticket-asked"
+  if (( asked >= TICKET_AFTER )); then return 0; fi
+  echo "test-requirement: code failed to satisfy specified code requirement(s)" >&2; return 3
+}
+# shellcheck disable=SC2329 # called by gatekeeper_accepts
+spctl() { printf '%s: %s\n%s\n' "${!#}" "$SPCTL_SAYS" "$SPCTL_SOURCE"; }
+TICKET_POLL_SECONDS=1 SPCTL_SAYS=accepted SPCTL_SOURCE="$NOTARISED_SOURCE"
+rm -f "$work/ticket-asked"; TICKET_AFTER=3 TICKET_LIMIT_SECONDS=5
+expect 0 "visible online after about 2 seconds" "tool_is_notarised: waits for a ticket that appears late, then passes" tool_is_notarised "$work/tool"
+expect 0 "" "tool_is_notarised: asked until the ticket appeared, and no more" test "$(cat "$work/ticket-asked")" -eq 3
+rm -f "$work/ticket-asked"; TICKET_AFTER=1000 TICKET_LIMIT_SECONDS=2
+expect 1 "no notarisation ticket" "tool_is_notarised: a ticket that never appears fails at the limit" tool_is_notarised "$work/tool"
+expect 1 "code failed to satisfy" "tool_is_notarised: and shows codesign's own message" tool_is_notarised "$work/tool"
+rm -f "$work/ticket-asked"; TICKET_AFTER=1 SPCTL_SAYS=rejected SPCTL_SOURCE="source=Unnotarized Developer ID"
+expect 1 "rejected" "tool_is_notarised: a visible ticket that Gatekeeper still rejects fails" tool_is_notarised "$work/tool"
+unset -f codesign spctl
+TICKET_LIMIT_SECONDS=900 TICKET_POLL_SECONDS=15
+
 echo "make-dmg.sh, mount_dmg and detach_dmg:" >&2
 dummy_app="$work/mdPreview.app"
 mkdir -p "$dummy_app/Contents/MacOS"

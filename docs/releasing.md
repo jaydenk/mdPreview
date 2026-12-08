@@ -406,14 +406,14 @@ for real for the first time at the first tag or publish:
   first release is published;
 - `brew install` of the published formula and cask: the last part of the checklist.
 
-One check is not yet settled and is not a matter of dry run against tag. `Scripts/release.sh` must tell a notarised
-terminal tool from an un-notarised one, and a bare executable carries no stapled ticket, so macOS answers from Apple's
-records. The check is the single function `tool_is_notarised` (`spctl -a -t install`). On this Mac it rejected a tool that
-was signed but not notarised, but it has not yet been seen to accept a notarised one. The first real notarised run, which
-is the first desk run or the first dry run, whichever comes first, settles it. If it fails there on a tool that Apple
-accepted (`notary-log-tool.json` says `Accepted`), swap in the alternative described in the comment above that function
-(`codesign --verify --strict -R="notarized"`), through a pull request with its own test, rather than an ad hoc edit to
-get a run through.
+The terminal tool's last check waits. A bare executable has nowhere to carry a stapled ticket, so macOS answers from
+Apple's records, and those records lag behind the notary service: on the first notarised run (8 December 2026) the tool
+was `Accepted`, yet `spctl` and `codesign` both called it un-notarised for about four minutes, then both passed with
+nothing changed. So `tool_is_notarised` in `Scripts/release.sh` asks `codesign --check-notarization` every 15 seconds
+for up to 15 minutes, and only then asks Gatekeeper (`spctl -a -t install`), whose answer is the verdict. If the wait
+runs out, the report says so and shows codesign's message; `notary-log-tool.json` shows whether Apple accepted the
+submission. A run that fails here has used its three submissions, so check Apple's
+[system status](https://developer.apple.com/system-status/) before running again.
 
 Nor is it known whether Gatekeeper's assessments are enabled on the hosted runner. `Scripts/release.sh` records
 `spctl --status` in the signing report (the section "Gatekeeper on this machine") before the final checks, so the first

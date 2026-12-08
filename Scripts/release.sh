@@ -54,6 +54,10 @@ EXPORT_STALLED_CI="the export didn't finish in 10 minutes; the signing key's acc
 # Two submissions must fit the workflow's job beside the tests and the archive, so each gets 25 minutes.
 NOTARY_LIMIT_SECONDS=1500
 NOTARISED_SOURCE="source=Notarized Developer ID"
+# The terminal tool's ticket takes minutes to become visible to the online lookup after the notary service accepts it
+# (about four on the first run), so the final check waits for it, asking every 15 seconds for up to 15 minutes.
+TICKET_LIMIT_SECONDS=900
+TICKET_POLL_SECONDS=15
 # Set by main: the notarytool arguments that name the credentials (a keychain profile, never raw secrets), and whether
 # notarisation is skipped (1) for a desk run that uploads nothing.
 notary_auth=()
@@ -628,15 +632,26 @@ gatekeeper_status() { spctl --status 2>&1 || true; }
 spctl_open() { gatekeeper_accepts -a -t open --context context:primary-signature -vvv "$1"; }
 spctl_exec() { gatekeeper_accepts -a -t exec -vvv "$1"; }
 
-# tool_is_notarised <path>: Gatekeeper's verdict on the bare terminal tool. THE CHOICE OF ASSESSMENT IS ONE LINE, BELOW,
-# AND IS NOT SETTLED. Tried on this Mac against a Developer ID signed tool that is NOT notarised, both candidates fail
-# it, so both can tell the two apart in one direction:
-#   spctl -a -t install -vvv   says "rejected, source=Unnotarized Developer ID" (the same for -t exec)
-#   codesign --verify --strict -R="notarized"   says "code failed to satisfy specified code requirement(s)"
-# What no run here could show is that either one PASSES for a notarised bare executable (which carries no stapled
-# ticket, so the answer comes from the notary service's records). Task 8's first real, notarised run settles it: if the
-# spctl line doesn't pass, swap in the codesign one, with `-R="notarized"` as the whole check.
+# ticket_is_visible <path>: Apple's records hold a notarisation ticket for this code. --check-notarization makes codesign
+# ask online; a bare executable has nowhere to carry a stapled ticket, so there is no other source.
+ticket_is_visible() { codesign --verify --strict -R="notarized" --check-notarization "$1"; }
+
+# tool_is_notarised <path>: Gatekeeper's verdict on the bare terminal tool. The first notarised run (2026-12-08) showed
+# that the ticket is not visible to the online lookup at the moment the notary service answers Accepted: codesign and
+# spctl both said "Unnotarized Developer ID" for about four minutes, then both passed with nothing changed. So this
+# waits, within a limit, for the ticket to be visible, and then asks Gatekeeper, which is the verdict.
 tool_is_notarised() {
+  local waited=0
+  until ticket_is_visible "$1" 2>/dev/null; do
+    if (( waited >= TICKET_LIMIT_SECONDS )); then
+      echo "no notarisation ticket for $1 is visible online after $waited seconds; codesign says:"
+      ticket_is_visible "$1" || true
+      return 1
+    fi
+    sleep "$TICKET_POLL_SECONDS"
+    waited=$((waited + TICKET_POLL_SECONDS))
+  done
+  echo "the notarisation ticket was visible online after about $waited seconds"
   gatekeeper_accepts -a -t install -vvv "$1"
 }
 
