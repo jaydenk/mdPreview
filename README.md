@@ -79,7 +79,7 @@ swift run mdpreview --color=always README.md | less -R
 | `/`, then Enter | Search (Escape cancels); `n` / `N` go to the next / previous match. Matches are highlighted as you type, and the view moves only on Enter. Case is ignored unless the search has a capital letter. The status bar shows which matching line you are on, such as `2/12` |
 | Escape | Clear the search: its highlights and its match count |
 | `o` | Headings outline: ↑ ↓ to choose, Enter to jump, `o` or Escape to close |
-| `c` | Copy the code block in view to the clipboard; when several are in view, each is labelled with a letter to press |
+| `c` | Copy the code block in view to the clipboard (over SSH, through the terminal: see [Copying over SSH and in tmux](#copying-over-ssh-and-in-tmux)); when several are in view, each is labelled with a letter to press |
 | `m` | Turn mouse support on or off; when on, clicking a checkbox's mark ticks it, and clicking elsewhere on a heading's or checkbox's line focuses it |
 | `?` | Show the keys in a box: ↑ ↓ or `j` `k` scroll it, `?`, `q` or Escape close it |
 | Ctrl-L | Clear the screen and draw it again, for when something else has written over it |
@@ -97,6 +97,21 @@ swift run mdpreview --color=always README.md | less -R
 - Text wraps to the window, or to `--width` columns if that is narrower, and never wider than 100 columns of text. A table too wide to fit keeps its shape and scrolls sideways.
 - In iTerm2 and kitty the window title is the file's name while the viewer is open (control and bidirectional characters removed, at most 200 characters), and the title from before comes back when it closes, is suspended or crashes. Other terminals, tmux, `TERM=dumb` and standard input leave the title alone: the title is set only where the terminal can put the old one back (xterm's title stack, `CSI 22 t` and `CSI 23 t`), which Ghostty and WezTerm ignore and Terminal.app is not known to support.
 - A stop from outside (`kill -TSTP`) is handled like Ctrl-Z: the viewer puts the terminal back before it stops, and takes it again when continued with `fg`.
+
+### Copying over SSH and in tmux
+
+When `mdpreview` runs over SSH (`SSH_TTY` or `SSH_CONNECTION` is set and not empty), `c` does not touch the remote Mac's clipboard, which is not yours. It sends the code block back through the connection with an OSC 52 escape sequence instead, and the terminal you are looking at puts it on your clipboard. The status bar then says, for example, `Copied 3 lines through the terminal`. A terminal cannot report whether it accepted the text, so that notice means only that it was sent.
+
+- The text travels only as base64, so nothing in a code block can end the sequence early or act as a control.
+- A block whose base64 would pass 100,000 bytes (about 75,000 bytes of text) is not sent at all, rather than cut short: the status bar says `Too long to copy through the terminal`.
+- Your terminal must allow programs to set the clipboard. kitty, Ghostty and WezTerm do by default. In iTerm2, turn on Settings > General > Selection > "Applications in terminal may access clipboard". Terminal.app is not known to support OSC 52.
+- In tmux, which by default stops programs inside it from setting the clipboard, add this line to `~/.tmux.conf` (it is the same in fish and bash), then reload it or restart tmux:
+
+  ```
+  set -s set-clipboard on
+  ```
+
+  tmux then passes the copy on to the terminal outside it, as long as tmux knows that terminal can take it (it assumes so for any `TERM` starting with `xterm`; `tmux info | grep Ms` shows it).
 
 ### Colour
 
@@ -221,7 +236,7 @@ swift test
 
 `swift test` does not launch the Mac app. `Scripts/smoke-app.sh` and the manual checks (see "Mac app") cover that.
 
-The viewer's end-to-end tests run the built `mdpreview` under a pseudo-terminal on temporary copies of their documents. They point `MDPREVIEW_STATE_DIR` at a temporary folder, and set `MDPREVIEW_CLIPBOARD_FILE`, which makes copying write to that file instead of the clipboard. The terminal driver's tests use a hidden `--terminal-check` diagnostic (it can crash on purpose to test the restore path), which the binary accepts only when `MDPREVIEW_TERMINAL_CHECK` is `1`. None of these is needed in normal use.
+The viewer's end-to-end tests run the built `mdpreview` under a pseudo-terminal on temporary copies of their documents. They point `MDPREVIEW_STATE_DIR` at a temporary folder, and set `MDPREVIEW_CLIPBOARD_FILE`, which makes copying write to that file instead of the clipboard (except over SSH, where copying goes through the terminal and the file is not written). The terminal driver's tests use a hidden `--terminal-check` diagnostic (it can crash on purpose to test the restore path), which the binary accepts only when `MDPREVIEW_TERMINAL_CHECK` is `1`. None of these is needed in normal use.
 
 To also parse every `.md` file under a folder of your own and check the parser's invariants on each, set `MDPREVIEW_CORPUS`: `MDPREVIEW_CORPUS=~/Documents swift test --filter corpus`. The test is skipped when the variable is unset, it only reads, it skips files over 5 MiB, and it does not descend into `node_modules`, `.git` or `.build`.
 

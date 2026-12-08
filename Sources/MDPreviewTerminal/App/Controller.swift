@@ -24,6 +24,8 @@ final class Controller {
     private let width: Int?
     private let positions: PositionStore
     private let clipboard: Clipboard
+    /// Where `c` sends code: the pasteboard, or the terminal over SSH (`Clipboard.route`).
+    private let copyRoute: CopyRoute
     private let encoder: ANSIEncoder
     /// Code is highlighted only when the screen shows colour.
     private let usesColour: Bool
@@ -50,6 +52,7 @@ final class Controller {
         self.width = width
         self.positions = positions
         self.clipboard = clipboard
+        self.copyRoute = Clipboard.route(environment: ProcessInfo.processInfo.environment)
         self.document = input.document
         self.initialIdentity = input.identity
         self.title = input.file?.lastPathComponent ?? "standard input"
@@ -88,11 +91,14 @@ final class Controller {
         max(1, min(columns, width ?? columns) - LayoutOptions.gutterWidth)
     }
 
-    /// The notice after copying `text`: its number of lines, a final line break not starting another.
-    nonisolated static func copiedNotice(for text: String) -> String {
+    /// The notice after copying `text`: its number of lines, a final line break not starting
+    /// another, and, through the terminal, that it went that way. A terminal cannot report
+    /// whether it put the text on its clipboard, so that notice says only where the text went.
+    nonisolated static func copiedNotice(for text: String, route: CopyRoute = .pasteboard) -> String {
         let scalars = text.unicodeScalars
         let lines = scalars.isEmpty ? 0 : scalars.count { $0 == "\n" } + (scalars.last == "\n" ? 0 : 1)
-        return lines == 1 ? "Copied 1 line" : "Copied \(lines) lines"
+        let notice = lines == 1 ? "Copied 1 line" : "Copied \(lines) lines"
+        return route == .terminal ? notice + " through the terminal" : notice
     }
 
     // MARK: - Events
@@ -178,6 +184,16 @@ final class Controller {
     private func copy(_ index: Int) {
         guard layout.codeBlocks.indices.contains(index) else { return }
         let text = layout.codeBlocks[index].text
+        if copyRoute == .terminal {
+            // Over SSH this Mac's pasteboard is not the reader's, so it is left alone.
+            guard let sequence = Clipboard.osc52Sequence(for: text) else {
+                setNotice("Too long to copy through the terminal")
+                return
+            }
+            terminal.writeControl(sequence)
+            setNotice(Self.copiedNotice(for: text, route: .terminal))
+            return
+        }
         guard clipboard.copy(text) else {
             Self.log.error("Copying a code block to the clipboard failed")
             setNotice("Could not copy")

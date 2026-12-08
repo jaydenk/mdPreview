@@ -76,6 +76,40 @@ struct TerminalTests {
                 == "\(escape)[?2026h\(escape)[2J\(escape)[Hone\(escape)[K\(escape)[?2026l")
     }
 
+    // MARK: - Copying through the terminal (OSC 52)
+
+    @Test("OSC 52 carries the text only as base64, so ESC, BEL or ST in it cannot end the sequence")
+    func osc52CarriesOnlyBase64() throws {
+        let text = "a\u{1B}]52;c;x\u{07}b\u{1B}\\c\u{9C}"
+        let sequence = try #require(Clipboard.osc52Sequence(for: text))
+        let prefix = "\u{1B}]52;c;", terminator = "\u{1B}\\"
+        #expect(sequence == prefix + Data(text.utf8).base64EncodedString() + terminator)
+        let payload = sequence.dropFirst(prefix.count).dropLast(terminator.count)
+        let base64 = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=".unicodeScalars)
+        #expect(payload.unicodeScalars.allSatisfy(base64.contains))
+        #expect(Clipboard.osc52Sequence(for: "") == prefix + terminator)
+    }
+
+    @Test("OSC 52 refuses text whose base64 would pass 100,000 bytes, rather than cutting it short")
+    func osc52RefusesPastTheLimit() throws {
+        #expect(Clipboard.osc52Limit == 100_000)
+        // 75,000 bytes make exactly 100,000 of base64; one more byte makes 100,004.
+        let atLimit = try #require(Clipboard.osc52Sequence(for: String(repeating: "x", count: 75_000)))
+        #expect(atLimit.utf8.count == "\u{1B}]52;c;".utf8.count + 100_000 + 2)
+        #expect(Clipboard.osc52Sequence(for: String(repeating: "x", count: 75_001)) == nil)
+        // Bytes, not characters: 25,001 three-byte characters are 75,003 bytes.
+        #expect(Clipboard.osc52Sequence(for: String(repeating: "界", count: 25_001)) == nil)
+    }
+
+    @Test("Copying goes through the terminal over SSH, and to the pasteboard otherwise")
+    func routeIsTerminalOverSSH() {
+        #expect(Clipboard.route(environment: ["SSH_TTY": "/dev/ttys999"]) == .terminal)
+        #expect(Clipboard.route(environment: ["SSH_CONNECTION": "10.0.0.2 50000 10.0.0.1 22"]) == .terminal)
+        #expect(Clipboard.route(environment: [:]) == .pasteboard)
+        #expect(Clipboard.route(environment: ["SSH_TTY": "", "SSH_CONNECTION": ""]) == .pasteboard)
+        #expect(Clipboard.route(environment: ["TMUX": "/tmp/tmux-501/default,1,0"]) == .pasteboard)
+    }
+
     // MARK: - The window title
 
     @Test("The title is set only in terminals that push and pop it, never in tmux or with TERM=dumb")

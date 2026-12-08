@@ -191,6 +191,13 @@ struct ViewerTests {
         #expect(Controller.copiedNotice(for: text) == expected)
     }
 
+    @Test("A copy through the terminal says so")
+    func copyNoticeThroughTerminal() {
+        #expect(Controller.copiedNotice(for: "a\nb\nc\n", route: .terminal) == "Copied 3 lines through the terminal")
+        #expect(Controller.copiedNotice(for: "solo", route: .terminal) == "Copied 1 line through the terminal")
+        #expect(Controller.copiedNotice(for: "solo", route: .pasteboard) == "Copied 1 line")
+    }
+
     // MARK: Opening
 
     @Test("Opening a file shows its first heading and a status bar with the file name and progress")
@@ -843,6 +850,42 @@ struct ViewerTests {
         try pty.send("c")
         try await pty.waitForScreen(after: offset, "the copy notice") { $0.statusBar.contains(notice) }
         #expect(try String(contentsOf: workspace.clipboardFile, encoding: .utf8) == code)
+        try await pty.quit()
+    }
+
+    @Test("Over SSH, c sends the block through the terminal and leaves the pasteboard file alone")
+    func copyOverSSH() async throws {
+        let workspace = try Workspace()
+        let code = "alpha\n\u{1B}]52;c;x\u{07}beta\ngamma\n"
+        let file = try workspace.write("plan.md", "# Code\n\n```\n\(code)```\n\nAfter.\n")
+        let pty = try workspace.open([file.path], environment: ["SSH_TTY": "/dev/ttys999"])
+        try await pty.waitForScreen("the document") { $0.row(containing: "After.") != nil }
+        let offset = pty.offset
+        try pty.send("c")
+        try await pty.waitForScreen(after: offset, "the copy notice") {
+            $0.statusBar.contains("Copied 3 lines through the terminal")
+        }
+        let expected = "\u{1B}]52;c;" + Data(code.utf8).base64EncodedString() + "\u{1B}\\"
+        #expect(pty.outputSoFar.contains(expected))
+        #expect(!FileManager.default.fileExists(atPath: workspace.clipboardFile.path))
+        try await pty.quit()
+    }
+
+    @Test("Over SSH, a block too long for the terminal is refused with a notice, not cut short")
+    func copyOverSSHTooLong() async throws {
+        let workspace = try Workspace()
+        // 2,000 lines of 39 bytes and a line break: 80,000 bytes, so 106,668 bytes of base64.
+        let code = String(repeating: String(repeating: "x", count: 39) + "\n", count: 2_000)
+        let file = try workspace.write("plan.md", "# Code\n\n```\n\(code)```\n")
+        let pty = try workspace.open([file.path], environment: ["SSH_CONNECTION": "10.0.0.2 50000 10.0.0.1 22"])
+        try await pty.waitForScreen("the code block") { $0.row(containing: "xxxxxxxxxx") != nil }
+        let offset = pty.offset
+        try pty.send("c")
+        try await pty.waitForScreen(after: offset, "the refusal") {
+            $0.statusBar.contains("Too long to copy through the terminal")
+        }
+        #expect(!pty.outputSoFar.contains("\u{1B}]52;"))
+        #expect(!FileManager.default.fileExists(atPath: workspace.clipboardFile.path))
         try await pty.quit()
     }
 

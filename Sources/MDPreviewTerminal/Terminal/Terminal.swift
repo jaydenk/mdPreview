@@ -247,6 +247,13 @@ final class Terminal {
         if wasEntered { enter() }
     }
 
+    /// Writes a whole control sequence the caller has built (such as `Clipboard.osc52Sequence`),
+    /// outside any frame. Does nothing unless the terminal is taken and still in this process's
+    /// hands. The caller must never pass text from the document: only a sequence it has made safe.
+    func writeControl(_ sequence: String) {
+        if ownsTerminal { write(sequence) }
+    }
+
     /// Shows `fileName` as the window title, for a new file shown in place. Sends only `OSC 2`:
     /// the title saved on entering stays on the terminal's stack, and the one restore in the leave
     /// bytes puts it back. Does nothing where the title is not set (`init`'s `titleSequences`).
