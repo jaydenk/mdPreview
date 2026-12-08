@@ -171,6 +171,22 @@ struct KeyDecoderTests {
         #expect(decode("1B 4F 50 61") == [.character("a")])  // F1, then a
     }
 
+    @Test func ss3FollowedByAControlByteKeepsTheControl() {
+        var decoder = KeyDecoder()
+        #expect(decoder.feed([0x1B, 0x4F, 0x03]) == [.escape, .character("O"), .control("c")])
+    }
+
+    @Test func ss3CutShortByAnotherByteGivesEscapeAndO() {
+        #expect(decode("1B 4F 1B 5B 41") == [.escape, .character("O"), .up])  // a new sequence
+        #expect(decode("1B 4F 20") == [.escape, .character("O"), .character(" ")])  // Alt-O, then Space
+        #expect(decode("1B 4F C3 A9") == [.escape, .character("O"), .character("é")])
+    }
+
+    @Test func rxvtHomeAndEndAreDecoded() {
+        var decoder = KeyDecoder()
+        #expect(decoder.feed(Array("\u{1B}[7~\u{1B}[8~".utf8)) == [.home, .end])
+    }
+
     @Test func overlongCSIIsAbandoned() {
         let digits = String(repeating: "31 ", count: 70)
         #expect(decode("1B 5B \(digits)41").isEmpty)

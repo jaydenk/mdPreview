@@ -812,6 +812,40 @@ struct ViewStateTests {
         #expect(try new.line(of: .task(2)) - viewer.state.top == 7)
     }
 
+    private static let threeParagraphsAbove = "Inserted one.\n\nInserted two.\n\nInserted three.\n\n"
+
+    @Test func linesInsertedAboveWithNothingFocusedKeepTheTopLineText() throws {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.state.top = try #require(viewer.layout.lines.firstIndex { $0.content.plainText == "Filler 20." })
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        #expect(anchor.topText == "Filler 20.")
+        let new = Viewer(Self.threeParagraphsAbove + sectionsMarkdown)
+        viewer.state.adopt(layout: new.layout, document: new.document, keeping: anchor, previousFocus: nil)
+        #expect(viewer.state.focus == nil)
+        #expect(new.layout.lines[viewer.state.top].content.plainText == "Filler 20.")
+    }
+
+    @Test func linesRemovedAboveWithNothingFocusedKeepTheTopLineText() throws {
+        let original = Self.threeParagraphsAbove + sectionsMarkdown
+        var viewer = Viewer(original)
+        viewer.state.top = try #require(viewer.layout.lines.firstIndex { $0.content.plainText == "Filler 20." })
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        let new = Viewer(sectionsMarkdown)
+        viewer.state.adopt(layout: new.layout, document: new.document, keeping: anchor, previousFocus: nil)
+        #expect(new.layout.lines[viewer.state.top].content.plainText == "Filler 20.")
+    }
+
+    @Test func aTopLineTextMovedFurtherThanOneViewportFallsBackToTheSourceLine() throws {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.state.top = try #require(viewer.layout.lines.firstIndex { $0.content.plainText == "Filler 20." })
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        // Twenty paragraphs are forty rendered lines, more than the 19-row viewport.
+        let new = Viewer((1...20).map { "Inserted \($0)." }.joined(separator: "\n\n") + "\n\n" + sectionsMarkdown)
+        viewer.state.adopt(layout: new.layout, document: new.document, keeping: anchor, previousFocus: nil)
+        #expect(viewer.state.top == new.layout.firstLineIndex(atOrAfterSourceLine: anchor.sourceLine))
+        #expect(new.layout.lines[viewer.state.top].content.plainText != "Filler 20.")
+    }
+
     @Test func adoptPositionsBySourceLineWhenTheFocusedTaskWasRemoved() throws {
         var viewer = Viewer(sectionsMarkdown)
         viewer.state.top = try #require(viewer.layout.lines.firstIndex { $0.content.plainText == "Filler 12." })

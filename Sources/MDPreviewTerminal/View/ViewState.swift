@@ -33,6 +33,9 @@ struct ViewAnchor: Sendable, Equatable {
     /// The source line of the focused stop's first line, when it has one: where to look for a
     /// replacement focus if the stop is gone.
     var focusSourceLine: Int?
+    /// The plain text of the rendered line at the top: where to put the top back when lines were
+    /// inserted or removed above it and no focus was re-found to hold the view.
+    var topText: String?
 }
 
 /// The viewer's state and its reducer. Pure: no input or output, no clocks.
@@ -115,7 +118,10 @@ struct ViewState: Sendable, Equatable {
     /// 1. with a re-found focus that was visible (`anchor.focusRow`), so that stop's first line is
     ///    on the same screen row, which holds even when lines were inserted or removed above. The
     ///    row is limited to the current viewport, so the focus stays visible after a shrink;
-    /// 2. otherwise `anchor.offset` lines into the run of lines with `anchor.sourceLine`, or at
+    /// 2. with no focus re-found, when the line rule 3 picks no longer reads `anchor.topText`
+    ///    (lines were inserted or removed above), at the line with that text nearest the old
+    ///    `top`, if one is within a viewport's height of it;
+    /// 3. otherwise `anchor.offset` lines into the run of lines with `anchor.sourceLine`, or at
     ///    the first line after it when that source line has no lines now.
     /// `top` is then clamped. A focus found only by the fallback never moves the view.
     ///
@@ -153,7 +159,13 @@ struct ViewState: Sendable, Equatable {
                 let run = layout.lines[first...].prefix { $0.sourceLine == anchor.sourceLine }.count
                 offset = min(max(anchor.offset, 0), run - 1)
             }
-            top = clampedTop(first + offset, in: layout)
+            let bySourceLine = first + offset
+            if refound == nil, let text = anchor.topText, layout.lines[bySourceLine].content.plainText != text,
+               let line = Self.nearestLine(withText: text, around: top, within: viewportHeight, in: layout) {
+                top = clampedTop(line, in: layout)
+            } else {
+                top = clampedTop(bySourceLine, in: layout)
+            }
         }
 
         sideways = min(max(sideways, 0), max(layout.widestTableOverflow, 0))
@@ -168,6 +180,19 @@ struct ViewState: Sendable, Equatable {
         }
     }
 
+    /// The index of the line whose plain text is `text` nearest `index` and at most `distance`
+    /// lines from it, the earlier on a tie; nil when there is none.
+    private static func nearestLine(withText text: String, around index: Int, within distance: Int,
+                                    in layout: LaidOutDocument) -> Int? {
+        for step in 0...max(distance, 0) {
+            for candidate in [index - step, index + step]
+            where layout.lines.indices.contains(candidate) && layout.lines[candidate].content.plainText == text {
+                return candidate
+            }
+        }
+        return nil
+    }
+
     /// Where the view is, for putting it back after a new layout with `adopt`.
     func anchor(in layout: LaidOutDocument) -> ViewAnchor {
         guard !layout.lines.isEmpty else { return ViewAnchor(sourceLine: 1, offset: 0, focusRow: nil) }
@@ -175,7 +200,7 @@ struct ViewState: Sendable, Equatable {
         let sourceLine = layout.lines[index].sourceLine
         var anchor = ViewAnchor(sourceLine: sourceLine,
                                 offset: index - layout.firstLineIndex(atOrAfterSourceLine: sourceLine),
-                                focusRow: nil)
+                                focusRow: nil, topText: layout.lines[index].content.plainText)
         if let focus, let line = StopLines(layout).index(of: focus) {
             anchor.focusSourceLine = layout.lines[line].sourceLine
             if visibleLines(in: layout).contains(line) { anchor.focusRow = line - top }

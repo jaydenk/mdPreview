@@ -6,6 +6,18 @@ struct SavedPosition: Sendable, Equatable, Codable {
     var focusKind: String?        // "heading" or "task"
     var focusIndex: Int?
     var focusText: String?        // heading text or task line text, to re-find it
+
+    /// The position with its numbers brought into a sane range: `sourceLine` to
+    /// `1...Int32.max` and `focusIndex` to `0...Int32.max`. The positions file is input that
+    /// anyone can edit, and no document has more lines or stops than that, so arithmetic on a
+    /// clamped position can never overflow.
+    func clamped() -> SavedPosition {
+        let limit = Int(Int32.max)
+        var position = self
+        position.sourceLine = min(max(sourceLine, 1), limit)
+        position.focusIndex = focusIndex.map { min(max($0, 0), limit) }
+        return position
+    }
 }
 
 /// Remembers one `SavedPosition` per document in the tool's own JSON file.
@@ -52,8 +64,9 @@ struct PositionStore: Sendable {
         self.now = now
     }
 
+    /// The saved position, clamped (see `SavedPosition.clamped()`), or nil when there is none.
     func position(for document: URL) -> SavedPosition? {
-        load().entries[Self.key(for: document)]?.position
+        load().entries[Self.key(for: document)]?.position.clamped()
     }
 
     func save(_ position: SavedPosition, for document: URL) {

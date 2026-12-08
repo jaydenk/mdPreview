@@ -5,7 +5,8 @@
 ///
 /// Sequences follow xterm's published control sequences and the terminfo entries for
 /// `xterm-256color`: cursor keys are `CSI A-D` (normal mode) or `SS3 A-D` (application
-/// mode), Home/End are `CSI H`/`CSI F`, `SS3 H`/`SS3 F` or `CSI 1~`/`CSI 4~`, Page Up/Down
+/// mode), Home/End are `CSI H`/`CSI F`, `SS3 H`/`SS3 F`, `CSI 1~`/`CSI 4~` or (rxvt)
+/// `CSI 7~`/`CSI 8~`, Page Up/Down
 /// are `CSI 5~`/`CSI 6~`, Shift-Tab is `CSI Z`, and SGR mouse reports (mode 1006) are
 /// `CSI < button ; column ; row M` (press) or `m` (release). With bracketed paste on (mode
 /// 2004), pasted text arrives between `CSI 200~` and `CSI 201~` (terminfo `PS` and `PE`) and is
@@ -118,11 +119,14 @@ struct KeyDecoder: Sendable {
             }
         case .ss3:
             state = .ground
-            if byte == 0x1B {
-                state = .escape
-            } else if let key = Self.decodeFinal(byte) {
-                keys.append(key)
+            guard (0x40...0x7E).contains(byte) else {
+                // Not an SS3 final byte, so the ESC O was Alt-O (or a cut-short sequence):
+                // Escape and O, then this byte again from the ground state.
+                keys.append(.escape)
+                keys.append(.character("O"))
+                return false
             }
+            if let key = Self.decodeFinal(byte) { keys.append(key) }
         case .utf8(var bytes, let remaining):
             guard byte & 0xC0 == 0x80 else {
                 state = .ground  // Truncated character: drop it and reprocess this byte.
@@ -220,6 +224,8 @@ struct KeyDecoder: Sendable {
         case ("", _): return decodeFinal(final) ?? (final == 0x5A ? .backTab : nil)
         case ("1", 0x7E): return .home
         case ("4", 0x7E): return .end
+        case ("7", 0x7E): return .home  // rxvt
+        case ("8", 0x7E): return .end  // rxvt
         case ("5", 0x7E): return .pageUp
         case ("6", 0x7E): return .pageDown
         default: return nil

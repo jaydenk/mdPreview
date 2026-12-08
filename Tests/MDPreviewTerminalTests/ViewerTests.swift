@@ -599,6 +599,28 @@ struct ViewerTests {
         try await third.quit()
     }
 
+    @Test("A positions file with extreme numbers reopens without crashing")
+    func extremePositions() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        // The key the store uses: the document's real path.
+        let key = file.standardizedFileURL.resolvingSymlinksInPath().path
+        let keyJSON = String(decoding: try JSONEncoder().encode(key), as: UTF8.self)
+        try FileManager.default.createDirectory(at: workspace.stateDirectory, withIntermediateDirectories: true)
+        let positions = """
+            {"version":1,"entries":{\(keyJSON):{"savedAt":1,"position":{"sourceLine":9223372036854775807,\
+            "focusKind":"task","focusIndex":-9223372036854775808,"focusText":"- [ ] Apples"}}}}
+            """
+        try Data(positions.utf8).write(to: workspace.positionsFile)
+
+        let pty = try workspace.open([file.path])
+        // The focus on Apples shows the entry was read: its index clamps to 0 and its text matches.
+        try await pty.waitForScreen("the status bar and Apples focused") {
+            $0.statusBar.contains("plan.md") && $0.row(containing: "[ ] Apples")?.hasPrefix("> ") == true
+        }
+        try await pty.quit()
+    }
+
     /// Closing the pane or window sends SIGHUP; that is the ordinary end of a split-pane session.
     @Test(
         "A termination signal restores the terminal, leaves the document alone and saves the position",
