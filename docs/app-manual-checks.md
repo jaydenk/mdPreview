@@ -68,7 +68,11 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Open `live.md` as well → the third window is a step further down and to the right of the second (the front window), again with every title bar in sight.
 - [ ] Move the front window near the bottom-right corner of the screen, then open `long.md` → the new window starts again at the top-left of that screen instead of running off it.
 - [ ] With two displays, put the front document window on the second display, then open another document → the new window opens on the second display, next to it.
-- [ ] Move and resize the second and third windows, quit with Command-Q and open the app again → every window comes back where you left it, not cascaded.
+- [ ] Move and resize the second and third windows, quit with Command-Q and open the app again → every window comes back where you left it, not cascaded and not on top of one another. Then close them all and open a document → it opens where the first window was, not where the second or third was.
+- [ ] In System Settings › Desktop & Dock, set "Prefer tabs when opening documents" to Always, then with a document window in front open another document → it opens as a new tab in the front window, at that window's size and place; no separate cascaded window appears. Set the preference back afterwards.
+- [ ] With a document window open, open Settings (Command-Comma) so it is in front, then open another document with File › Open → the new window cascades from the front document window (a step down and to the right of it), not from the Settings window.
+- [ ] Minimise every document window to the Dock (Command-M), then open another document → it opens centred, not on top of where a minimised window was. Bring the minimised windows back, move the new window away, close all, then open a document → it opens where the first window was.
+- [ ] Turn on VoiceOver (Command-F5) and move to the title bar of `read-only.md` → VoiceOver reads the window's title together with its subtitle, "Read-only".
 - [ ] Open two documents, move the second window well away from the first, close both, then open a document → it opens where the first window was, not where the second was.
 - [ ] Open a document, then immediately press Tab, then Space, without clicking anywhere → Tab moves to the first heading or checkbox; Space on a checkbox ticks it. Nothing needs a click first.
 

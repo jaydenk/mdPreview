@@ -36,16 +36,18 @@ import WebKit
             open: { [weak self] in self?.opened.append($0) })
     }
 
-    /// `otherWindows` is none unless a test says otherwise, so a window never cascades from another
-    /// test's window.
+    /// `otherWindows` and `documentWindows` are none unless a test says otherwise, so a window never
+    /// cascades from, or defers to, another test's window.
     func makeController(for url: URL? = nil,
-                        otherWindows: @MainActor () -> [NSWindow] = { [] }) throws -> DocumentWindowController
+                        otherWindows: @MainActor () -> [NSWindow] = { [] },
+                        documentWindows: @MainActor () -> [DocumentWindowController] = { [] })
+        throws -> DocumentWindowController
     {
         let url = url ?? file
         return DocumentWindowController(
             url: url, loaded: try DocumentLoader.load(url), services: services, environment: environment,
             // No frame or sidebar autosave: they would write to the test runner's defaults.
-            autosaves: false, otherWindows: otherWindows)
+            autosaves: false, otherWindows: otherWindows, documentWindows: documentWindows)
     }
 
     func cleanUp() {

@@ -172,10 +172,11 @@ import WebKit
         defer { second.stop() }
         let secondWindow = try #require(second.window)
 
-        let offset = WindowCascade.offset
+        // One step right and the same step down, the step AppKit's cascade gives this window.
+        let step = secondWindow.frame.minX - firstWindow.frame.minX
+        #expect(step > 0)
+        #expect(secondWindow.frame.maxY == firstWindow.frame.maxY - step)
         #expect(secondWindow.frame != firstWindow.frame)
-        #expect(secondWindow.frame.minX == firstWindow.frame.minX + offset)
-        #expect(secondWindow.frame.maxY == firstWindow.frame.maxY - offset)
         #expect(secondWindow.frame.size == firstWindow.frame.size)
         #expect(second.windowFrameAutosaveName == "")
         // Placed here, once: AppKit must not move it again when it is shown.
@@ -185,12 +186,87 @@ import WebKit
     /// Only a window opened with no other document window open takes the saved frame and saves
     /// its own; the others would otherwise land on it and overwrite it.
     @Test func onlyTheFirstWindowSavesItsFrame() throws {
-        let other = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled],
-                             backing: .buffered, defer: true)
-        #expect(DocumentWindowController.autosaveName(autosaves: true, otherWindows: []) == "MarkdownDocument")
-        #expect(DocumentWindowController.autosaveName(autosaves: true, otherWindows: [other]) == "")
-        #expect(DocumentWindowController.autosaveName(autosaves: false, otherWindows: []) == "")
-        #expect(DocumentWindowController.autosaveName(autosaves: false, otherWindows: [other]) == "")
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let first = try fixture.makeController()
+        defer { first.stop() }
+        let firstWindow = try #require(first.window)
+        #expect(first.holdsFrameAutosave)
+        #expect(DocumentWindowController.takesFrameAutosave(among: []))
+        #expect(!DocumentWindowController.takesFrameAutosave(among: [first]))
+
+        let second = try fixture.makeController(otherWindows: { [firstWindow] }, documentWindows: { [first] })
+        defer { second.stop() }
+        #expect(!second.holdsFrameAutosave)
+        #expect(DocumentWindowController.takesFrameAutosave(among: [second]))
+    }
+
+    /// The window holding the saved frame keeps it while it is minimised or the app is hidden (it
+    /// is then not on screen, so nothing cascades from it): a window opened then must not take the
+    /// name as well, or both would write to one saved frame. The first window here is never shown,
+    /// which is how a minimised one looks to the list of windows on screen.
+    @Test func aWindowOpenedWhileTheHolderIsOffScreenDoesNotTakeTheName() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let first = try fixture.makeController()
+        defer { first.stop() }
+        let firstWindow = try #require(first.window)
+        #expect(!firstWindow.isVisible)
+        let onScreen = [firstWindow].filter(\.isVisible)
+
+        let second = try fixture.makeController(otherWindows: { onScreen }, documentWindows: { [first] })
+        defer { second.stop() }
+        #expect(!second.holdsFrameAutosave)
+    }
+
+    /// Closing the window that held the name lets the next new window take it; a window already
+    /// open keeps saving nothing.
+    @Test func closingTheHolderLetsTheNextNewWindowTakeTheName() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let first = try fixture.makeController()
+        let firstWindow = try #require(first.window)
+        let second = try fixture.makeController(otherWindows: { [firstWindow] }, documentWindows: { [first] })
+        defer { second.stop() }
+        let secondWindow = try #require(second.window)
+        #expect(first.holdsFrameAutosave)
+        #expect(!second.holdsFrameAutosave)
+
+        first.stop()
+        #expect(!first.holdsFrameAutosave)
+        let third = try fixture.makeController(otherWindows: { [secondWindow] }, documentWindows: { [second] })
+        defer { third.stop() }
+        #expect(third.holdsFrameAutosave)
+        #expect(!second.holdsFrameAutosave)
+    }
+
+    /// The step is the one AppKit's own cascade gives the window, not a fixed number.
+    @Test func cascadeStepComesFromAppKit() {
+        func plainWindow() -> NSWindow {
+            NSWindow(contentRect: NSRect(x: 100, y: 100, width: 400, height: 300), styleMask: [.titled],
+                     backing: .buffered, defer: true)
+        }
+        let probe = plainWindow()
+        let expected = probe.cascadeTopLeft(from: .zero).x - probe.frame.minX
+        #expect(expected > 0)
+        #expect(DocumentWindowController.cascadeStep(of: plainWindow()) == expected)
+    }
+
+    /// A window the system will put in a tab group (the reader prefers tabs, or the window asks for
+    /// them) is not cascaded: it takes the group's frame.
+    @Test(arguments: [
+        (NSWindow.TabbingMode.automatic, NSWindow.UserTabbingPreference.manual, false, false),
+        (.automatic, .always, false, true),
+        (.automatic, .inFullScreen, false, false),
+        (.automatic, .inFullScreen, true, true),
+        (.preferred, .manual, false, true),
+        (.disallowed, .always, true, false),
+    ])
+    func windowsJoiningATabGroupAreNotCascaded(
+        _ mode: NSWindow.TabbingMode, _ preference: NSWindow.UserTabbingPreference, _ fullScreen: Bool, _ joins: Bool
+    ) {
+        #expect(DocumentWindowController.joinsTabGroup(mode: mode, preference: preference,
+                                                       referenceIsFullScreen: fullScreen) == joins)
     }
 
     /// The window cascaded from is the key one when it is among the others, else the frontmost.
@@ -202,42 +278,87 @@ import WebKit
         #expect(DocumentWindowController.cascadeReference(among: [front, behind], keyWindow: behind) === behind)
         #expect(DocumentWindowController.cascadeReference(among: [front, behind], keyWindow: nil) === front)
         #expect(DocumentWindowController.cascadeReference(among: [], keyWindow: nil) == nil)
+        // The Settings window (or any other that is not a document window) is key: the frontmost
+        // document window is used.
+        let settings = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled],
+                                backing: .buffered, defer: true)
+        #expect(DocumentWindowController.cascadeReference(among: [front, behind], keyWindow: settings) === front)
     }
 
     /// The frame arithmetic, with the reference frame and the screen's visible frame as plain values.
     @Test func cascadeStaysOnTheVisibleFrame() {
         let visible = NSRect(x: 0, y: 40, width: 1000, height: 800)  // top edge at 840
-        let step = WindowCascade.offset
+        let step: CGFloat = 29
+        func frame(after reference: NSRect, in visible: NSRect?) -> NSRect {
+            WindowCascade.frame(after: reference, in: visible, step: step)
+        }
 
         // Room to spare: one step right and one step down, the same size.
         let middle = NSRect(x: 100, y: 300, width: 500, height: 400)
-        #expect(WindowCascade.frame(after: middle, in: visible)
+        #expect(frame(after: middle, in: visible)
             == NSRect(x: 100 + step, y: 300 - step, width: 500, height: 400))
 
         // Would run off the bottom: starts again at the visible frame's top-left.
         let low = NSRect(x: 100, y: 50, width: 500, height: 400)
-        #expect(WindowCascade.frame(after: low, in: visible) == NSRect(x: 0, y: 440, width: 500, height: 400))
+        #expect(frame(after: low, in: visible) == NSRect(x: 0, y: 440, width: 500, height: 400))
 
         // Would run off the right: the same.
         let right = NSRect(x: 490, y: 300, width: 500, height: 400)
-        #expect(WindowCascade.frame(after: right, in: visible) == NSRect(x: 0, y: 440, width: 500, height: 400))
+        #expect(frame(after: right, in: visible) == NSRect(x: 0, y: 440, width: 500, height: 400))
 
         // Larger than the visible frame (a full-screen window, say): as large as fits, at the top-left.
         let huge = NSRect(x: 0, y: 0, width: 1200, height: 900)
-        #expect(WindowCascade.frame(after: huge, in: visible) == visible)
+        #expect(frame(after: huge, in: visible) == visible)
 
         // Top edge above the visible frame (under the menu bar): the cascade starts below its top.
         let high = NSRect(x: 100, y: 500, width: 500, height: 400)  // top edge at 900
-        #expect(WindowCascade.frame(after: high, in: visible)
+        #expect(frame(after: high, in: visible)
             == NSRect(x: 100 + step, y: 840 - step - 400, width: 500, height: 400))
 
         // Left of the visible frame: moved in to its left edge.
         let left = NSRect(x: -200, y: 300, width: 500, height: 400)
-        #expect(WindowCascade.frame(after: left, in: visible)
+        #expect(frame(after: left, in: visible)
             == NSRect(x: 0, y: 300 - step, width: 500, height: 400))
 
         // No screen known: one step, unconstrained.
-        #expect(WindowCascade.frame(after: low, in: nil) == NSRect(x: 100 + step, y: 50 - step, width: 500, height: 400))
+        #expect(frame(after: low, in: nil) == NSRect(x: 100 + step, y: 50 - step, width: 500, height: 400))
+
+        // Zero size: a point one step on. A negative size is read as the same rectangle drawn the
+        // other way (CGRect's standardised form).
+        #expect(frame(after: NSRect(x: 100, y: 300, width: 0, height: 0), in: visible)
+            == NSRect(x: 100 + step, y: 300 - step, width: 0, height: 0))
+        #expect(frame(after: NSRect(x: 600, y: 700, width: -500, height: -400), in: visible)
+            == NSRect(x: 100 + step, y: 300 - step, width: 500, height: 400))
+
+        // A display to the right (positive origin), to the left and below (negative origins).
+        let right2 = NSRect(x: 2560, y: 0, width: 1920, height: 1080)
+        #expect(frame(after: NSRect(x: 2600, y: 400, width: 800, height: 600), in: right2)
+            == NSRect(x: 2600 + step, y: 400 - step, width: 800, height: 600))
+        #expect(frame(after: NSRect(x: 3700, y: 400, width: 800, height: 600), in: right2)
+            == NSRect(x: 2560, y: 480, width: 800, height: 600))
+        let left2 = NSRect(x: -1920, y: 0, width: 1920, height: 1080)
+        #expect(frame(after: NSRect(x: -1800, y: 300, width: 800, height: 600), in: left2)
+            == NSRect(x: -1800 + step, y: 300 - step, width: 800, height: 600))
+        #expect(frame(after: NSRect(x: -700, y: 300, width: 800, height: 600), in: left2)
+            == NSRect(x: -1920, y: 480, width: 800, height: 600))
+        let below = NSRect(x: 0, y: -1080, width: 1920, height: 1050)  // top edge at -30
+        #expect(frame(after: NSRect(x: 100, y: -800, width: 800, height: 600), in: below)
+            == NSRect(x: 100 + step, y: -800 - step, width: 800, height: 600))
+        #expect(frame(after: NSRect(x: 100, y: -1060, width: 800, height: 600), in: below)
+            == NSRect(x: 0, y: -630, width: 800, height: 600))
+
+        // A reference partly off the screen: past the right edge it starts again at the top-left;
+        // below the bottom edge likewise.
+        #expect(frame(after: NSRect(x: 800, y: 300, width: 500, height: 400), in: visible)
+            == NSRect(x: 0, y: 440, width: 500, height: 400))
+        #expect(frame(after: NSRect(x: 100, y: -100, width: 500, height: 400), in: visible)
+            == NSRect(x: 0, y: 440, width: 500, height: 400))
+
+        // A reference filling the visible frame: no step fits, so it starts again at the top-left,
+        // which is the reference's own frame. The two windows then coincide; that is the
+        // deliberate result for a window as large as the screen (a tab or full screen is the way
+        // to have more than one).
+        #expect(frame(after: visible, in: visible) == visible)
     }
 
     // MARK: Subtitle
@@ -251,7 +372,7 @@ import WebKit
         (false, true, false, false, "Read-only · Not valid UTF-8"),
         (true, true, false, false, "File removed · Read-only · Not valid UTF-8"),
         (true, true, false, true, ""),
-        (false, false, true, true, ""),
+        (true, true, true, false, "File removed · Read-only"),
     ])
     func subtitleNamesEveryLastingState(
         _ isMissing: Bool, _ isReadOnly: Bool, _ isValidUTF8: Bool, _ isInsideAppBundle: Bool, _ expected: String

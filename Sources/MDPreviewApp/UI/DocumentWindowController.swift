@@ -75,14 +75,19 @@ final class PageInputs: Sendable {
     /// setting does), kept from a page that ended for the page that replaces it.
     private var remoteImagesAllowedHere = false
     private var isStopped = false
+    /// This is the document window that takes the saved frame and saves its own (when autosaving
+    /// is on): decided once, when it is made, and given up when it stops.
+    private(set) var holdsFrameAutosave = false
 
     /// `autosaves` is false only in tests, which must not write the window frame or the sidebar
-    /// width to any defaults. `otherWindows` gives the document windows already open, front to
-    /// back; the new window cascades from one of them, or is the first and keeps the saved frame.
+    /// width to any defaults. `otherWindows` gives the document windows on screen, front to back,
+    /// which the new window cascades from; `documentWindows` gives every open document window,
+    /// whatever its state, which decides whether it takes the saved frame.
     init(url: URL, loaded: LoadedDocument, services: AppServices,
          environment: DocumentSession.Environment = DocumentWindowController.liveEnvironment,
          autosaves: Bool = true,
-         otherWindows: @MainActor () -> [NSWindow] = AppDelegate.visibleDocumentWindows)
+         otherWindows: @MainActor () -> [NSWindow] = AppDelegate.visibleDocumentWindows,
+         documentWindows: @MainActor () -> [DocumentWindowController] = AppDelegate.openDocumentWindows)
     {
         self.services = services
         self.environment = environment
@@ -117,7 +122,7 @@ final class PageInputs: Sendable {
             window.layoutIfNeeded()
             splitViewController.splitView.setPosition(Self.initialSidebarWidth, ofDividerAt: 0)
         }
-        place(window, autosaves: autosaves, otherWindows: otherWindows())
+        place(window, autosaves: autosaves, otherWindows: otherWindows(), documentWindows: documentWindows())
 
         sidebar.onSelectHeading = { [weak self] index, byClick in self?.headingPicked(index, byClick: byClick) }
         settingsObserver = NotificationCenter.default.addObserver(
@@ -298,6 +303,7 @@ final class PageInputs: Sendable {
     func stop() {
         guard !isStopped else { return }
         isStopped = true
+        holdsFrameAutosave = false
         session.stop()
         page.onMessage = nil
         page.onLink = nil
@@ -373,30 +379,78 @@ final class PageInputs: Sendable {
 
     // MARK: - Window
 
-    /// Places a new window, once it has its content. The first document window is centred, then
-    /// takes the saved frame (if any) and saves its own from then on. Any later one cascades from
-    /// the key (or frontmost) document window, on that window's screen, and saves nothing: two
-    /// windows sharing one autosave name would open on top of each other and overwrite each other's
-    /// frame. A window AppKit restores at launch still ends up where it was: AppKit restores the
-    /// window's state, its frame included, once the window is handed to restoration's completion
-    /// handler, which is after this.
-    private func place(_ window: NSWindow, autosaves: Bool, otherWindows: [NSWindow]) {
+    /// Places a new window, once it has its content.
+    ///
+    /// Where it goes: with a document window on screen, one cascade step down and to the right of
+    /// the key (or frontmost) one, on that window's screen; with none, centred. A window the system
+    /// will put in a tab group when it is shown (`joinsTabGroup`) is not cascaded but given the
+    /// frame of the window it cascades from, which is the frame the group has; the system tabs it
+    /// "when a window is being shown" (`NSWindow.h`, `tabbingIdentifier`), after this.
+    ///
+    /// Which window saves its frame: only one that no other open document window holds the name
+    /// for, whether that holder is on screen, minimised, hidden or on another Space. AppKit accepts
+    /// one autosave name on two windows, and then both write to one saved frame. The holder takes
+    /// the saved frame (if any) as it gets the name. A window already open never takes the name
+    /// later; a new one does once the holder has closed.
+    ///
+    /// Restoration at launch: the document controller adds a document before making its windows
+    /// (`openDocument(withContentsOf:display:completionHandler:)` docs, whose reopening counterpart
+    /// they say to customise alike), so each restored window sees the windows restored before it,
+    /// and only the first made takes the name. Every
+    /// restored window still ends where it was: AppKit restores its state, frame included, once the
+    /// window is handed to restoration's completion handler, which is after this.
+    private func place(_ window: NSWindow, autosaves: Bool, otherWindows: [NSWindow],
+                       documentWindows: [DocumentWindowController])
+    {
         // Placed here, once: whatever AppKit's own cascading does, it does not move it again.
         shouldCascadeWindows = false
         if let reference = Self.cascadeReference(among: otherWindows, keyWindow: NSApp?.keyWindow) {
-            let visible = (reference.screen ?? NSScreen.main)?.visibleFrame
-            window.setFrame(WindowCascade.frame(after: reference.cascadingReferenceFrame, in: visible), display: false)
+            let joinsTabs = Self.joinsTabGroup(
+                mode: window.tabbingMode, preference: NSWindow.userTabbingPreference,
+                referenceIsFullScreen: reference.styleMask.contains(.fullScreen))
+            if joinsTabs {
+                window.setFrame(reference.frame, display: false)
+            } else {
+                let visible = (reference.screen ?? NSScreen.main)?.visibleFrame
+                window.setFrame(WindowCascade.frame(after: reference.cascadingReferenceFrame, in: visible,
+                                                    step: Self.cascadeStep(of: window)), display: false)
+            }
         } else {
             window.center()
         }
-        let name = Self.autosaveName(autosaves: autosaves, otherWindows: otherWindows)
-        if !name.isEmpty { windowFrameAutosaveName = name }
+        holdsFrameAutosave = Self.takesFrameAutosave(among: documentWindows)
+        if autosaves && holdsFrameAutosave { windowFrameAutosaveName = Self.frameAutosaveName }
     }
 
-    /// The frame autosave name for a new window: the shared one only for the first document window,
-    /// and none at all in tests.
-    static func autosaveName(autosaves: Bool, otherWindows: [NSWindow]) -> String {
-        autosaves && otherWindows.isEmpty ? frameAutosaveName : ""
+    /// Whether a new window takes the saved frame: none of the open document windows holds it.
+    static func takesFrameAutosave(among documentWindows: [DocumentWindowController]) -> Bool {
+        !documentWindows.contains { $0.holdsFrameAutosave }
+    }
+
+    /// Whether the system will add a window to a tab group when it is shown. The header says the
+    /// user's preference "should be queried anytime a new window is made to see if the user wants
+    /// to automatically show it in tabs", and that an automatic window follows it (`NSWindow.h`,
+    /// `userTabbingPreference`, `tabbingMode`). In full screen only, a window joins when the window
+    /// it would join is in full screen.
+    static func joinsTabGroup(mode: NSWindow.TabbingMode, preference: NSWindow.UserTabbingPreference,
+                              referenceIsFullScreen: Bool) -> Bool
+    {
+        switch mode {
+        case .preferred: true
+        case .disallowed: false
+        case .automatic: preference == .always || (preference == .inFullScreen && referenceIsFullScreen)
+        @unknown default: false
+        }
+    }
+
+    /// The cascade step for `window`: how far AppKit's own `cascadeTopLeft(from:)` moves the next
+    /// window's top-left from this one's. Asked with the zero point on the new window before it is
+    /// shown; this orders it nowhere, and its frame is set straight afterwards, so wherever the call
+    /// leaves it does not matter. If AppKit gives no step, the height of the title bar is used.
+    static func cascadeStep(of window: NSWindow) -> CGFloat {
+        let next = window.cascadeTopLeft(from: .zero)
+        let step = next.x - window.frame.minX
+        return step > 0 ? step : max(window.frame.height - window.contentLayoutRect.height, 1)
     }
 
     /// The window a new one cascades from: the key window if it is one of `windows` (front to
