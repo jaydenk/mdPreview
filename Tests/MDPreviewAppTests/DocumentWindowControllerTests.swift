@@ -429,8 +429,7 @@ import WebKit
 /// the page has been revealed.
 @MainActor func showOffScreen(_ controller: DocumentWindowController) async -> Bool {
     guard let window = controller.window else { return false }
-    window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
-    window.orderFrontRegardless()
+    orderInOffScreen(window)
     let page = controller.page
     return await eventually { controller.page === page && page.webView.alphaValue == 1 }
 }

@@ -118,7 +118,7 @@ final class WebHarness {
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = page.webView
-        window.orderFrontRegardless()
+        orderInOffScreen(window)
         page.onMessage = { [weak self] in self?.record($0) }
         page.onLink = { [weak self] in self?.recordLink($0) }
     }
