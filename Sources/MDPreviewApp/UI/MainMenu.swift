@@ -18,10 +18,14 @@ import UniformTypeIdentifiers
     static let servicesMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.services")
     static let themeMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.theme")
 
-    static func build(themes: [Theme], selectedThemeID: String, editorName: String?) -> NSMenu {
+    /// `shareItem` is the document controller's Share item (`NSDocumentController.standardShareMenuItem()`),
+    /// placed in File; nil leaves File without one.
+    static func build(themes: [Theme], selectedThemeID: String, editorName: String?,
+                      shareItem: NSMenuItem? = nil) -> NSMenu
+    {
         let main = NSMenu(title: "Main Menu")
         for menu in [
-            applicationMenu(), fileMenu(editorName: editorName), editMenu(),
+            applicationMenu(), fileMenu(editorName: editorName, shareItem: shareItem), editMenu(),
             viewMenu(themes: themes, selectedThemeID: selectedThemeID), goMenu(), windowMenuItems(), helpMenuItems(),
         ] {
             let item = NSMenuItem(title: menu.title, action: nil, keyEquivalent: "")
@@ -70,7 +74,7 @@ import UniformTypeIdentifiers
         return menu
     }
 
-    private static func fileMenu(editorName: String?) -> NSMenu {
+    private static func fileMenu(editorName: String?, shareItem: NSMenuItem?) -> NSMenu {
         let menu = NSMenu(title: "File")
         // No Open Recent here: on macOS 27 the document controller inserts its own after Open… while
         // the app finishes launching, and fills it each time it opens. It recognises an existing
@@ -80,8 +84,14 @@ import UniformTypeIdentifiers
         menu.addItem(item("Close", #selector(NSWindow.performClose(_:)), "w"))
         menu.addItem(.separator())
         menu.addItem(item("Reveal in Finder", #selector(DocumentWindowController.revealInFinder(_:)), "r", [.command, .shift]))
+        // Shown in Reveal in Finder's place while Option is held: an alternate item has the same key
+        // as the item before it with other modifiers, and directly follows it (`NSMenuItem.isAlternate`).
+        let copyPath = item("Copy Path", #selector(DocumentWindowController.copyPath(_:)), "r", [.command, .shift, .option])
+        copyPath.isAlternate = true
+        menu.addItem(copyPath)
         menu.addItem(item(editorTitle(editorName), #selector(DocumentWindowController.openInEditor(_:)), "e", [.command, .shift]))
         menu.addItem(.separator())
+        if let shareItem { menu.addItem(shareItem) }
         menu.addItem(item("Export as PDF…", #selector(DocumentWindowController.exportAsPDF(_:))))
         menu.addItem(.separator())
         menu.addItem(item("Page Setup…", #selector(NSDocument.runPageLayout(_:)), "p", [.command, .shift]))

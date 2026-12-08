@@ -44,6 +44,78 @@ import WebKit
         #expect(controller.page.onCopyLink == nil)
     }
 
+    /// Copy Path copies the document's path, as Reveal in Finder finds it, as plain text through the
+    /// injected clipboard; never a `file:` or internal address.
+    @Test func copyPathWritesThePath() throws {
+        let fixture = try WindowFixture(name: "Weekly notes.md")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        controller.copyPath(nil)
+        #expect(fixture.clipboard == [fixture.file.path])
+        #expect(controller.validateMenuItem(NSMenuItem(
+            title: "Copy Path", action: #selector(DocumentWindowController.copyPath(_:)), keyEquivalent: "")))
+    }
+
+    /// The tab bar's + sends `newWindowForTab:` up the responder chain, and shows only when something
+    /// answers it (`NSResponder.h`): from the page, the window controller does.
+    @Test func newWindowForTabIsAnsweredByTheWindowController() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let action = #selector(NSResponder.newWindowForTab(_:))
+        // The first responder from the page up that answers it, as when the page has the focus.
+        var responder: NSResponder? = controller.page.webView
+        while let current = responder, !current.responds(to: action) { responder = current.nextResponder }
+        #expect(responder === controller)
+    }
+
+    /// The + asks the stand-in Open panel, on this window, and opens each file it chose through the
+    /// document controller (here a recorder: no panel shows and nothing opens).
+    @Test func newWindowForTabOpensWhatThePanelChose() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let first = fixture.folder.appending(path: "one.md")
+        let second = fixture.folder.appending(path: "two.md")
+        fixture.openPanelChoice = [first, second]
+        controller.newWindowForTab(nil)
+        #expect(fixture.openPanels.count == 1)
+        #expect(fixture.openPanels.first === controller.window)
+        #expect(fixture.openedDocuments == [first, second])
+
+        // Cancelling the panel opens nothing.
+        fixture.openPanelChoice = []
+        controller.newWindowForTab(nil)
+        #expect(fixture.openedDocuments == [first, second])
+    }
+
+    /// The live panel takes Markdown files only, several at once, and no folders.
+    @Test func theTabOpenPanelTakesMarkdownFiles() throws {
+        let panel = DocumentOpener.makeOpenPanel()
+        #expect(panel.allowedContentTypes == [.markdown])
+        #expect(panel.allowsMultipleSelection)
+        #expect(panel.canChooseFiles)
+        #expect(!panel.canChooseDirectories)
+    }
+
+    /// Files dropped on the page are opened through the document controller, as File ▸ Open opens
+    /// them; the page itself decides what may be dropped (`PageDropTests`).
+    @Test func droppedFilesAreOpenedAsDocuments() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let other = fixture.folder.appending(path: "other.md")
+        controller.page.onDropFiles?([fixture.file, other])
+        #expect(fixture.openedDocuments == [fixture.file, other])
+        #expect(fixture.opened.isEmpty)
+        controller.stop()
+        #expect(controller.page.onDropFiles == nil)
+    }
+
     @Test func toolbarHoldsTheItemsInOrder() throws {
         let fixture = try WindowFixture()
         defer { fixture.cleanUp() }
@@ -1250,7 +1322,7 @@ private let longDocument = (0..<6).map { section in
                 url: fixture.file, loaded: try DocumentLoader.load(fixture.file), services: fixture.services,
                 environment: DocumentSession.Environment(
                     writeClipboard: { _ in }, open: { _ in }, reducesMotion: { reduces }),
-                findPasteboard: fixture.findPasteboard, announce: { _ in }, autosaves: false,
+                findPasteboard: fixture.findPasteboard, announce: { _ in }, opener: fixture.opener, autosaves: false,
                 otherWindows: { [] }, documentWindows: { [] })
             #expect(controller.revealDuration == (reduces ? 0 : 0.12))
             controller.stop()

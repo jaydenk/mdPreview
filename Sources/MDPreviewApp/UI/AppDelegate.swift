@@ -69,11 +69,14 @@ import os
         NSApp.helpMenu = submenus.first { $0.identifier == MainMenu.helpMenu }
     }
 
-    /// The menu bar with its delegates attached.
+    /// The menu bar with its delegates attached. File ▸ Share is the document controller's own item
+    /// (`standardShareMenuItem`, `NSDocumentController.h`): it lists the sharing services for the
+    /// front document, which shares its file (`MarkdownDocument.share(with:completionHandler:)`).
     func makeMainMenu() -> NSMenu {
         let menu = MainMenu.build(
             themes: services.themes.themes(), selectedThemeID: services.settings.themeID,
-            editorName: Editor.current(chosen: services.settings.editorURL).map(Editor.displayName(of:)))
+            editorName: Editor.current(chosen: services.settings.editorURL).map(Editor.displayName(of:)),
+            shareItem: NSDocumentController.shared.standardShareMenuItem())
         Self.items(of: menu).first { $0.identifier == MainMenu.themeMenu }?.submenu?.delegate = self
         return menu
     }
@@ -201,9 +204,12 @@ import os
 }
 
 /// The app's document controller: the standard one, except that files inside the app's own bundle
-/// (the notices Acknowledgements opens) are never added to Open Recent, and that it restores no
-/// windows while `restoresWindows` is false.
+/// (the notices Acknowledgements opens) are never added to Open Recent, that it restores no
+/// windows while `restoresWindows` is false, and that it inserts no Share menu of its own (the
+/// menu bar places `standardShareMenuItem()` itself, as `NSDocumentController.h` advises).
 @MainActor final class DocumentController: NSDocumentController {
+    override var allowsAutomaticShareMenu: Bool { false }
+
     /// False only under the smoke test; the app delegate sets it. AppKit asks the document
     /// controller class, document windows' restoration class, to restore each document window.
     static var restoresWindows = true

@@ -17,6 +17,48 @@ final class PageInputs: Sendable {
     }
 }
 
+/// How a document window opens other documents: the Open panel for the tab bar's +, and the
+/// document controller for what that panel chose and for files dropped on the page. Both are
+/// passed in, so a test shows no panel and opens nothing.
+@MainActor struct DocumentOpener {
+    /// Asks for files on `window` and calls back with those chosen (none if cancelled).
+    var presentOpenPanel: (NSWindow, @escaping @MainActor ([URL]) -> Void) -> Void
+    /// Opens `url` as a document, as File ▸ Open does, and calls back with its window (nil if it
+    /// could not be opened; the error has been shown by then).
+    var open: (URL, @escaping @MainActor (NSWindow?) -> Void) -> Void
+
+    /// The Open panel as a sheet and `NSDocumentController.shared`.
+    static let live = DocumentOpener(
+        presentOpenPanel: { window, done in
+            let panel = makeOpenPanel()
+            panel.beginSheetModal(for: window) { response in
+                MainActor.assumeIsolated { done(response == .OK ? panel.urls : []) }
+            }
+        },
+        open: { url, done in
+            // What File ▸ Open does with each file its panel returns (`openDocument(_:)`,
+            // `NSDocumentController.h`): the same reading, size limit, error alert and Open Recent
+            // entry, and a file already open comes forward.
+            NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { document, _, error in
+                MainActor.assumeIsolated {
+                    if let error { _ = NSDocumentController.shared.presentError(error) }
+                    done(document?.windowControllers.first?.window)
+                }
+            }
+        })
+
+    /// The Open panel for the tab bar's +, not yet shown: Markdown files (`UTTypeMarkdown`,
+    /// `UTCoreTypes.h`), several at once, no folders.
+    static func makeOpenPanel() -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.markdown]
+        panel.allowsMultipleSelection = true
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        return panel
+    }
+}
+
 /// One document window: the headings sidebar and the page, split; the toolbar; and the page,
 /// resource server and session behind them, all wired together.
 ///
@@ -72,6 +114,8 @@ final class PageInputs: Sendable {
     let findPasteboard: NSPasteboard
     /// Asks VoiceOver to speak the page's notices (`DocumentPage.liveAnnounce`; a recorder in tests).
     private let announce: @MainActor (String) -> Void
+    /// Opens other documents (`DocumentOpener.live`; a recorder in tests).
+    private let opener: DocumentOpener
     /// The find pasteboard's `changeCount` when this window last took its search or wrote one, so
     /// the same search is not put back over what the reader has typed since.
     private var seenFindPasteboardChange: Int?
@@ -112,13 +156,15 @@ final class PageInputs: Sendable {
     /// which the new window cascades from; `documentWindows` gives every open document window,
     /// whatever its state, which decides whether it takes the saved frame.
     ///
-    /// `findPasteboard` is `liveFindPasteboard` in the app and `announce` is
-    /// `DocumentPage.liveAnnounce`; neither has a default, so nothing (a test least of all) reaches
-    /// the find pasteboard every app shares, or the accessibility system, without saying so.
+    /// `findPasteboard` is `liveFindPasteboard` in the app, `announce` is `DocumentPage.liveAnnounce`
+    /// and `opener` is `DocumentOpener.live`; none has a default, so nothing (a test least of all)
+    /// reaches the find pasteboard every app shares, the accessibility system, an Open panel or the
+    /// document controller without saying so.
     init(url: URL, loaded: LoadedDocument, services: AppServices,
          environment: DocumentSession.Environment = DocumentWindowController.liveEnvironment,
          findPasteboard: NSPasteboard,
          announce: @escaping @MainActor (String) -> Void,
+         opener: DocumentOpener,
          autosaves: Bool = true,
          otherWindows: @MainActor () -> [NSWindow] = AppDelegate.visibleDocumentWindows,
          documentWindows: @MainActor () -> [DocumentWindowController] = AppDelegate.openDocumentWindows)
@@ -127,6 +173,7 @@ final class PageInputs: Sendable {
         self.environment = environment
         self.findPasteboard = findPasteboard
         self.announce = announce
+        self.opener = opener
         let inputs = PageInputs(documentFolder: url.deletingLastPathComponent())
         self.inputs = inputs
         let server = Self.makeServer(inputs: inputs, themes: services.themes)
@@ -242,6 +289,10 @@ final class PageInputs: Sendable {
             guard let self, let page, page === self.page else { return }
             self.pageEnded()
         }
+        page.onDropFiles = { [weak self, weak page] files in
+            guard let self, let page, page === self.page else { return }
+            self.openDropped(files)
+        }
         // New content (the first render, a reload from disk, a rebuilt page's render) changes
         // what the search matches.
         page.onApply = { [weak self, weak page] in
@@ -319,6 +370,7 @@ final class PageInputs: Sendable {
         page.onCopyLink = nil
         page.onTerminate = nil
         page.onApply = nil
+        page.onDropFiles = nil
     }
 
     /// Builds a page and session for the file the retired session last showed.
@@ -371,6 +423,7 @@ final class PageInputs: Sendable {
         page.onCopyLink = nil
         page.onTerminate = nil
         page.onApply = nil
+        page.onDropFiles = nil
         if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
         settingsObserver = nil
     }
@@ -736,6 +789,41 @@ extension DocumentWindowController {
 
     @objc func revealInFinder(_ sender: Any?) {
         NSWorkspace.shared.activateFileViewerSelecting([session.url])
+    }
+
+    /// Copy Path (Reveal in Finder with Option held): the document's path as plain text, the same
+    /// file Reveal in Finder selects. It is the path the document has now (AppKit follows a move or
+    /// rename), not resolved any further, so a document opened through a symbolic link in a folder
+    /// copies the path it was opened by.
+    @objc func copyPath(_ sender: Any?) {
+        environment.writeClipboard(session.url.path)
+    }
+
+    /// The tab bar's + (`NSResponder.h`: AppKit shows the button only when something in the
+    /// responder chain answers this, and tabs the next window shown). Asks for files with the Open
+    /// panel as a sheet, opens each as File ▸ Open does, and puts each new window in this window's
+    /// tab group if AppKit has not already.
+    @objc override func newWindowForTab(_ sender: Any?) {
+        guard let window else { return }
+        opener.presentOpenPanel(window) { [weak self] urls in
+            for url in urls { self?.openAsTab(url) }
+        }
+    }
+
+    private func openAsTab(_ url: URL) {
+        opener.open(url) { [weak self] opened in
+            guard let self, let window = self.window, let opened, opened !== window,
+                  !(window.tabbedWindows ?? []).contains(where: { $0 === opened })
+            else { return }
+            window.addTabbedWindow(opened, ordered: .above)
+            opened.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    /// Markdown files dropped on the page open as dropping them on the Dock icon does: each in its
+    /// own window (a tab, if the reader prefers tabs), or brought forward if already open.
+    private func openDropped(_ files: [URL]) {
+        for file in files { opener.open(file) { _ in } }
     }
 
     /// Opens the file in the reader's editor, or the default application for plain text. A

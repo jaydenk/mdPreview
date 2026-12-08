@@ -12,8 +12,17 @@ import Testing
         Theme(id: "user:night.css", name: "Night", appearance: .dark, isBuiltIn: false),
     ]
 
-    private func build(editorName: String? = "BBEdit", selected: String = "builtin:github") -> NSMenu {
-        MainMenu.build(themes: themes, selectedThemeID: selected, editorName: editorName)
+    /// Stands in for the document controller's Share item, which the app passes in.
+    private static func shareItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "Share", action: nil, keyEquivalent: "")
+        item.submenu = NSMenu(title: "Share")
+        return item
+    }
+
+    private func build(editorName: String? = "BBEdit", selected: String = "builtin:github",
+                       shareItem: NSMenuItem? = MainMenuTests.shareItem()) -> NSMenu
+    {
+        MainMenu.build(themes: themes, selectedThemeID: selected, editorName: editorName, shareItem: shareItem)
     }
 
     /// Every item of `menu` and its submenus, depth first.
@@ -38,8 +47,8 @@ import Testing
         }
         #expect(titles(0) == ["About mdPreview", "Acknowledgements", "Settings…", "Services", "Hide mdPreview",
                               "Hide Others", "Show All", "Quit mdPreview"])
-        #expect(titles(1) == ["Open…", "Close", "Reveal in Finder", "Open in BBEdit", "Export as PDF…",
-                              "Page Setup…", "Print…"])
+        #expect(titles(1) == ["Open…", "Close", "Reveal in Finder", "Copy Path", "Open in BBEdit", "Share",
+                              "Export as PDF…", "Page Setup…", "Print…"])
         #expect(titles(2) == ["Undo Tick", "Redo Tick", "Cut", "Copy", "Paste", "Select All", "Find"])
         #expect(titles(3) == ["Show Sidebar", "Theme", "Actual Size", "Zoom In", "Zoom Out", "Load Remote Images",
                               "Enter Full Screen"])
@@ -72,6 +81,7 @@ import Testing
         #expect(shortcut(#selector(NSDocumentController.openDocument(_:))) == "⌘o")
         #expect(shortcut(#selector(NSWindow.performClose(_:))) == "⌘w")
         #expect(shortcut(#selector(DocumentWindowController.revealInFinder(_:))) == "⇧⌘r")
+        #expect(shortcut(#selector(DocumentWindowController.copyPath(_:))) == "⌥⇧⌘r")
         #expect(shortcut(#selector(DocumentWindowController.openInEditor(_:))) == "⇧⌘e")
         #expect(shortcut(#selector(NSDocument.runPageLayout(_:))) == "⇧⌘p")
         #expect(shortcut(#selector(DocumentWindowController.printDocument(_:))) == "⌘p")
@@ -128,6 +138,62 @@ import Testing
         #expect(try press("=", 24, .command))
         #expect(try press("-", 27, .command))
         #expect(recorder.calls == ["in", "in", "out"])
+    }
+
+    /// Share is the document controller's own item, after the editor; Copy Path is Reveal in
+    /// Finder's alternate, shown in its place while Option is held: the same key with Option added,
+    /// marked alternate and directly after it (`NSMenuItem.isAlternate`: "an alternate to the
+    /// previous menu item").
+    @Test func fileMenuHasShareAndCopyPathAlternate() throws {
+        let share = Self.shareItem()
+        let menu = build(shareItem: share)
+        let file = try #require(menu.items[1].submenu)
+        #expect(file.items.contains { $0 === share })
+        let reveal = try #require(file.items.firstIndex { $0.action == #selector(DocumentWindowController.revealInFinder(_:)) })
+        let copy = file.items[reveal + 1]
+        #expect(copy.title == "Copy Path")
+        #expect(copy.action == #selector(DocumentWindowController.copyPath(_:)))
+        #expect(copy.isAlternate)
+        #expect(!file.items[reveal].isAlternate)
+        #expect(copy.keyEquivalent == file.items[reveal].keyEquivalent)
+        #expect(copy.keyEquivalentModifierMask == file.items[reveal].keyEquivalentModifierMask.union(.option))
+        #expect(!copy.isHidden)
+        // Without a Share item (nothing to pass in), the menu has none.
+        let without = try #require(build(shareItem: nil).items[1].submenu)
+        #expect(!without.items.contains { $0.title == "Share" })
+    }
+
+    /// Shift-Command-R reveals the file; with Option added it copies the path.
+    @Test func optionTurnsRevealIntoCopyPath() throws {
+        _ = NSApplication.shared
+        let menu = build()
+        let recorder = FileCommandRecorder()
+        for item in allItems(menu) where [#selector(DocumentWindowController.revealInFinder(_:)),
+                                          #selector(DocumentWindowController.copyPath(_:))].contains(item.action)
+        {
+            item.target = recorder
+        }
+        func press(_ flags: NSEvent.ModifierFlags) throws -> Bool {
+            let event = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                // The menu matches a lowercase key and the Shift flag; a made-up event carries no
+                // layout for AppKit to work "R" back to "r" from, so it is given "r" as typed.
+                characters: "r", charactersIgnoringModifiers: "r", isARepeat: false, keyCode: 15))
+            return menu.performKeyEquivalent(with: event)
+        }
+        #expect(try press([.command, .shift]))
+        #expect(try press([.command, .shift, .option]))
+        #expect(recorder.calls == ["reveal", "copyPath"])
+    }
+
+    /// The app's menu bar carries the document controller's Share item in File.
+    @Test func theAppsFileMenuHasTheDocumentControllersShareItem() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let delegate = AppDelegate(services: fixture.services, acknowledgementsURL: nil, documentWindows: { [] })
+        let file = try #require(delegate.makeMainMenu().items[1].submenu)
+        let share = try #require(file.items.first { $0.title == "Share" })
+        #expect(share.submenu != nil)
     }
 
     @Test func everyItemHasAnActionOrASubmenu() {
@@ -265,6 +331,12 @@ import Testing
     }
 }
 
+@MainActor private final class FileCommandRecorder: NSObject {
+    private(set) var calls: [String] = []
+    @objc func revealInFinder(_ sender: Any?) { calls.append("reveal") }
+    @objc func copyPath(_ sender: Any?) { calls.append("copyPath") }
+}
+
 @MainActor private final class ZoomRecorder: NSObject {
     private(set) var calls: [String] = []
     @objc func zoomIn(_ sender: Any?) { calls.append("in") }
@@ -278,6 +350,7 @@ import Testing
     static let windowActions: [Selector] = [
         #selector(DocumentWindowController.undoTick(_:)), #selector(DocumentWindowController.redoTick(_:)),
         #selector(DocumentWindowController.revealInFinder(_:)), #selector(DocumentWindowController.openInEditor(_:)),
+        #selector(DocumentWindowController.copyPath(_:)), #selector(NSResponder.newWindowForTab(_:)),
         #selector(DocumentWindowController.exportAsPDF(_:)), #selector(DocumentWindowController.printDocument(_:)),
         #selector(DocumentWindowController.focusSearch(_:)), #selector(DocumentWindowController.findNextMatch(_:)),
         #selector(DocumentWindowController.findPreviousMatch(_:)),

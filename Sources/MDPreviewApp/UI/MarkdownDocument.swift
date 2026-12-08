@@ -112,7 +112,8 @@ public final class MarkdownDocument: MDPDocumentBase {
         }
         addWindowController(DocumentWindowController(
             url: url, loaded: loadedDocument, services: services,
-            findPasteboard: DocumentWindowController.liveFindPasteboard, announce: DocumentPage.liveAnnounce))
+            findPasteboard: DocumentWindowController.liveFindPasteboard, announce: DocumentPage.liveAnnounce,
+            opener: .live))
     }
 
     /// `NSDocument` sets this when the file is moved or renamed while open (possibly off the main
@@ -133,6 +134,39 @@ public final class MarkdownDocument: MDPDocumentBase {
             controller.stop()
         }
         super.close()
+    }
+
+    // MARK: - Sharing
+
+    /// File ▸ Share is offered for a document with a file. AppKit's default follows
+    /// `autosavesInPlace`, which is false here (`allowsDocumentSharing`, `NSDocument.h`).
+    override public var allowsDocumentSharing: Bool { fileURL != nil }
+
+    /// The relay for the share in progress; the service holds its delegate weakly.
+    private var shareRelay: ShareRelay?
+
+    /// Shares the document's file (its file URL, the only item) with `sharingService`, which is what
+    /// AppKit's own version does, but without its first step of saving the document (autosaving or
+    /// a save panel): mdPreview never saves, and the file on disk is the document. It is never the
+    /// rendered page or an internal address. A delegate the service already had still hears how
+    /// the share went, and is given back afterwards.
+    override public func share(with sharingService: NSSharingService,
+                               completionHandler: ((Bool) -> Void)? = nil)
+    {
+        guard let url = fileURL, sharingService.canPerform(withItems: [url]) else {
+            completionHandler?(false)
+            return
+        }
+        let previous = sharingService.delegate
+        let relay = ShareRelay(forwardingTo: previous)
+        relay.onFinish = { [weak self, weak sharingService] success in
+            sharingService?.delegate = previous
+            self?.shareRelay = nil
+            completionHandler?(success)
+        }
+        shareRelay = relay
+        sharingService.delegate = relay
+        sharingService.perform(withItems: [url])
     }
 
     // MARK: - Never edited
@@ -209,3 +243,37 @@ public final class MarkdownDocument: MDPDocumentBase {
     override public func unlock(completionHandler: (((any Error)?) -> Void)? = nil) { completionHandler?(Self.refusal) }
 }
 
+/// Hears how a share went, tells the document, and passes every delegate message on to the
+/// delegate the sharing service had before (as `NSDocument.h` says AppKit's own sharing does).
+@MainActor private final class ShareRelay: NSObject, NSSharingServiceDelegate {
+    /// Set once, in `init`; read by the runtime's `responds(to:)` and `forwardingTarget(for:)`,
+    /// which are not main-actor isolated, so it is not isolated either.
+    nonisolated(unsafe) private weak var forwardee: (any NSSharingServiceDelegate)?
+    var onFinish: ((Bool) -> Void)?
+
+    init(forwardingTo forwardee: (any NSSharingServiceDelegate)?) {
+        self.forwardee = forwardee
+    }
+
+    override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || (forwardee?.responds(to: selector) ?? false)
+    }
+
+    override func forwardingTarget(for selector: Selector!) -> Any? { forwardee }
+
+    func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) {
+        forwardee?.sharingService?(sharingService, didShareItems: items)
+        finish(true)
+    }
+
+    func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: any Error) {
+        forwardee?.sharingService?(sharingService, didFailToShareItems: items, error: error)
+        finish(false)
+    }
+
+    private func finish(_ success: Bool) {
+        let onFinish = onFinish
+        self.onFinish = nil
+        onFinish?(success)
+    }
+}

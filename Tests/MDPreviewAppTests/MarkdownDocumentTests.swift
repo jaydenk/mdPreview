@@ -22,6 +22,27 @@ import WebKit
     let announced = AnnouncementLog()
     private(set) var opened: [LinkTarget] = []
     private(set) var clipboard: [String] = []
+    /// The windows an Open panel was asked for on; no panel is ever shown.
+    private(set) var openPanels: [NSWindow] = []
+    /// What the stand-in Open panel answers with.
+    var openPanelChoice: [URL] = []
+    /// The files handed to the document controller; nothing is really opened.
+    private(set) var openedDocuments: [URL] = []
+    /// What the stand-in document controller answers each open with.
+    var openedWindow: NSWindow?
+
+    /// Records panels and opens instead of showing an Open panel or asking the document controller.
+    var opener: DocumentOpener {
+        DocumentOpener(
+            presentOpenPanel: { [weak self] window, done in
+                self?.openPanels.append(window)
+                done(self?.openPanelChoice ?? [])
+            },
+            open: { [weak self] url, done in
+                self?.openedDocuments.append(url)
+                done(self?.openedWindow)
+            })
+    }
 
     init(_ text: String = "# Title\n\n- [ ] one\n- [x] two\n", name: String = "doc.md") throws {
         folder = FileManager.default.temporaryDirectory
@@ -50,7 +71,7 @@ import WebKit
         let url = url ?? file
         let controller = DocumentWindowController(
             url: url, loaded: try DocumentLoader.load(url), services: services, environment: environment,
-            findPasteboard: findPasteboard, announce: { [announced] in announced.items.append($0) },
+            findPasteboard: findPasteboard, announce: { [announced] in announced.items.append($0) }, opener: opener,
             // No frame or sidebar autosave: they would write to the test runner's defaults.
             autosaves: false, otherWindows: otherWindows, documentWindows: documentWindows)
         // Counting follows the Find field at once: no test waits in real time for typing to pause.
@@ -171,6 +192,40 @@ import WebKit
             #expect(error.localizedDescription == "That is not a file.")
         }
         #expect(document.loadedDocument == nil)
+    }
+
+    /// Share is offered only for a document with a file, and shares that file (its file URL) and
+    /// nothing else: never the rendered page or an internal address, and without saving first.
+    @Test func shareOffersTheDocumentsOwnFile() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let document = MarkdownDocument()
+        #expect(!document.allowsDocumentSharing, "a document with no file is not offered")
+        var noFileResult: Bool?
+        let unused = RecordingSharingService()
+        document.share(with: unused) { noFileResult = $0 }
+        #expect(noFileResult == false)
+        #expect(unused.shared.isEmpty)
+
+        try document.read(from: fixture.file, ofType: WindowFixture.markdownType)
+        document.fileURL = fixture.file
+        #expect(document.allowsDocumentSharing)
+        let service = RecordingSharingService()
+        let earlier = SharingDelegateRecorder()
+        service.delegate = earlier
+        var result: Bool?
+        document.share(with: service) { result = $0 }
+        #expect(service.shared.count == 1)
+        #expect(service.shared.first?.count == 1)
+        #expect((service.shared.first?.first as? URL) == fixture.file)
+        #expect(result == true)
+        #expect(earlier.calls == ["didShare"], "a delegate the service already had still hears")
+        #expect(service.delegate === earlier, "the service's own delegate is given back")
+
+        let failing = RecordingSharingService()
+        failing.fails = true
+        document.share(with: failing) { result = $0 }
+        #expect(result == false)
     }
 
     @Test func neverReportsEdited() {
@@ -294,5 +349,40 @@ import WebKit
         // The change reaches the session on the main actor's next turn.
         for _ in 0..<100 where controller.session.url != moved { await Task.yield() }
         #expect(controller.session.url == moved)
+    }
+}
+
+/// A sharing service that shows nothing: it records what it is asked to share and reports the
+/// result to its delegate at once.
+@MainActor final class RecordingSharingService: NSSharingService {
+    private(set) var shared: [[Any]] = []
+    var fails = false
+
+    init() {
+        super.init(title: "Test", image: NSImage(size: NSSize(width: 1, height: 1)), alternateImage: nil) {}
+    }
+
+    override func canPerform(withItems items: [Any]?) -> Bool { true }
+
+    /// Not main-actor isolated in the SDK; the tests call it on the main actor.
+    override nonisolated func perform(withItems items: [Any]) {
+        nonisolated(unsafe) let items = items
+        nonisolated(unsafe) let service = self
+        MainActor.assumeIsolated {
+            service.shared.append(items)
+            if service.fails {
+                service.delegate?.sharingService?(service, didFailToShareItems: items, error: CocoaError(.userCancelled))
+            } else {
+                service.delegate?.sharingService?(service, didShareItems: items)
+            }
+        }
+    }
+}
+
+@MainActor final class SharingDelegateRecorder: NSObject, NSSharingServiceDelegate {
+    private(set) var calls: [String] = []
+    func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) { calls.append("didShare") }
+    func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: any Error) {
+        calls.append("didFail")
     }
 }

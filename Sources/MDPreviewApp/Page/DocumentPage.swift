@@ -75,6 +75,9 @@ public final class DocumentPage: NSObject, PageSink {
     var onTerminate: (() -> Void)?
     /// Called after new content is sent to the page (`apply(_:)`), once it is ready.
     var onApply: (() -> Void)?
+    /// The Markdown files dropped on the page (`DropPolicy.filesToOpen(on:)`), to be opened as
+    /// documents. A drop of anything else never gets here, nor to WebKit.
+    var onDropFiles: (([URL]) -> Void)?
 
     static let openLinkItem = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierOpenLink")
     static let copyLinkItem = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierCopyLink")
@@ -129,6 +132,9 @@ public final class DocumentPage: NSObject, PageSink {
         // (`allowsMagnification`, `WKWebView.h`). Each window keeps its own magnification and
         // nothing saves it; Actual Size resets it (`DocumentWindowController.actualSize(_:)`).
         view.allowsMagnification = true
+        // WebKit registers its own types (text, HTML, URLs, file names and more); the page answers
+        // every drag itself (`PageWebView`), and file URLs are the only thing it takes.
+        view.registerForDraggedTypes([.fileURL])
         webView = view
         super.init()
         view.page = self
@@ -735,10 +741,40 @@ private final class MessageRelay: NSObject, WKScriptMessageHandler {
     }
 }
 
-/// Prepares the context menu WebKit builds before it opens, and leaves Jump to Selection to the
-/// window controller.
+/// Prepares the context menu WebKit builds before it opens, leaves Jump to Selection to the window
+/// controller, and answers every drag dropped on the page itself.
 private final class PageWebView: WKWebView {
     weak var page: DocumentPage?
+
+    // MARK: Drops
+
+    /// The web view is the drag destination for the whole page (its one subview registers for no
+    /// types), and WKWebView implements the `NSDraggingDestination` methods (`NSDragging.h`) by
+    /// handing the drag to WebKit, which would load a dropped file as a navigation or insert dropped
+    /// text. None of these calls `super`, so WebKit never sees a drop: Markdown files are taken and
+    /// opened as documents, and everything else is refused with no drop highlight. Dragging from the
+    /// page (the source side, `NSDraggingSource`) is untouched.
+    private func operation(for info: any NSDraggingInfo) -> NSDragOperation {
+        guard info.draggingSourceOperationMask.contains(.copy),
+              DropPolicy.filesToOpen(on: info.draggingPasteboard) != nil
+        else { return [] }
+        return .copy
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { operation(for: sender) }
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { operation(for: sender) }
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {}
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { operation(for: sender) == .copy }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        guard operation(for: sender) == .copy, let files = DropPolicy.filesToOpen(on: sender.draggingPasteboard),
+              let open = page?.onDropFiles
+        else { return false }
+        open(files)
+        return true
+    }
+
+    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {}
 
     /// WKWebView answers `centerSelectionInVisibleArea:` itself, but validates it through its web
     /// content process, so the item is disabled until that answer arrives and a first Command-J
