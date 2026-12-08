@@ -11,8 +11,9 @@ block needs Bash: the one that makes the tap's repository in (d), which runs sev
 `bash` first (type `bash`, run the block, then `exit`). Every other command is a single plain command that runs the same
 in either shell.
 
-Nothing on this page has been seen to work end to end yet: the first dry run, the first desk run and the first tag are
-still to come. "What a dry run cannot prove" lists what each of them will settle.
+On 8 December 2026 a desk run (`Scripts/release.sh` on this Mac) and a dry run of the workflow (run 47991526053) both
+passed end to end. What only a tag reaches is still unproven until the first one: creating the draft release, the tap
+workflow's push, and `brew install` of the published formula and cask. "What a dry run cannot prove" lists these.
 
 Fixed values used throughout:
 
@@ -118,8 +119,8 @@ It doesn't stop a `v*` tag on any commit: that tag satisfies the environment's r
 anyone who can push tags can use the signing material; today that is the owner alone. The workflow's check catches a tag
 put on the wrong commit by mistake.
 
-The environment already exists on `jaydenk/mdPreview`, limited to the branch `main` and tags `v*`, and holds no secrets
-yet. Check it rather than create it:
+The environment already exists on `jaydenk/mdPreview`, limited to the branch `main` and tags `v*`, and has held its five
+secrets since 8 December 2026. Check it rather than create it:
 
 ```sh
 gh api repos/jaydenk/mdPreview/environments/release/deployment-branch-policies --jq '.branch_policies[] | {name,type}'
@@ -129,8 +130,8 @@ This must print exactly two lines: `main` with type `branch` and `v*` with type 
 Settings ▸ Environments ▸ `release` ▸ Deployment branches and tags.) `main` is allowed because a manually started run (a
 dry run) runs from a branch.
 
-1. Under the environment's secrets (Settings ▸ Environments ▸ `release` ▸ Add environment secret), add these five,
-   one at a time. For the `.p12`, put its base64 on the clipboard with `base64 -i /tmp/mdpreview-secrets/DeveloperID.p12 | pbcopy`,
+1. The five are already set; this step says how they were added, should one ever need replacing. Under the
+   environment's secrets (Settings ▸ Environments ▸ `release` ▸ Add environment secret), add these five, one at a time. For the `.p12`, put its base64 on the clipboard with `base64 -i /tmp/mdpreview-secrets/DeveloperID.p12 | pbcopy`,
    then paste it into the secret's value (a trailing line break there is harmless: the pipeline's decoder ignores it). For the passwords, copy them from your password manager. Don't paste any
    secret into a terminal command line, a chat or a document.
 
@@ -159,7 +160,8 @@ dry run) runs from a branch.
 4. Turn on immutable releases, so a published release's files can't be swapped. Without it, anyone with write access
    can replace a published release's DMG or archive together with its `.sha256` file; Homebrew users are protected by
    the tap's own checksum, people who download from the release page are not. On GitHub, open `jaydenk/mdPreview` ▸
-   Settings, scroll to Releases and select Enable release immutability. What GitHub's documentation ("Immutable
+   Settings, scroll to Releases and select Enable release immutability. It is already on for `jaydenk/mdPreview`;
+   the check below confirms it. What GitHub's documentation ("Immutable
    releases" and "Preventing changes to your releases") says it does:
    - It applies only to releases published after it is turned on.
    - Once a release is published, its tag can't be moved and its assets can't be changed or deleted. Its title, notes
@@ -465,9 +467,10 @@ runs out, the report says so and shows codesign's message; `notary-log-tool.json
 submission. A run that fails here has used its three submissions, so check Apple's
 [system status](https://developer.apple.com/system-status/) before running again.
 
-Nor is it known whether Gatekeeper's assessments are enabled on the hosted runner. `Scripts/release.sh` records
-`spctl --status` in the signing report (the section "Gatekeeper on this machine") before the final checks, so the first
-dry run shows it. If it says `assessments disabled`, the dry run fails at "Gatekeeper doesn't accept the DMG as notarised
+Gatekeeper's assessments were enabled on the hosted runner for the dry run 47991526053 (8 December 2026): all three
+Gatekeeper checks passed there. A later runner image could turn them off. `Scripts/release.sh` records `spctl --status`
+in the signing report (the section "Gatekeeper on this machine") before the final checks, so every run shows it. If it
+says `assessments disabled`, the dry run fails at "Gatekeeper doesn't accept the DMG as notarised
 Developer ID", and the app and tool checks would fail the same way for the same reason. The notarisation itself is not
 in doubt if the notary logs say `Accepted` and the stapled tickets validated (both come earlier in the report). Don't
 remove or weaken the checks to get a run through: a release is only cut when all of them pass. A desk run of the same
