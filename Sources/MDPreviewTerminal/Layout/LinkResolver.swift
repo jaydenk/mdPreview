@@ -1,61 +1,75 @@
 import Foundation
 import MDPreviewCore
 
-/// Turns a link destination as written in a document into the absolute address a terminal
-/// hyperlink, or the printed link list, points at.
+/// What a link or image destination in a document means, kept in two separate forms so that
+/// nothing local is ever written to the terminal.
 ///
-/// Local files follow the Mac app's policy (`LinkOpener`): a Markdown file is linked directly,
-/// and any other file only through its folder, so a script, `.command` file or app placed beside
-/// a hostile document is never one click from opening.
+/// - `hyperlinkAddress` is the only address that may go into an OSC 8 hyperlink: `http`,
+///   `https` and `mailto`, as written. Everything local gets nil. A `file://` address would hand
+///   the choice of what opens to the terminal and LaunchServices, which run a script, a
+///   `.command` file or an app (or a symbolic link named `guide.md` pointing at one, or a file
+///   inside a package) as readily as they show a document, and a pure layout cannot rule those out.
+/// - `target` is the destination classified by `LinkTarget`, with local paths resolved, for code
+///   inside mdpreview that follows a link itself. Its URLs must never be written to the terminal.
+/// - `listedText` is what printed output lists: the web address, the absolute path of a local
+///   file (as text, never a `file://` URL), or `#name` for an anchor.
 ///
-/// - `#x` becomes the document's own `file://` URL with the fragment `x`.
-/// - Relative paths and `file:` URLs (links and images alike) resolve against the document's
-///   folder, or against `workingDirectory` for standard input, where an anchor has nowhere to
-///   point. A Markdown file gets its `file://` URL; any other file gets its folder's, ending `/`.
-///   With neither a document nor a working directory, relative references get no address.
-/// - `http`, `https` and `mailto` stay as written.
-/// - Every other scheme gets no address, nor does a `file:` URL naming another host, a raw
-///   destination holding a control or bidirectional character, or an address that
-///   `Sanitiser.cleanLinkDestination` rejects once resolved.
+/// A raw destination holding a control or bidirectional character gets nothing from any of them.
+/// Relative paths and `file:` URLs resolve against the document's folder, or against
+/// `workingDirectory` for standard input; with neither, a local file has no target.
 enum LinkResolver {
-    static func destination(_ raw: String, documentURL: URL?, workingDirectory: URL?) -> String? {
-        // Checked before classifying: `LinkTarget.classify` drops controls as a browser would, but
-        // a destination carrying a control or bidirectional character gets no link at all.
-        // Spaces are left to the resolved address, which percent-encodes them.
-        guard !raw.unicodeScalars.contains(where: ControlCharacters.contains) else { return nil }
-        let document = documentURL.map { $0.absoluteURL.standardizedFileURL }
-        let folder = document?.deletingLastPathComponent() ?? workingDirectory
-        let target = LinkTarget.classify(raw, inFolder: folder ?? URL(fileURLWithPath: "/", isDirectory: true))
-        if folder == nil {
-            // Nowhere to resolve against: only addresses that need no folder.
-            switch target {
-            case .web, .mail: break
-            default: return nil
-            }
+    /// The address to write into a terminal hyperlink, or nil. Only `http`, `https` and `mailto`.
+    static func hyperlinkAddress(_ raw: String) -> String? {
+        guard isSafe(raw) else { return nil }
+        // The folder cannot matter: only schemes that name their own address are kept.
+        switch LinkTarget.classify(raw, inFolder: URL(fileURLWithPath: "/", isDirectory: true)) {
+        case .web(let url), .mail(let url): return Sanitiser.cleanLinkDestination(url.absoluteString)
+        case .anchor, .markdownFile, .otherFile, .refused: return nil
         }
-        let address: String?
-        switch target {
-        case .anchor(let name):
-            address = document.flatMap { withFragment($0, name) }
-        case .web(let url), .mail(let url):
-            address = url.absoluteString
-        case .markdownFile(let url, let anchor):
-            address = anchor.map { withFragment(url, $0) } ?? url.absoluteString
-        case .otherFile(let url):
-            address = URL(fileURLWithPath: url.deletingLastPathComponent().path, isDirectory: true).absoluteString
-        case .refused:
-            address = nil
-        }
-        return address.flatMap(Sanitiser.cleanLinkDestination)
     }
 
-    /// Every distinct address the document's links and images resolve to, in document order:
-    /// the numbers printed output gives them, counting from 1.
+    /// The destination classified, local paths resolved, for following inside mdpreview; nil
+    /// when the raw destination is unsafe or a local path has nowhere to resolve against.
+    /// Never write its file URLs to the terminal: see `hyperlinkAddress`.
+    static func target(_ raw: String, documentURL: URL?, workingDirectory: URL?) -> LinkTarget? {
+        guard isSafe(raw) else { return nil }
+        let document = documentURL.map { $0.absoluteURL.standardizedFileURL }
+        guard let folder = document?.deletingLastPathComponent() ?? workingDirectory else {
+            let target = LinkTarget.classify(raw, inFolder: URL(fileURLWithPath: "/", isDirectory: true))
+            switch target {
+            case .markdownFile, .otherFile: return nil
+            case .anchor, .web, .mail, .refused: return target
+            }
+        }
+        return LinkTarget.classify(raw, inFolder: folder)
+    }
+
+    /// The text printed output lists for the destination, or nil when it has none. Callers
+    /// neutralise it before printing (`PlainOutput.linkList`): a percent-decoded path or anchor
+    /// can hold any character.
+    static func listedText(_ raw: String, documentURL: URL?, workingDirectory: URL?) -> String? {
+        switch target(raw, documentURL: documentURL, workingDirectory: workingDirectory) {
+        case .web, .mail: return hyperlinkAddress(raw)
+        case .anchor(let name): return "#" + name
+        case .markdownFile(let url, let anchor): return url.path + (anchor.map { "#" + $0 } ?? "")
+        case .otherFile(let url): return url.path
+        case .refused, nil: return nil
+        }
+    }
+
+    /// False when the raw destination holds a control or bidirectional character. Checked before
+    /// classifying, since `LinkTarget.classify` drops controls as a browser would. Spaces are fine.
+    private static func isSafe(_ raw: String) -> Bool {
+        !raw.unicodeScalars.contains(where: ControlCharacters.contains)
+    }
+
+    /// Every distinct `listedText` of the document's links and images, in document order: the
+    /// numbers printed output gives them, counting from 1.
     static func destinations(in document: Document, documentURL: URL?, workingDirectory: URL?) -> [String] {
         var result: [String] = []
         var seen: Set<String> = []
         func note(_ raw: String) {
-            guard let address = destination(raw, documentURL: documentURL, workingDirectory: workingDirectory),
+            guard let address = listedText(raw, documentURL: documentURL, workingDirectory: workingDirectory),
                   seen.insert(address).inserted else { return }
             result.append(address)
         }
@@ -92,12 +106,5 @@ enum LinkResolver {
     /// The number each address is printed with: its place in `destinations`, counting from 1.
     static func numbers(for destinations: [String]) -> [String: Int] {
         Dictionary(destinations.enumerated().map { ($1, $0 + 1) }, uniquingKeysWith: { first, _ in first })
-    }
-
-    /// The file URL with `fragment`, percent-encoded as a fragment needs.
-    private static func withFragment(_ url: URL, _ fragment: String) -> String? {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return nil }
-        components.fragment = fragment
-        return components.url?.absoluteString
     }
 }

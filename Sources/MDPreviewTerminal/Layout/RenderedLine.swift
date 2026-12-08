@@ -28,15 +28,16 @@ struct LayoutOptions: Sendable, Equatable {
     /// writes no attributes (printed output without colour), where the style alone would be lost.
     var marksStrikethrough = false
     /// The file the document came from; nil for standard input. Relative links and images
-    /// resolve against its folder, and `#x` against the file itself (see `LinkResolver`).
+    /// resolve against its folder (see `LinkResolver`), for numbering in printed output.
     var documentURL: URL?
     /// Where relative links resolve when there is no `documentURL`: the working directory, which
-    /// the viewer and the printer capture once when they start. With neither, relative links
-    /// and anchors get no address.
+    /// the viewer and the printer capture once when they start. With neither, local links are
+    /// not numbered.
     var workingDirectory: URL?
-    /// When set, each link and image whose address is listed is followed by its number, as
-    /// `text[1]`, before wrapping: for output that writes no hyperlinks, where the address would
-    /// otherwise be lost. Numbers come from `LinkResolver.destinations(in:documentURL:workingDirectory:)`.
+    /// When set, each link and image whose `LinkResolver.listedText` is a key is followed by its
+    /// number, as `text[1]`, before wrapping: for output that writes no hyperlinks, where the
+    /// destination would otherwise be lost. Numbers come from `LinkResolver.destinations(in:…)`
+    /// and `LinkResolver.numbers(for:)`.
     var linkNumbers: [String: Int]?
     static let gutterWidth = 2
     static let maximumContentWidth = 100

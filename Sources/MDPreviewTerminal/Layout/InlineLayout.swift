@@ -20,19 +20,20 @@ enum InlineLayout {
 
     /// The rows of an inline sequence: one per hard break, plus one. A soft break reads as a
     /// space, as does any newline left in text. With `options.marksStrikethrough`, struck-through
-    /// text is also put between `~~` marks, drawn in the surrounding style. Link and image
-    /// destinations become absolute addresses through `LinkResolver`; with `options.linkNumbers`,
-    /// each one listed there is followed by its number, `[n]`, also in the surrounding style.
+    /// text is also put between `~~` marks, drawn in the surrounding style. Links and images are
+    /// styled as links; only web and mail ones carry a hyperlink (`LinkResolver.hyperlinkAddress`).
+    /// With `options.linkNumbers`, each one whose `LinkResolver.listedText` is listed there is
+    /// followed by its number, `[n]`, also in the surrounding style.
     ///
     /// The walk keeps its own stack of open inline sequences rather than recursing, so nesting as
     /// deep as the core allows cannot exhaust the thread's stack.
     static func rows(_ inlines: [Inline], style: Style, options: LayoutOptions) -> [[StyledCharacter]] {
-        func resolved(_ destination: String) -> String? {
-            LinkResolver.destination(destination, documentURL: options.documentURL,
-                                     workingDirectory: options.workingDirectory)
-        }
-        func marker(for address: String?) -> String? {
-            address.flatMap { options.linkNumbers?[$0] }.map { "[\($0)]" }
+        func marker(for destination: String) -> String? {
+            guard let numbers = options.linkNumbers,
+                  let listed = LinkResolver.listedText(destination, documentURL: options.documentURL,
+                                                       workingDirectory: options.workingDirectory),
+                  let number = numbers[listed] else { return nil }
+            return "[\(number)]"
         }
         var rows: [[(text: String, style: Style)]] = [[]]
         func append(_ text: String, _ style: Style) {
@@ -71,17 +72,17 @@ enum InlineLayout {
                 open.append((content[...], style.adding(Palette.strikethrough)))
             case .link(let destination, _, let content):
                 var linkStyle = style.adding(Palette.link)
-                linkStyle.link = resolved(destination)
-                if let marker = marker(for: linkStyle.link) {
+                linkStyle.link = LinkResolver.hyperlinkAddress(destination)
+                if let marker = marker(for: destination) {
                     // As with `~~`, the number waits beneath the content, so it comes after it.
                     open.append(([Inline.text(marker)][...], style))
                 }
                 open.append((content[...], linkStyle))
             case .image(let source, _, let alt):
                 var imageStyle = style.adding(Palette.link)
-                imageStyle.link = resolved(source)
+                imageStyle.link = LinkResolver.hyperlinkAddress(source)
                 append("[image: \(alt)]", imageStyle)
-                if let marker = marker(for: imageStyle.link) { append(marker, style) }
+                if let marker = marker(for: source) { append(marker, style) }
             }
         }
         return rows.map(characters)

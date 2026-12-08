@@ -318,129 +318,141 @@ struct LayoutTests {
         #expect(styledSnapshot("[x](<a b>)", width: 40) == "[u,blue]x[/]")
     }
 
-    @Test func imageShowsItsAltTextLinkedToItsSource() {
-        // An image, like any other file that is not Markdown, points at its folder.
-        #expect(linkedSnapshot("![a cat](cat.png)") == "[u,blue,link=file:///tmp/docs/][image: a cat][/]")
+    @Test func imageShowsItsAltTextStyledAsALink() {
+        // A local image has no hyperlink; a web one does.
+        #expect(linkedSnapshot("![a cat](cat.png)") == "[u,blue][image: a cat][/]")
+        #expect(linkedSnapshot("![a cat](https://example.com/cat.png)")
+            == "[u,blue,link=https://example.com/cat.png][image: a cat][/]")
     }
 
     // MARK: Link addresses
 
     private static let planDocument = URL(fileURLWithPath: "/tmp/docs/plan.md")
+    private static let work = URL(fileURLWithPath: "/work/", isDirectory: true)
 
     private func linkedSnapshot(_ markdown: String, documentURL: URL? = planDocument,
                                 linkNumbers: [String: Int]? = nil, width: Int = 60) -> String {
-        let options = LayoutOptions(width: width, documentURL: documentURL, linkNumbers: linkNumbers)
+        let options = LayoutOptions(width: width, documentURL: documentURL, workingDirectory: Self.work,
+                                    linkNumbers: linkNumbers)
         return DocumentLayout.layOut(MarkdownParser.parse(Data(markdown.utf8)), options: options)
             .lines.map { styledText($0.content) }.joined(separator: "\n")
     }
 
-    private func address(_ raw: String, documentURL: URL? = planDocument) -> String? {
-        LinkResolver.destination(raw, documentURL: documentURL, workingDirectory: URL(fileURLWithPath: "/work/"))
-    }
-
-    @Test func relativeLinkBecomesAFileURL() {
-        #expect(linkedSnapshot("[x](notes.md)") == "[u,blue,link=file:///tmp/docs/notes.md]x[/]")
-        #expect(address("sub/../my%20notes.md#Part%20Two") == "file:///tmp/docs/my%20notes.md#Part%20Two")
-        #expect(address("/etc/notes.md") == "file:///etc/notes.md")
-    }
-
-    @Test func otherLocalFilesPointAtTheirFolderNeverTheFile() {
-        // One click must not open a script, a `.command` file or an app placed beside the document.
-        #expect(address("run.command") == "file:///tmp/docs/")
-        #expect(address("Thing.app") == "file:///tmp/docs/")
-        #expect(address("photo.png") == "file:///tmp/docs/")
-        #expect(address("sub/tool.sh") == "file:///tmp/docs/sub/")
-        #expect(address("/etc/hosts") == "file:///etc/")
-        #expect(address("notes.md") == "file:///tmp/docs/notes.md")
-        #expect(address("notes.MARKDOWN#a") == "file:///tmp/docs/notes.MARKDOWN#a")
-        #expect(linkedSnapshot("[run](run.command)") == "[u,blue,link=file:///tmp/docs/]run[/]")
-    }
-
-    @Test func explicitFileURLsFollowThePathRules() {
-        #expect(address("file:///abs/notes.md") == "file:///abs/notes.md")
-        #expect(address("file:///abs/run.command") == "file:///abs/")
-        #expect(address("file:notes.md") == "file:///tmp/docs/notes.md")
-        #expect(address("file:run.command") == "file:///tmp/docs/")
-        #expect(address("file://localhost/abs/notes.md") == "file:///abs/notes.md")
-        #expect(address("file://otherhost/x.md") == nil)
-    }
-
-    @Test func spacesInAngleBracketsArePercentEncoded() {
-        #expect(linkedSnapshot("[x](<my notes.md>)") == "[u,blue,link=file:///tmp/docs/my%20notes.md]x[/]")
-        #expect(address("my notes.md") == "file:///tmp/docs/my%20notes.md")
-        #expect(address("my\tnotes.md") == nil)
-        #expect(address("my\nnotes.md") == nil)
-    }
-
-    @Test func percentEncodedControlsStayEncoded() throws {
-        let file = try #require(address("a%1B]8;;b.md"))
-        #expect(file.hasPrefix("file:///tmp/docs/a%1B"))
-        #expect(file.hasSuffix("b.md"))
-        #expect(address("#%E2%80%AE") == "file:///tmp/docs/plan.md#%E2%80%AE")
-        let document = DocumentLayout.layOut(
-            MarkdownParser.parse(Data("[x](a%1B]8;;b.md) [y](#%E2%80%AE)".utf8)),
-            options: LayoutOptions(width: 60, documentURL: Self.planDocument))
+    /// The layout as the viewer writes it: colour and hyperlinks on.
+    private func encodedLayout(_ markdown: String) -> String {
+        let options = LayoutOptions(width: 60, documentURL: Self.planDocument, workingDirectory: Self.work)
+        let document = DocumentLayout.layOut(MarkdownParser.parse(Data(markdown.utf8)), options: options)
         let encoder = ANSIEncoder(usesColour: true, usesHyperlinks: true)
-        let output = document.lines.map { encoder.encode($0.content) }.joined()
+        return document.lines.map { encoder.encode($0.content) }.joined(separator: "\n")
+    }
+
+    private func target(_ raw: String, documentURL: URL? = planDocument, workingDirectory: URL? = work) -> LinkTarget? {
+        LinkResolver.target(raw, documentURL: documentURL, workingDirectory: workingDirectory)
+    }
+
+    private func listed(_ raw: String, documentURL: URL? = planDocument, workingDirectory: URL? = work) -> String? {
+        LinkResolver.listedText(raw, documentURL: documentURL, workingDirectory: workingDirectory)
+    }
+
+    private static let localDestinations = [
+        "notes.md", "../other/x.md", "/abs/notes.md", "file:///abs/notes.md", "file:notes.md", "run.command",
+        "Thing.app/x", "photo.png", "sub/", "#section",
+    ]
+
+    @Test(arguments: localDestinations)
+    func localLinksAreNeverWrittenAsHyperlinks(destination: String) {
+        // Any file:// address hands the choice of what opens to the terminal and LaunchServices,
+        // which can run a script or app (or a symbolic link to one) that a document points at.
+        let output = encodedLayout("[x](\(destination)) ![p](\(destination))")
+        #expect(output.contains("x") && output.contains("[image: p]"))
+        #expect(!output.contains("\u{1B}]8"))
+        #expect(!output.contains("file:"))
+        #expect(linkedSnapshot("[x](\(destination))") == "[u,blue]x[/]")
+        #expect(LinkResolver.hyperlinkAddress(destination) == nil)
+    }
+
+    @Test(arguments: [
+        ("https://example.com/a", "https://example.com/a"), ("http://example.com", "http://example.com"),
+        ("mailto:a@example.com", "mailto:a@example.com"), ("https://example.com/é", "https://example.com/%C3%A9"),
+    ])
+    func webAndMailLinksAreHyperlinksToTheExactAddress(destination: String, address: String) {
+        #expect(LinkResolver.hyperlinkAddress(destination) == address)
+        #expect(encodedLayout("[x](\(destination))").contains("\u{1B}]8;;\(address)\u{1B}\\"))
+        #expect(linkedSnapshot("[x](\(destination))") == "[u,blue,link=\(address)]x[/]")
+    }
+
+    @Test(arguments: ["ftp://x", "ssh://x", "x-custom://y", "javascript:alert(1)", "data:text/html,x", ""])
+    func otherSchemesGetNoHyperlink(destination: String) {
+        #expect(LinkResolver.hyperlinkAddress(destination) == nil)
+        #expect(!encodedLayout("[x](\(destination))").contains("\u{1B}]8"))
+        #expect(listed(destination) == nil)
+    }
+
+    @Test func localTargetsResolveForInProcessUse() {
+        #expect(target("notes.md") == .markdownFile(URL(fileURLWithPath: "/tmp/docs/notes.md"), anchor: nil))
+        #expect(target("file:notes.md") == .markdownFile(URL(fileURLWithPath: "/tmp/docs/notes.md"), anchor: nil))
+        #expect(target("../other/x.md#Part%20Two")
+            == .markdownFile(URL(fileURLWithPath: "/tmp/other/x.md"), anchor: "Part Two"))
+        #expect(target("run.command") == .otherFile(URL(fileURLWithPath: "/tmp/docs/run.command")))
+        #expect(target("#top") == .anchor("top"))
+        #expect(target("https://example.com/") == .web(URL(string: "https://example.com/")!))
+        #expect(target("file://otherhost/x.md") == .refused("file"))
+        // Standard input: against the working directory, or nowhere.
+        #expect(target("notes.md", documentURL: nil) == .markdownFile(URL(fileURLWithPath: "/work/notes.md"), anchor: nil))
+        #expect(target("notes.md", documentURL: nil, workingDirectory: nil) == nil)
+        #expect(target("#top", documentURL: nil, workingDirectory: nil) == .anchor("top"))
+    }
+
+    @Test func spacesInAngleBracketsResolve() {
+        #expect(target("my notes.md") == .markdownFile(URL(fileURLWithPath: "/tmp/docs/my notes.md"), anchor: nil))
+        #expect(listed("my notes.md") == "/tmp/docs/my notes.md")
+        #expect(target("my\tnotes.md") == nil)
+        #expect(target("my\nnotes.md") == nil)
+    }
+
+    @Test func listedTextIsTheAbsolutePathTheAnchorOrTheWebAddress() {
+        #expect(listed("notes.md") == "/tmp/docs/notes.md")
+        #expect(listed("../other/x.md") == "/tmp/other/x.md")
+        #expect(listed("file:///abs/notes.md") == "/abs/notes.md")
+        #expect(listed("file:notes.md") == "/tmp/docs/notes.md")
+        #expect(listed("Thing.app/x") == "/tmp/docs/Thing.app/x")
+        #expect(listed("notes.md#Part%20Two") == "/tmp/docs/notes.md#Part Two")
+        #expect(listed("#section") == "#section")
+        #expect(listed("#section", documentURL: nil, workingDirectory: nil) == "#section")
+        #expect(listed("https://example.com/a") == "https://example.com/a")
+        #expect(listed("notes.md", documentURL: nil) == "/work/notes.md")
+        #expect(listed("notes.md", documentURL: nil, workingDirectory: nil) == nil)
+    }
+
+    @Test func percentEncodedControlsNeverReachTheTerminal() {
+        let output = encodedLayout("[x](a%1B]8;;b.md) [y](#%E2%80%AE) [z](https://a.example/%1B)")
         for scalar in output.unicodeScalars {
             #expect(scalar == "\u{1B}" || !ControlCharacters.contains(scalar), "U+\(String(scalar.value, radix: 16))")
         }
         #expect(!output.unicodeScalars.contains("\u{202E}"))
-        #expect(output.contains("\u{1B}]8;;\(file)\u{1B}\\"))
-        // Every ESC starts the encoder's own SGR or OSC 8 sequence.
-        // Every ESC belongs to one of the encoder's own SGR or OSC 8 sequences (two ESCs each).
+        // The web link keeps its escape encoded; the local ones get no hyperlink.
+        #expect(output.contains("\u{1B}]8;;https://a.example/%1B\u{1B}\\"))
         let sgr = output.matches(of: /\x{1B}\[[0-9;]*m/).count
         let osc = output.matches(of: /\x{1B}\]8;;[\x{20}-\x{7E}]*\x{1B}\\/).count
+        #expect(osc == 2)
         #expect(output.matches(of: /\x{1B}/).count == sgr + 2 * osc)
     }
 
-    @Test func anchorBecomesTheDocumentsURLWithAFragment() {
-        #expect(linkedSnapshot("[x](#top)") == "[u,blue,link=file:///tmp/docs/plan.md#top]x[/]")
-        #expect(address("#Top%20Bit") == "file:///tmp/docs/plan.md#Top%20Bit")
-    }
-
-    @Test func standardInputResolvesAgainstTheWorkingDirectoryAndDropsAnchors() {
-        #expect(address("notes.md", documentURL: nil) == "file:///work/notes.md")
-        #expect(address("#top", documentURL: nil) == nil)
-        #expect(linkedSnapshot("[x](#top)", documentURL: nil) == "[u,blue]x[/]")
-    }
-
     @Test func optionsReadNoWorkingDirectoryOfTheirOwn() {
-        // The viewer and the printer capture it once and pass it in; without one, standard
-        // input's relative links have nowhere to point.
         #expect(LayoutOptions(width: 10).workingDirectory == nil)
-        #expect(LinkResolver.destination("notes.md", documentURL: nil, workingDirectory: nil) == nil)
-        #expect(linkedSnapshot("[x](notes.md)", documentURL: nil) == "[u,blue]x[/]")
-        #expect(LinkResolver.destination("https://example.com/", documentURL: nil, workingDirectory: nil)
-            == "https://example.com/")
     }
 
     @Test func linkNumbersCountFromOneInOrder() {
-        #expect(LinkResolver.numbers(for: ["https://a/", "file:///b/"]) == ["https://a/": 1, "file:///b/": 2])
+        #expect(LinkResolver.numbers(for: ["https://a/", "/b"]) == ["https://a/": 1, "/b": 2])
         #expect(LinkResolver.numbers(for: []).isEmpty)
     }
 
-    @Test func webAndMailLinksStayAsWritten() {
-        #expect(address("https://example.com/a?b=c#d") == "https://example.com/a?b=c#d")
-        #expect(address("http://example.com") == "http://example.com")
-        #expect(address("mailto:someone@example.com") == "mailto:someone@example.com")
-    }
-
-    @Test func javascriptLinkGetsNoHyperlink() {
-        #expect(address("javascript:alert(1)") == nil)
-        #expect(address("data:text/html,x") == nil)
-        #expect(address("") == nil)
-        #expect(linkedSnapshot("[x](javascript:alert(1))") == "[u,blue]x[/]")
-    }
-
     @Test func linkWithControlOrBidiCharactersGetsNoHyperlink() {
-        #expect(address("https://a.example/\u{1B}]8;;x") == nil)
-        #expect(address("https://a.example/\u{202E}") == nil)
-        let markdown = "[x](<https://a.example/\u{1B}]8;;http://evil.example/\u{1B}x>) [y](<https://b.example/\u{202E}>)"
-        let document = DocumentLayout.layOut(MarkdownParser.parse(Data(markdown.utf8)),
-                                             options: LayoutOptions(width: 60, documentURL: Self.planDocument))
-        let encoder = ANSIEncoder(usesColour: true, usesHyperlinks: true)
-        let output = document.lines.map { encoder.encode($0.content) }.joined()
+        #expect(LinkResolver.hyperlinkAddress("https://a.example/\u{1B}]8;;x") == nil)
+        #expect(LinkResolver.hyperlinkAddress("https://a.example/\u{202E}") == nil)
+        #expect(target("notes\u{202E}.md") == nil)
+        let output = encodedLayout(
+            "[x](<https://a.example/\u{1B}]8;;http://evil.example/\u{1B}x>) [y](<https://b.example/\u{202E}>)")
         #expect(output.contains("x") && output.contains("y"))
         // No hyperlink at all, so no OSC 8 opener, and nothing from either destination.
         #expect(!output.contains("\u{1B}]"))
@@ -454,10 +466,10 @@ struct LayoutTests {
     }
 
     @Test func numberedLinksAreMarkedBeforeWrapping() {
-        let numbers = ["https://example.com/": 1, "file:///tmp/docs/": 2]
+        let numbers = ["https://example.com/": 1, "/tmp/docs/a.png": 2]
         #expect(linkedSnapshot("[one](https://example.com/) ![p](a.png) [*two*](https://example.com/)",
                                linkNumbers: numbers)
-            == "[u,blue,link=https://example.com/]one[/][1] [u,blue,link=file:///tmp/docs/][image: p][/][2] "
+            == "[u,blue,link=https://example.com/]one[/][1] [u,blue][image: p][/][2] "
             + "[i,u,blue,link=https://example.com/]two[/][1]")
         // The marker counts towards the width, and a wrapped link gets one marker, at its end.
         #expect(linkedSnapshot("aaaa [bb cc](https://example.com/)", linkNumbers: numbers, width: 8)

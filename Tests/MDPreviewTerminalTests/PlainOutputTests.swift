@@ -420,42 +420,57 @@ struct PlainOutputTests {
         #expect(result.output.hasSuffix("\nLinks:\n  [1] https://example.com/\n"))
     }
 
-    @Test func plainOutputListsAbsoluteAddressesInDocumentOrder() async throws {
+    @Test func plainOutputListsPathsAnchorsAndWebAddressesInDocumentOrder() async throws {
         let scratch = try Scratch()
-        let markdown = "# Top\n\n[b](https://b.example/) ![pic](p.png) [top](#top) [b again](https://b.example/)\n"
+        let markdown = "# Top\n\n[b](https://b.example/) ![pic](p.png) [top](#top) [b again](https://b.example/) "
+            + "[mail](mailto:a@example.com) [notes](notes.md) [same](./notes.md) [up](../x.md#Part%20Two)\n"
         let url = try scratch.file("doc.md", Data(markdown.utf8))
-        let folder = url.deletingLastPathComponent().absoluteURL.standardizedFileURL
-        let result = await render(.file(url))
+        let folder = url.deletingLastPathComponent().absoluteURL.standardizedFileURL.path
+        let parent = URL(fileURLWithPath: folder).deletingLastPathComponent().path
+        let result = await render(.file(url), width: 200)
         #expect(result.output == """
               Top
               ═══
 
-              b[1] [image: pic][2] top[3] b again[1]
+              b[1] [image: pic][2] top[3] b again[1] mail[4] notes[5] same[5] up[6]
 
             Links:
               [1] https://b.example/
-              [2] \(URL(fileURLWithPath: folder.path, isDirectory: true).absoluteString)
-              [3] \(folder.appendingPathComponent("doc.md").absoluteString)#top
+              [2] \(folder)/p.png
+              [3] #top
+              [4] mailto:a@example.com
+              [5] \(folder)/notes.md
+              [6] \(parent)/x.md#Part Two
+
+            """)
+        #expect(!result.output.contains("file:"))
+    }
+
+    @Test func plainListShowsLocalFilesAsPaths() async throws {
+        let scratch = try Scratch()
+        let markdown = "[run](run.command) [app](Thing.app/x) ![photo](photo.png) [abs](file:///abs/notes.md)\n"
+        let url = try scratch.file("doc.md", Data(markdown.utf8))
+        let folder = url.deletingLastPathComponent().absoluteURL.standardizedFileURL.path
+        let result = await render(.file(url))
+        #expect(result.output == """
+              run[1] app[2] [image: photo][3] abs[4]
+
+            Links:
+              [1] \(folder)/run.command
+              [2] \(folder)/Thing.app/x
+              [3] \(folder)/photo.png
+              [4] /abs/notes.md
 
             """)
     }
 
-    @Test func plainListShowsTheFolderForFilesThatAreNotMarkdown() async throws {
+    @Test func colouredOutputWritesOnlyWebHyperlinks() async throws {
         let scratch = try Scratch()
-        let markdown = "[run](run.command) [app](Thing.app) ![photo](photo.png) [notes](notes.md)\n"
-        let url = try scratch.file("doc.md", Data(markdown.utf8))
-        let folder = url.deletingLastPathComponent().absoluteURL.standardizedFileURL
-        let folderAddress = URL(fileURLWithPath: folder.path, isDirectory: true).absoluteString
-        let result = await render(.file(url))
-        #expect(folderAddress.hasSuffix("/"))
-        #expect(result.output == """
-              run[1] app[1] [image: photo][1] notes[2]
-
-            Links:
-              [1] \(folderAddress)
-              [2] \(folder.appendingPathComponent("notes.md").absoluteString)
-
-            """)
+        let url = try scratch.file("a.md", Data("[one](https://example.com/) [two](two.md) [three](#x)\n".utf8))
+        let result = await render(.file(url), colour: .always)
+        #expect(result.output.matches(of: /\x{1B}\]8;;https:\/\/example.com\/\x{1B}\\/).count == 1)
+        #expect(result.output.matches(of: /\x{1B}\]8;;[^\x{1B}]/).count == 1)
+        #expect(!result.output.contains("file:"))
     }
 
     @Test func colouredOutputWritesHyperlinksAndNoList() async throws {

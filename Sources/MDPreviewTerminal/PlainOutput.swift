@@ -34,9 +34,10 @@ enum PlainOutput {
         return .complete
     }
 
-    /// The printed link list: `Links:`, then one `  [n] address` line per address, numbered
-    /// from 1. Control and bidirectional characters (`ControlCharacters`) become U+FFFD, although
-    /// `LinkResolver` lets none through.
+    /// The printed link list: `Links:`, then one `  [n] destination` line per destination (a web
+    /// or mail address, a local file's absolute path, or `#name`), numbered from 1. Control and
+    /// bidirectional characters (`ControlCharacters`) become U+FFFD: a percent-decoded path or
+    /// anchor can hold them.
     static func linkList(_ destinations: [String]) -> String {
         var output = "Links:\n"
         for (index, destination) in destinations.enumerated() {
@@ -69,12 +70,12 @@ private let defaultWidth = 80
 /// - `width` is the whole line width including the 2-cell gutter; 80 when nil.
 /// - Colour follows `ColourPolicy` for output that is not a terminal, so `auto` gives colour only
 ///   when `environment` forces it (`CLICOLOR_FORCE`). With colour come attributes and
-///   hyperlinks, and the function waits for the highlighting of each code block, in document
+///   hyperlinks (web and mail links only), and the function waits for the highlighting of each code block, in document
 ///   order; a block that cannot be highlighted is printed plain.
 /// - Without colour the text is plain, so struck-through text keeps its `~~` marks, and each link
-///   or image is followed by a number, `text[1]` (one number per address, in document order),
-///   with the addresses listed after a blank line and `Links:`, as `lynx -dump` does, so they are
-///   not lost. The numbers are part of the layout, so lines still fit the width.
+///   or image is followed by a number, `text[1]` (one number per destination, in document
+///   order), with the destinations listed after a blank line and `Links:`, as `lynx -dump` does,
+///   so they are not lost: web addresses, local files as absolute paths, anchors as `#name`. The numbers are part of the layout, so lines still fit the width.
 /// - A table too wide for the width is printed whole, so a line can exceed `width`.
 ///
 /// On failure the output is empty, the status is the failure's (66, or 64 for empty implied
