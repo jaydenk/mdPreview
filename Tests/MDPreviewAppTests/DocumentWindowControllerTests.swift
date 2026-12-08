@@ -425,6 +425,17 @@ import WebKit
     return true
 }
 
+/// `eventually` for a condition that must itself wait (a script's answer, say); a condition that
+/// throws counts as not yet true.
+@MainActor func eventuallyAsync(timeout: Duration = .seconds(15), _ condition: () async throws -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while (try? await condition()) != true {
+        guard ContinuousClock.now < deadline else { return false }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return true
+}
+
 /// Puts the window on screen far away, so WebKit lays the page out and draws it, and waits until
 /// the page has been revealed.
 @MainActor func showOffScreen(_ controller: DocumentWindowController) async -> Bool {
@@ -845,7 +856,7 @@ private let longDocument = (0..<6).map { section in
         #expect(await eventually { waiting.count == 3 })
         for continuation in waiting { continuation.resume() }
         #expect(await eventually { controller.findStatusText == "1 match" })
-        try await Task.sleep(for: .milliseconds(50))
+        // The two earlier waits were cancelled before they were released, so they never count.
         #expect(counted == ["bet"])
 
         // A committed search counts at once, without the wait.
@@ -900,6 +911,48 @@ private let longDocument = (0..<6).map { section in
         controller.countInPage = { _, _ in nil }
         #expect(controller.searchCommand(#selector(NSResponder.insertNewline(_:)), text: "task", modifiers: []))
         #expect(await eventually { controller.findStatusText == "" })
+    }
+
+    /// Clearing the field lets the page drop the text it folded for counting.
+    @Test func clearingTheFieldReleasesTheCountsText() async throws {
+        let fixture = try WindowFixture("# List\n\nbeta and beta\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        let field = try #require(controller.searchField)
+        field.stringValue = "beta"
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        #expect(await eventually { controller.findStatusText == "2 matches" })
+        #expect(await controller.page.countCacheSizeForTesting() > 0)
+        field.stringValue = ""
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        #expect(await eventuallyAsync { await controller.page.countCacheSizeForTesting() == 0 })
+    }
+
+    /// A window closing with a count still waiting never starts it.
+    @Test func closingWithACountPendingStartsNoCount() async throws {
+        let fixture = try WindowFixture("# List\n\nbeta\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        var waiting: [CheckedContinuation<Void, Never>] = []
+        controller.waitBeforeCount = { _ in await withCheckedContinuation { waiting.append($0) } }
+        var counted = 0
+        controller.countInPage = { _, _ in
+            counted += 1
+            return 1
+        }
+        let field = try #require(controller.searchField)
+        field.stringValue = "beta"
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        #expect(await eventually { waiting.count == 1 })
+        controller.stop()
+        for continuation in waiting { continuation.resume() }
+        #expect(await controller.page.countCacheSizeForTesting() == 0)
+        #expect(counted == 0)
+        #expect(controller.findStatusText == "")
     }
 
     /// Jump to Selection reaches the window controller from the page: the web view's own version

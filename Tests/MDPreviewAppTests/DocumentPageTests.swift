@@ -889,7 +889,7 @@ import WebKit
                 """)
             h.page.showNotice("Still works")
             h.page.setTheme(id: "after", revision: "")
-            #expect(try await h.jsString("return document.querySelector('body > #mdp-notice').textContent") == "Still works")
+            #expect(try await h.jsString("return document.querySelector('body > #mdp-notice').getAttribute('data-text')") == "Still works")
             #expect(try await h.jsString("return document.querySelector('head > #mdp-theme').getAttribute('href')") == "theme.css?id=after&rev=")
             try await h.render(Self.blocks(["# Replaced"]))
             #expect(try await h.jsString("return document.querySelector('body > #doc').textContent") == "Replaced")
@@ -1050,8 +1050,11 @@ import WebKit
         try await Self.withPage { h in
             h.page.showNotice("<b>Saved</b> elsewhere")
             #expect(try await h.jsBool("return !document.getElementById('mdp-notice').hidden"))
-            #expect(try await h.jsString("return document.getElementById('mdp-notice').textContent") == "<b>Saved</b> elsewhere")
+            #expect(try await h.jsString("return document.getElementById('mdp-notice').getAttribute('data-text')") == "<b>Saved</b> elsewhere")
             #expect(try await h.jsInt("return document.querySelectorAll('#mdp-notice b').length") == 0)
+            // Drawn as generated content, as text and never as markup.
+            #expect(try await h.jsString("return getComputedStyle(document.getElementById('mdp-notice'), '::before').content")
+                == "\"<b>Saved</b> elsewhere\"")
             // The delay is injected so the test need not wait four seconds.
             try await h.js("mdp.notice('Brief', 50); await new Promise(r => setTimeout(r, 400))")
             #expect(try await h.jsBool("return document.getElementById('mdp-notice').hidden"))
@@ -1064,10 +1067,13 @@ import WebKit
             #expect(try await h.jsBool("return document.getElementById('mdp-remote-images').hidden"))
             h.page.setRemoteImageNotice(count: 3)
             #expect(try await h.jsBool("return !document.getElementById('mdp-remote-images').hidden"))
-            #expect(try await h.jsString("return document.querySelector('#mdp-remote-images span').textContent")
+            #expect(try await h.jsString("return document.querySelector('#mdp-remote-images span').getAttribute('data-text')")
                 == "This document has 3 remote images. Loading them tells their hosts you opened the document.")
-            #expect(try await h.jsString("return document.querySelector('#mdp-remote-images button').textContent")
+            #expect(try await h.jsString("return document.querySelector('#mdp-remote-images button').getAttribute('aria-label')")
                 == "Load Remote Images")
+            #expect(try await h.jsString(
+                "return getComputedStyle(document.querySelector('#mdp-remote-images button'), '::before').content")
+                == "\"Load Remote Images\"")
             let start = h.messages.count
             try await h.js("document.querySelector('#mdp-remote-images button').click()")
             #expect(try await h.nextMessage(from: start) { $0 == .loadRemoteImages } == .loadRemoteImages)
@@ -1078,7 +1084,7 @@ import WebKit
 
     @Test func remoteImageNoticeWordsOneAndMany() async throws {
         try await Self.withPage { h in
-            let text = "return document.querySelector('#mdp-remote-images span').textContent"
+            let text = "return document.querySelector('#mdp-remote-images span').getAttribute('data-text')"
             h.page.setRemoteImageNotice(count: 1)
             let one = try await h.jsString(text)
             #expect(one == "This document has 1 remote image. Loading it tells its host you opened the document.")
@@ -1141,7 +1147,7 @@ import WebKit
         h.page.load()
         try await h.nextMessage(from: 0) { $0 == .ready }
         #expect(try await h.jsString("return document.getElementById('mdp-theme').getAttribute('href')") == "theme.css?id=second&rev=")
-        #expect(try await h.jsString("return document.getElementById('mdp-notice').textContent") == "second")
+        #expect(try await h.jsString("return document.getElementById('mdp-notice').getAttribute('data-text')") == "second")
         #expect(try await h.jsBool("return document.querySelector('#doc input').checked"))
         #expect(try await h.jsInt("return document.querySelectorAll('#doc > section').length") == 2)
     }
@@ -1186,6 +1192,8 @@ import WebKit
          "deepword"),
         ("<details open><summary>Sum</summary>\n\nshownword here\n\n</details>", "shownword"),
         ("```swift\nlet codeword = 1\n```", "codeword = 1"),
+        // White space inside collapsed details collapses across elements, as the browser shows it.
+        ("<details><summary>s</summary>foo <span> bar</span></details>", "foo bar"),
     ]
 
     /// The count beside the Find field agrees with WebKit's find on what matches. Each count is
@@ -1263,17 +1271,126 @@ import WebKit
         }
     }
 
-    /// A newer count supersedes an older one still running in the page, which stops at its next pause.
+    /// Script for the count's own content world: sets up test hooks on the count's state, so a test
+    /// can hold a count at its pauses (`gate`, opened by `release()`), see how often it paused
+    /// (`pauses`) and how many counts arrived (`arrivals`), or make the next fold fail (`failFold`).
+    static let installCountHooks = """
+        const state = globalThis.mdpFindState || (globalThis.mdpFindState = { latest: 0, text: null, stale: true });
+        const hooks = state.hooks = { pauses: 0, arrivals: 0, failFold: false };
+        hooks.gate = new Promise((resolve) => { hooks.release = resolve; });
+        """
+
+    @MainActor static func countHook(_ h: WebHarness, _ name: String) async throws -> Int {
+        let value = try await h.page.evaluateInCountWorldForTesting("return globalThis.mdpFindState.hooks.\(name)")
+        return try #require((value as? NSNumber)?.intValue)
+    }
+
+    /// A newer count supersedes an older one still running in the page, which stops at its next
+    /// pause. The pauses are held by a test gate, so the order is certain.
     @Test func aSupersededCountIsAbandoned() async throws {
         try await Self.withPage { h in
-            try await h.render(Self.blocks((0..<4_000).map { "Paragraph \($0) with several words in it" }))
+            h.page.countChunk = 1_000
+            try await h.render(Self.blocks((0..<400).map { "Paragraph \($0) with several words in it" }))
+            try await h.page.evaluateInCountWorldForTesting(Self.installCountHooks)
             let first = Task { @MainActor in await h.page.countReport("words") }
-            let second = Task { @MainActor in await h.page.countReport("paragraph 3999 ") }
+            #expect(await eventuallyAsync { try await Self.countHook(h, "pauses") >= 1 })
+            let second = Task { @MainActor in await h.page.countReport("paragraph 399 ") }
+            #expect(await eventuallyAsync { try await Self.countHook(h, "arrivals") == 2 })
+            try await h.page.evaluateInCountWorldForTesting("globalThis.mdpFindState.hooks.release()")
             let older = try #require(await first.value)
             let newer = try #require(await second.value)
             #expect(older.abandoned)
             #expect(older.count == nil)
             #expect(newer.count == 1)
+        }
+    }
+
+    /// A change landing while the text is being folded is not lost: the count folds again and
+    /// counts the new text (a word just added is found, not "Not found").
+    @Test func aChangeDuringAFoldIsCounted() async throws {
+        try await Self.withPage { h in
+            h.page.countChunk = 1_000
+            try await h.render(Self.blocks((0..<400).map { "Paragraph \($0) with several words in it" }))
+            try await h.page.evaluateInCountWorldForTesting(Self.installCountHooks)
+            let counting = Task { @MainActor in await h.page.countReport("newword") }
+            #expect(await eventuallyAsync { try await Self.countHook(h, "pauses") >= 1 })
+            try await h.render(Self.blocks((0..<400).map { "Paragraph \($0) with several words in it" } + ["A newword"]))
+            try await h.page.evaluateInCountWorldForTesting("globalThis.mdpFindState.hooks.release()")
+            let report = try #require(await counting.value)
+            #expect(report.count == 1)
+        }
+    }
+
+    /// A fold that fails leaves nothing behind to be counted from; the next count folds afresh.
+    @Test func aFailedFoldLeavesTheCacheStale() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["alpha beta", "gamma"]))
+            #expect(await h.page.countMatches("beta") == 1)
+            try await h.render(Self.blocks(["alpha beta", "gamma", "beta"]))
+            try await h.page.evaluateInCountWorldForTesting(Self.installCountHooks + """
+                hooks.failFold = true;
+                hooks.release();
+                """)
+            #expect(await h.page.countMatches("beta") == nil, "the failed fold gives no count")
+            #expect(await h.page.countCacheSizeForTesting() == 0, "and leaves no text to count from")
+            let report = try #require(await h.page.countReport("beta"))
+            #expect(report.count == 2)
+            #expect(report.foldedText)
+        }
+    }
+
+    /// Past `countSizeLimit` characters the page is not counted at all: no fold and nothing kept.
+    @Test func aDocumentPastTheSizeLimitIsNotCounted() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["alpha beta", "gamma beta"]))
+            let length = try #require(await h.page.countReport("beta")?.textLength)
+            h.page.countSizeLimit = length
+            #expect(await h.page.countMatches("beta") == 2, "exactly the limit is counted")
+            h.page.countSizeLimit = length - 1
+            let report = try #require(await h.page.countReport("beta"))
+            #expect(report.count == nil)
+            #expect(report.tooLarge)
+            #expect(await h.page.countCacheSizeForTesting() == 0)
+        }
+    }
+
+    @Test func releasingTheCountDropsTheFoldedText() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["alpha beta", "gamma"]))
+            #expect(await h.page.countMatches("beta") == 1)
+            #expect(await h.page.countCacheSizeForTesting() > 0)
+            await h.page.releaseCount()
+            #expect(await h.page.countCacheSizeForTesting() == 0)
+        }
+    }
+
+    /// The app's own bars (the notice and the remote-images bar) are neither counted nor found:
+    /// their text is drawn as generated content, which WebKit's find does not search.
+    @Test func theAppsOwnBarsAreNeitherCountedNorFound() async throws {
+        try await Self.withPage { h in
+            try await h.render("One barword in the document.\n")
+            #expect(await h.page.countMatches("barword") == 1)
+            h.page.showNotice("A barword and a noticeword")
+            h.page.setRemoteImageNotice(count: 2)
+            #expect(try await h.jsBool("return !document.getElementById('mdp-notice').hidden"))
+            #expect(await h.page.countMatches("barword") == 1)
+            #expect(await h.page.countMatches("noticeword") == 0)
+            #expect(await !h.page.find("noticeword", backwards: false))
+            #expect(await !h.page.find("tells their hosts", backwards: false))
+            #expect(await !h.page.find("Load Remote Images", backwards: false))
+        }
+    }
+
+    /// A search that is nowhere still pays for the scan, and a long line pauses while it is folded.
+    @Test func aCountsWorkIncludesTheScanAndLongLinesPause() async throws {
+        try await Self.withPage { h in
+            h.page.countChunk = 1_000
+            try await h.render(String(repeating: "word ", count: 20_000) + "\n")
+            try await h.page.evaluateInCountWorldForTesting(Self.installCountHooks + "hooks.release();")
+            let report = try #require(await h.page.countReport("absent"))
+            #expect(report.count == 0)
+            #expect(report.work >= 2 * report.textLength, "the fold and the scan are both charged")
+            #expect(try await Self.countHook(h, "pauses") >= 90, "one line of 100,000 characters pauses every 1,000")
         }
     }
 

@@ -289,6 +289,7 @@ final class PageInputs: Sendable {
     }
 
     private func retirePage() {
+        stopCounting()
         remoteImagesAllowedHere = session.allowsRemoteImages && !services.settings.alwaysLoadRemoteImages
         session.onChange = nil
         session.stop()
@@ -342,6 +343,7 @@ final class PageInputs: Sendable {
         guard !isStopped else { return }
         isStopped = true
         holdsFrameAutosave = false
+        stopCounting()
         session.stop()
         page.onMessage = nil
         page.onLink = nil
@@ -664,7 +666,12 @@ final class PageInputs: Sendable {
         countTask = nil
         let query = searchText
         if query != statusQuery { showFindStatus("", for: query) }
-        guard !query.isEmpty, page.isReady else {
+        if query.isEmpty {
+            // Nothing to count for: the page may let go of the text it folded.
+            let page = page
+            Task { await page.releaseCount() }
+        }
+        guard !query.isEmpty, page.isReady, !isStopped else {
             showFindStatus("", for: query)
             return
         }
@@ -680,6 +687,16 @@ final class PageInputs: Sendable {
             guard !Task.isCancelled, let self, page === self.page, self.searchText == query else { return }
             self.showFindStatus(FindStatus.text(count: count, query: query), for: query)
         }
+    }
+
+    /// Cancels any count waiting or running, and lets the page drop what it keeps for counting
+    /// (stopping a count still running there). Called as the window closes and as a page is
+    /// retired, so neither starts a count nor keeps a page alive for one.
+    private func stopCounting() {
+        countTask?.cancel()
+        countTask = nil
+        let page = page
+        Task { await page.releaseCount() }
     }
 
     private func showFindStatus(_ text: String, for query: String) {

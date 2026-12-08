@@ -19,12 +19,24 @@
     const remoteBar = document.getElementById('mdp-remote-images');
     const handler = window.webkit.messageHandlers.mdp;
 
+    /**
+     * Shows `text` in one of the app's own bars as generated content (`content: attr(data-text)`
+     * in base.css) rather than as text in the page: WebKit's find does not search generated
+     * content, so Find (and the app's count of matches) never lands on the app's own words.
+     * VoiceOver still reads it.
+     */
+    const showBarText = (element, text) => {
+        if (text) element.setAttribute('data-text', text);
+        else element.removeAttribute('data-text');
+    };
+
     const remoteText = document.createElement('span');
     // A polite live region, like the notice: VoiceOver reads the bar when it appears.
     remoteText.setAttribute('role', 'status');
     const remoteButton = document.createElement('button');
     remoteButton.type = 'button';
-    remoteButton.textContent = 'Load Remote Images';
+    showBarText(remoteButton, 'Load Remote Images');
+    remoteButton.setAttribute('aria-label', 'Load Remote Images');
     remoteBar.append(remoteText, remoteButton);
 
     const post = (message) => handler.postMessage(message);
@@ -547,22 +559,22 @@
         },
         /** Shows `text` for `duration` milliseconds (the standard duration unless a test says otherwise). */
         notice(text, duration) {
-            noticeElement.textContent = String(text);
+            showBarText(noticeElement, String(text));
             noticeElement.hidden = false;
             clearTimeout(noticeTimer);
             noticeTimer = setTimeout(() => {
                 noticeElement.hidden = true;
-                noticeElement.textContent = '';
+                showBarText(noticeElement, '');
             }, Number.isFinite(duration) ? duration : api.noticeDuration);
         },
         setRemoteImageNotice(count) {
             const n = Number.isSafeInteger(count) ? count : 0;
             // Shown before its text is set, so the change is announced (the text is a live region).
             remoteBar.hidden = n <= 0;
-            remoteText.textContent = n === 1
+            showBarText(remoteText, n === 1
                 ? 'This document has 1 remote image. Loading it tells its host you opened the document.'
                 : 'This document has ' + n
-                    + ' remote images. Loading them tells their hosts you opened the document.';
+                    + ' remote images. Loading them tells their hosts you opened the document.');
         },
     };
     Object.freeze(api);

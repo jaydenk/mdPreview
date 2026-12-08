@@ -147,20 +147,24 @@ public final class DocumentPage: NSObject, PageSink {
     /// What one count did in the page, for the status beside the Find field and for tests.
     struct MatchCountReport: Equatable {
         /// The number of matches, at most `FindStatus.countLimit + 1` (counting stops there); nil
-        /// when the count was abandoned or ran out of its work budget, which is not "none".
+        /// when it is not known: abandoned, over its work budget, or the document is too large.
         var count: Int?
         /// Steps taken: characters folded, characters scanned and letters compared.
         var work: Int
-        /// A newer count started, so this one stopped at its next pause.
+        /// The length of the document's text as read for this count (0 when it was not read).
+        var textLength = 0
+        /// A newer count started (or counting was released), so this one stopped at its next pause.
         var abandoned = false
         /// The count stopped at `countBudget(forLength:)` steps.
         var exceededBudget = false
+        /// The document's text is longer than `countSizeLimit`, so it was not counted.
+        var tooLarge = false
         /// The page's text was folded afresh for this count (it had changed, or was never folded).
         var foldedText = false
     }
 
-    /// The most steps a count may take over `length` characters of folded text: a few passes over
-    /// the text and a million steps for checking the hits, whatever the search.
+    /// The most steps a count may take over `length` characters of text, folding included: a few
+    /// passes over the text and a million steps for checking the hits, whatever the search.
     nonisolated static func countBudget(forLength length: Int) -> Int {
         budgetPerCharacter * length + budgetBase
     }
@@ -168,23 +172,37 @@ public final class DocumentPage: NSObject, PageSink {
     private nonisolated static let budgetPerCharacter = 8
     private nonisolated static let budgetBase = 1_000_000
 
-    /// How often (in characters folded, or hits checked) a count pauses, letting a newer count stop it.
-    static let countChunk = 65_536
+    /// Documents whose text is longer than this many characters are not counted at all (the
+    /// status beside the Find field stays empty; Find itself still works). Folding holds several
+    /// copies of the text at once (as read, normalised, folded and without accents) and an entry
+    /// for each accented letter, so a very large document would cost many times its size in the
+    /// page's memory, kept for as long as the search is. Tests lower it.
+    var countSizeLimit = 1_000_000
 
-    /// How many times `text` appears in the page, counted as WebKit's find (`find(_:backwards:)`)
+    /// How often (in characters folded, or hits checked) a count pauses, letting a newer count or
+    /// a release stop it. Tests lower it.
+    var countChunk = 65_536
+
+    /// How many times `text` appears in the document, counted as WebKit's find (`find(_:backwards:)`)
     /// matches; at most `FindStatus.countLimit + 1`. Nil when it is not known: the page is not
-    /// ready, the script failed, a newer count replaced this one, or it ran out of its budget.
+    /// ready, the script failed, a newer count replaced this one, it ran out of its budget, or the
+    /// document is too large to count.
     func countMatches(_ text: String) async -> Int? {
         await countReport(text)?.count
     }
 
-    /// Counts `text` in the page and says what that took; nil when the page is not ready or the
-    /// script failed.
+    /// Counts `text` in the document and says what that took; nil when the page is not ready or
+    /// the script failed.
     ///
     /// WebKit's find reports only whether there is a match (`WKFindResult.matchFound`), so the
-    /// page's rendered text is searched by a script of the app's own, in the app's content world,
-    /// apart from the page's script. `text` is handed over as an argument (data), never written into
-    /// the script.
+    /// document's rendered text is searched by a script of the app's own, in the app's content
+    /// world, apart from the page's script. `text` is handed over as an argument (data), never
+    /// written into the script.
+    ///
+    /// The text is the document's own content element (`#doc`) only: its `innerText`, in which one
+    /// block or table cell never runs into the next, as in WebKit's find, and the text of collapsed
+    /// `<details>`, which WebKit's find searches and opens. The app's notice and remote-images bar
+    /// draw their text as generated content, which WebKit's find does not search either.
     ///
     /// The matching folds what WebKit's case-insensitive find was seen to fold (pinned by
     /// `countMatchesFollowsWebKitsMatching`): compatibility forms (ligatures, full-width letters),
@@ -192,18 +210,17 @@ public final class DocumentPage: NSObject, PageSink {
     /// follow WebKit's rule: a search letter without one matches the letter with any; a search
     /// letter with one matches only that. ß, æ and œ are treated the same way, as "ss", "ae" and
     /// "oe" carrying a mark (the combining grapheme joiner, U+034F), so "strasse" finds "Straße"
-    /// but "straße" does not find "strasse", as in WebKit. Matches do not overlap. The text is the
-    /// page's `innerText` (one block or table cell never runs into the next, as in WebKit's find)
-    /// and the text of collapsed `<details>`, which WebKit's find searches and opens.
+    /// but "straße" does not find "strasse", as in WebKit. Matches do not overlap.
     ///
-    /// Cost. The folded text is kept in the page and folded again only after the page's content
-    /// changes (a mutation observer marks it stale): one pass over the document, in chunks. Each
-    /// count then searches the accent-free text with `indexOf` and checks the accent rule only at
-    /// the hits. It stops one match past `FindStatus.countLimit`, and gives up (unknown) after
-    /// `countBudget(forLength:)` steps, so the worst case, a 1,000-letter accented search whose bare
-    /// letters match everywhere, costs about eight passes over the document rather than its length
-    /// times the search's. Every `countChunk` characters or hits it pauses, and stops if a newer
-    /// count has started.
+    /// Cost. A document longer than `countSizeLimit` characters is measured (its text read once)
+    /// and not counted. Otherwise the folded text is kept in the page and folded again only after
+    /// the page changes (a mutation observer marks it stale; a fold that overlapped a change is
+    /// done again), one pass in chunks of `countChunk` characters. Each count then searches the
+    /// accent-free text with `indexOf` and checks the accent rule only at the hits. It stops one
+    /// match past `FindStatus.countLimit`, and gives up (unknown) after `countBudget(forLength:)`
+    /// steps, folding included, so the worst case, a 1,000-letter accented search whose bare
+    /// letters match everywhere, costs about eight passes over at most a million characters. At
+    /// every pause it stops if a newer count has started or counting was released.
     func countReport(_ text: String) async -> MatchCountReport? {
         guard isReady else { return nil }
         guard !text.isEmpty else { return MatchCountReport(count: 0, work: 0) }
@@ -211,28 +228,69 @@ public final class DocumentPage: NSObject, PageSink {
         let result = try? await webView.callAsyncJavaScript(
             Self.countScript,
             arguments: ["query": text, "generation": countGeneration, "limit": FindStatus.countLimit,
-                        "chunk": Self.countChunk, "budgetPerCharacter": Self.budgetPerCharacter,
-                        "budgetBase": Self.budgetBase],
+                        "chunk": max(countChunk, 1), "sizeLimit": countSizeLimit,
+                        "budgetPerCharacter": Self.budgetPerCharacter, "budgetBase": Self.budgetBase],
             in: nil, contentWorld: .defaultClient)
         guard let fields = result as? [String: Any], let work = (fields["work"] as? NSNumber)?.intValue else { return nil }
-        let abandoned = (fields["abandoned"] as? Bool) ?? false
-        let exceeded = (fields["exceeded"] as? Bool) ?? false
+        let flag = { (name: String) in (fields[name] as? Bool) ?? false }
+        let unknown = flag("abandoned") || flag("exceeded") || flag("tooLarge")
         return MatchCountReport(
-            count: abandoned || exceeded ? nil : (fields["count"] as? NSNumber)?.intValue, work: work,
-            abandoned: abandoned, exceededBudget: exceeded, foldedText: (fields["folded"] as? Bool) ?? false)
+            count: unknown ? nil : (fields["count"] as? NSNumber)?.intValue, work: work,
+            textLength: (fields["length"] as? NSNumber)?.intValue ?? 0, abandoned: flag("abandoned"),
+            exceededBudget: flag("exceeded"), tooLarge: flag("tooLarge"), foldedText: flag("folded"))
+    }
+
+    /// Drops the folded text the page keeps for counting, and stops any count still running there
+    /// at its next pause. Called when the search is cleared and when the page is retired.
+    func releaseCount() async {
+        guard isReady else { return }
+        countGeneration += 1
+        _ = try? await webView.callAsyncJavaScript(
+            """
+            const state = globalThis.mdpFindState;
+            if (state) {
+                state.latest = generation;
+                state.text = null;
+                state.stale = true;
+                if (state.observer) { state.observer.disconnect(); state.observer = null; }
+            }
+            """, arguments: ["generation": countGeneration], in: nil, contentWorld: .defaultClient)
+    }
+
+    /// The size of what the page keeps for counting: the folded text's length plus its accent
+    /// entries; 0 when nothing is kept.
+    func countCacheSizeForTesting() async -> Int {
+        let result = try? await evaluateInCountWorldForTesting("""
+            const text = globalThis.mdpFindState && globalThis.mdpFindState.text;
+            return text ? text.bare.length + text.marks.size : 0;
+            """)
+        return (result as? NSNumber)?.intValue ?? 0
+    }
+
+    /// Runs `script` as the body of an async function in the counting script's content world.
+    @discardableResult
+    func evaluateInCountWorldForTesting(_ script: String) async throws -> Any? {
+        try await webView.callAsyncJavaScript(script, contentWorld: .defaultClient)
     }
 
     private var countGeneration = 0
 
     private static let countScript = """
         const state = globalThis.mdpFindState || (globalThis.mdpFindState = { latest: 0, text: null, stale: true });
-        if (!state.observer) {
+        const hooks = state.hooks || null;
+        if (hooks) hooks.arrivals += 1;
+        const docElement = document.getElementById('doc');
+        if (!state.observer && docElement) {
             state.observer = new MutationObserver(() => { state.stale = true; });
-            state.observer.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+            state.observer.observe(docElement, { subtree: true, childList: true, characterData: true, attributes: true });
+            state.stale = true;
         }
         state.latest = generation;
         const superseded = () => state.latest !== generation;
-        const pause = () => new Promise((resolve) => setTimeout(resolve, 0));
+        const pause = async () => {
+            if (hooks) hooks.pauses += 1;
+            await (hooks && hooks.gate ? hooks.gate : new Promise((resolve) => setTimeout(resolve, 0)));
+        };
         const isMark = (c) => /\\p{M}/u.test(c);
         const fold = (s) => s.replace(/\\u00AD/g, '')
             .replace(/[\\u2018\\u2019\\u201A\\u201B]/g, "'")
@@ -243,7 +301,7 @@ public final class DocumentPage: NSObject, PageSink {
             .replace(/ø/g, 'o\\u0338').replace(/ł/g, 'l\\u0337').replace(/đ/g, 'd\\u0335').replace(/ħ/g, 'h\\u0335')
             .replace(/[\\u3041-\\u30FF][\\u3099\\u309A]/g, (pair) => pair.normalize('NFC'))
             .replace(/[\\u30A1-\\u30F6]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
-        // A folded line without its accents, and the accents by the position of their letter.
+        // A folded piece without its accents, and the accents by the position of their letter.
         const strip = (folded, offset, marks) => {
             if (!/\\p{M}/u.test(folded)) return folded;
             let bare = '';
@@ -258,56 +316,90 @@ public final class DocumentPage: NSObject, PageSink {
             }
             return bare;
         };
-        // Text of a collapsed <details>, which innerText leaves out: blocks and cells kept apart.
+        // Text of a collapsed <details>, which innerText leaves out: blocks and cells kept apart,
+        // and white space outside <pre> collapsed across the whole subtree, as it is shown.
         const blocks = new Set(['P', 'DIV', 'LI', 'UL', 'OL', 'DL', 'DT', 'DD', 'PRE', 'BLOCKQUOTE', 'TABLE',
             'THEAD', 'TBODY', 'TFOOT', 'TR', 'DETAILS', 'SUMMARY', 'HR', 'SECTION', 'FIGURE',
             'H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
+        const space = '\\uE000';
         const plain = (node, pre) => {
-            if (node.nodeType === Node.TEXT_NODE) return pre ? node.data : node.data.replace(/\\s+/g, ' ');
+            if (node.nodeType === Node.TEXT_NODE) return pre ? node.data : node.data.replace(/\\s+/g, space);
             if (node.nodeType !== Node.ELEMENT_NODE || node.hasAttribute('hidden')) return '';
             if (node.nodeName === 'BR') return '\\n';
             const inner = Array.from(node.childNodes, (child) => plain(child, pre || node.nodeName === 'PRE')).join('');
             if (node.nodeName === 'TD' || node.nodeName === 'TH') return inner + '\\t';
             return blocks.has(node.nodeName) ? '\\n' + inner + '\\n' : inner;
         };
+        const collapse = (text) => text.replace(/\\uE000*([\\n\\t])\\uE000*/g, '$1').replace(/\\uE000+/g, ' ');
         const pageText = () => {
-            const closed = Array.from(document.querySelectorAll('details:not([open])'))
+            if (!docElement) return '';
+            const closed = Array.from(docElement.querySelectorAll('details:not([open])'))
                 .filter((d) => !(d.parentElement && d.parentElement.closest('details:not([open])')));
-            const hidden = closed.map((d) => Array.from(d.childNodes)
-                .filter((n) => n.nodeName !== 'SUMMARY').map((n) => plain(n, false)).join(''));
-            return [document.body ? document.body.innerText : ''].concat(hidden).join('\\n');
+            const hidden = closed.map((d) => collapse(Array.from(d.childNodes)
+                .filter((n) => n.nodeName !== 'SUMMARY').map((n) => plain(n, false)).join('')));
+            return [docElement.innerText].concat(hidden).join('\\n');
         };
         let work = 0;
         let folded = false;
-        const build = async () => {
-            state.stale = false;
-            const lines = pageText().split('\\n');
+        let length = 0;
+        // Folds `raw` in pieces of at most `chunk` characters (never splitting a letter from its
+        // accents), pausing between pieces.
+        const build = async (raw) => {
             const parts = [];
             const marks = new Map();
             let offset = 0;
-            let since = 0;
-            for (const line of lines) {
-                const bare = strip(fold(line), offset, marks);
+            for (let start = 0; start < raw.length;) {
+                let end = Math.min(raw.length, start + chunk);
+                while (end < raw.length && (isMark(raw[end]) || /[\\uDC00-\\uDFFF]/.test(raw[end]))) end += 1;
+                if (hooks && hooks.failFold) {
+                    hooks.failFold = false;
+                    throw new Error('fold failed (test)');
+                }
+                const bare = strip(fold(raw.slice(start, end)), offset, marks);
                 parts.push(bare);
-                offset += bare.length + 1;
-                work += line.length;
-                since += line.length;
-                if (since >= chunk) { since = 0; await pause(); }
+                offset += bare.length;
+                work += end - start;
+                start = end;
+                if (start < raw.length) await pause();
             }
-            state.text = { bare: parts.join('\\n'), marks };
+            return { bare: parts.join(''), marks, length: raw.length };
         };
-        if (state.stale || !state.text) {
+        // A document already measured as too large, and unchanged since, is not read again.
+        if (!state.stale && !state.text && state.tooLarge > sizeLimit) {
+            return { tooLarge: true, work, length: state.tooLarge };
+        }
+        // Folds again until a fold finishes with no change since it began.
+        while (state.stale || !state.text) {
+            if (superseded()) return { abandoned: true, work, length };
             if (!state.building) {
+                state.stale = false;
+                state.text = null;
+                const raw = pageText();
+                length = raw.length;
+                if (length > sizeLimit) {
+                    state.tooLarge = length;
+                    return { tooLarge: true, work, length };
+                }
+                state.tooLarge = 0;
                 folded = true;
-                state.building = build().finally(() => { state.building = null; });
+                state.building = build(raw)
+                    .then((text) => { state.text = text; })
+                    .catch((error) => { state.text = null; state.stale = true; throw error; })
+                    .finally(() => { state.building = null; });
             }
             await state.building;
         }
-        if (superseded()) return { abandoned: true, work };
+        if (superseded()) return { abandoned: true, work, length };
         const { bare, marks } = state.text;
+        length = state.text.length;
+        if (length > sizeLimit) {
+            state.text = null;
+            state.stale = true;
+            return { tooLarge: true, work, length };
+        }
         const wantedMarks = new Map();
         const wanted = strip(fold(String(query)), 0, wantedMarks);
-        if (!wanted) return { count: 0, work, folded };
+        if (!wanted) return { count: 0, work, folded, length };
         const checks = Array.from(wantedMarks.entries());
         const budget = budgetPerCharacter * bare.length + budgetBase;
         let count = 0;
@@ -315,7 +407,10 @@ public final class DocumentPage: NSObject, PageSink {
         let hits = 0;
         for (;;) {
             const at = bare.indexOf(wanted, from);
-            if (at === -1) break;
+            if (at === -1) {
+                work += bare.length - from;
+                break;
+            }
             work += (at - from) + wanted.length;
             let accepted = true;
             for (const [index, accents] of checks) {
@@ -329,14 +424,14 @@ public final class DocumentPage: NSObject, PageSink {
             } else {
                 from = at + 1;
             }
-            if (work > budget) return { exceeded: true, work, folded };
+            if (work > budget) return { exceeded: true, work, folded, length };
             hits += 1;
             if (hits % chunk === 0) {
                 await pause();
-                if (superseded()) return { abandoned: true, work, folded };
+                if (superseded()) return { abandoned: true, work, folded, length };
             }
         }
-        return { count, work, folded };
+        return { count, work, folded, length };
         """
 
     /// Scrolls the page so the selection is in the middle of the view (Jump to Selection). False
