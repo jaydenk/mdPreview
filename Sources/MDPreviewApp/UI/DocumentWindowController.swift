@@ -89,8 +89,6 @@ final class PageInputs: Sendable {
     /// The chosen theme that could not be loaded and has been reported, while that lasts.
     private var reportedThemeFallback: String?
     fileprivate var printCompletion: ((Bool) -> Void)?
-    /// The page's magnification while it prints at normal size, to be given back afterwards.
-    fileprivate var magnificationToRestore: (page: DocumentPage, magnification: CGFloat)?
     fileprivate let ticksUndoManager = UndoManager()
 
     fileprivate let splitViewController = NSSplitViewController()
@@ -953,12 +951,11 @@ extension DocumentWindowController {
     /// WebKit's operation must run modally for the window (not `run()`), so the page can be drawn
     /// while it waits.
     ///
-    /// A magnified page is put back to normal size while it prints, and its magnification and place
-    /// given back when printing ends (`prepareForPrinting()`, `finishPrinting()`). WebKit prints the
-    /// page at its magnification (its scale is a transform on the whole page, which printing keeps,
-    /// unlike the page zoom), and a magnified page came out blank but for the header and footer.
-    /// The change reaches the web content process before the print operation's own requests, which
-    /// follow it on the same connection.
+    /// A magnified page is put back to normal size before it prints, and left there
+    /// (`prepareForPrinting()`). WebKit prints the page at its magnification (its scale is a
+    /// transform on the whole page, which printing keeps, unlike the page zoom), and a magnified
+    /// page came out blank but for the header and footer. The change reaches the web content
+    /// process before the print operation's own requests, which follow it on the same connection.
     private func runPrintOperation(with info: NSPrintInfo, showPanels: Bool, completion: ((Bool) -> Void)? = nil) {
         guard let window, printCompletion == nil else {
             completion?(false)
@@ -986,28 +983,19 @@ extension DocumentWindowController {
         completion?(success)
     }
 
-    /// Before printing: no pinch or smart zoom may change the page while it prints (Export as PDF
-    /// shows no sheet, so the window still takes gestures), and a magnified page goes to normal
-    /// size, with its place held by the page so the round trip neither moves the reader nor reaches
-    /// the session as a scroll of theirs.
+    /// Before printing: a magnified page goes to normal size and stays there (giving the
+    /// magnification back would mean putting back a place worked out before printing, over any edit
+    /// or theme change made while the panel was up). The page then reports its place as after any
+    /// scroll. No pinch or smart zoom may magnify it again while it prints: Export as PDF shows no
+    /// sheet, so the window still takes gestures.
     func prepareForPrinting() {
         page.webView.allowsMagnification = false
-        let magnification = page.webView.magnification
-        guard magnification != 1 else { return }
-        page.holdPlace()
-        magnificationToRestore = (page, magnification)
-        page.webView.magnification = 1
+        if page.webView.magnification != 1 { page.webView.magnification = 1 }
     }
 
-    /// After printing (done, failed or cancelled): gestures again, and a page that was magnified
-    /// gets its magnification and its place back, unless it has been rebuilt since.
+    /// After printing, whether it was done, failed or cancelled: pinch and smart zoom again.
     func finishPrinting() {
         page.webView.allowsMagnification = true
-        guard let restore = magnificationToRestore else { return }
-        magnificationToRestore = nil
-        guard restore.page === page else { return }
-        page.webView.magnification = restore.magnification
-        page.releasePlace()
     }
 
     // MARK: Validation
@@ -1041,8 +1029,7 @@ extension DocumentWindowController {
         case #selector(printDocument(_:)), #selector(exportAsPDF(_:)):
             return printCompletion == nil
         case #selector(actualSize(_:)):
-            // Not while printing: the page is at normal size only until printing ends.
-            return printCompletion == nil && (page.webView.magnification != 1 || services.settings.zoom != 1)
+            return page.webView.magnification != 1 || services.settings.zoom != 1
         default:
             return true
         }

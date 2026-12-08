@@ -283,58 +283,9 @@
     // page is not on screen and frames are not produced. A scroll the page did not make while a
     // theme loads is the reader moving on: that becomes the place to show once it has loaded.
     window.addEventListener('scroll', () => {
-        if (heldOrigin) return;
         adoptReadersScroll();
         reportScroll();
     }, { passive: true });
-
-    // ---------- Holding the place while the app changes the magnification ----------
-
-    // To print, the app puts a magnified page at normal size and back. WebKit magnifies about the
-    // middle of the view and clamps the scroll at the document's edges, so the way back can land
-    // elsewhere. While held, the top-left of what is shown (in page coordinates) is remembered and
-    // no scroll is reported or taken as the reader's. Releasing scrolls back to it once the app has
-    // given the magnification back (the app's call arrives after that change) and the page has
-    // left its print layout: WebKit ends printing from a timer on the app's run loop, which can
-    // fire after printing is reported done, and until then the page is laid out at the paper's
-    // width, where the remembered place may not exist. Scroll events still due from the round
-    // trip arrive with the next frame, so the hold lasts until then (or a tenth of a second, for a
-    // page that is not being drawn).
-    let heldOrigin = null;
-    let holdGeneration = 0;
-    let printing = false;
-    let releaseAfterPrinting = false;
-
-    const holdPlace = () => {
-        holdGeneration += 1;
-        releaseAfterPrinting = false;
-        if (!heldOrigin) heldOrigin = { left: window.visualViewport.pageLeft, top: window.visualViewport.pageTop };
-    };
-
-    const restoreHeldPlace = () => {
-        const origin = heldOrigin;
-        if (!origin) return;
-        window.scrollTo({ left: origin.left, top: origin.top, behavior: 'instant' });
-        notePlaced();
-        const generation = holdGeneration;
-        const end = () => { if (holdGeneration === generation) heldOrigin = null; };
-        requestAnimationFrame(() => requestAnimationFrame(end));
-        setTimeout(end, 100);
-    };
-
-    const releasePlace = () => {
-        if (!heldOrigin) return;
-        if (printing) releaseAfterPrinting = true; else restoreHeldPlace();
-    };
-
-    window.addEventListener('beforeprint', () => { printing = true; });
-    window.addEventListener('afterprint', () => {
-        printing = false;
-        if (releaseAfterPrinting) {
-            releaseAfterPrinting = false;
-            restoreHeldPlace();
-        }
-    });
 
     // ---------- Stops and focus ----------
 
@@ -601,8 +552,6 @@
         scrollTo,
         scrollToHeading,
         setTheme,
-        holdPlace,
-        releasePlace,
         /** How long a notice shows, in milliseconds. */
         noticeDuration: 4000,
         /**

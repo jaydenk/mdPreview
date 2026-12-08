@@ -132,7 +132,7 @@ public final class DocumentPage: NSObject, PageSink {
         // Pinch and smart zoom (a two-finger double-tap) magnify the page, as in Safari: WebKit
         // scales the view without reflowing it, between 1x and 3x for a gesture. Off by default
         // (`allowsMagnification`, `WKWebView.h`). Each window keeps its own magnification and
-        // nothing saves it; Actual Size resets it (`DocumentWindowController.actualSize(_:)`).
+        // nothing saves it; Actual Size and printing reset it (`DocumentWindowController`).
         view.allowsMagnification = true
         // WebKit registers its own types (text, HTML, URLs, file names and more); the page answers
         // every drag itself (`PageWebView`), and file URLs are the only thing it takes.
@@ -552,22 +552,6 @@ public final class DocumentPage: NSObject, PageSink {
 
     public func scrollToHeading(_ index: Int) {
         call("mdp.scrollToHeading(index)", ["index": index])
-    }
-
-    /// Remembers the top-left of what is shown and stops scroll reports, before the app changes the
-    /// magnification (printing). Sent ahead of the change, which follows it on the same connection,
-    /// so the place is read before the change moves it. Only for a ready page: a queued call would
-    /// arrive after the change.
-    func holdPlace() {
-        guard isReady else { return }
-        call("mdp.holdPlace()", [:])
-    }
-
-    /// Scrolls back to the place `holdPlace()` remembered, and reports scrolls again after the
-    /// round trip's own. Sent after the magnification is given back, so it lands after that change.
-    func releasePlace() {
-        guard isReady else { return }
-        call("mdp.releasePlace()", [:])
     }
 
     public func setTheme(id: String, revision: String) {
