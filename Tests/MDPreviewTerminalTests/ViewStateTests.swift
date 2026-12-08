@@ -414,6 +414,44 @@ struct ViewStateTests {
         #expect(viewer.state.matchStatus(in: viewer.layout) == nil)
     }
 
+    @Test func nAndShiftNCountEveryMatchOnTheLastScreenWithoutMoving() {
+        // Needles on rendered lines 104, 110 and 116, all on the last full view (top 100).
+        let markdown = (0..<60).map { [52, 55, 58].contains($0) ? "Needle \($0)." : "Line \($0)." }
+            .joined(separator: "\n\n")
+        var viewer = Viewer(markdown)
+        viewer.search("needle")
+        #expect(viewer.state.top == viewer.maximumTop)
+        var statuses: [String?] = []
+        for _ in 0..<3 {
+            viewer.press(.character("n"))
+            statuses.append(viewer.state.matchStatus(in: viewer.layout))
+            #expect(viewer.state.top == viewer.maximumTop)
+        }
+        #expect(statuses == ["2/3", "3/3", "1/3"])
+        statuses = []
+        for _ in 0..<2 {
+            viewer.press(.character("N"))
+            statuses.append(viewer.state.matchStatus(in: viewer.layout))
+        }
+        #expect(statuses == ["3/3", "2/3"])
+        #expect(viewer.state.top == viewer.maximumTop)
+    }
+
+    @Test func scrollingWithAnActiveSearchDoesNotSearchAgain() {
+        var viewer = Viewer(needlesMarkdown)
+        viewer.search("needle")
+        let stored = viewer.state.matchingLines
+        #expect(stored == [10, 50, 90])
+        // Swap in lines with no needle, without a new layout being adopted: a rescan would find
+        // nothing, so a count that survives scrolling and drawing came from the stored lines.
+        let threads = needlesMarkdown.replacingOccurrences(of: "Needle", with: "Thread")
+        viewer.layout = Viewer.layOut(MarkdownParser.parse(Data(threads.utf8)), columns: 60)
+        viewer.press(.character("j"), .character("k"), .pageDown, .scrollDown, .character("d"), .character("g"))
+        #expect(viewer.state.matchingLines == stored)
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "1/3")
+        #expect(viewer.frame().last?.plainText.contains("1/3") == true)
+    }
+
     @Test func nCountsTheMatchItMovesToPastOnesBelowTheLastFullView() {
         let markdown = (0..<60).map { [5, 55].contains($0) ? "Needle \($0)." : "Line \($0)." }
             .joined(separator: "\n\n")
@@ -466,9 +504,11 @@ struct ViewStateTests {
         var viewer = Viewer("Line.\n\nCafé au lait.")
         viewer.press(.character("/"), .character("c"), .character("a"), .character("f"), .character("e"), .enter)
         #expect(viewer.state.notice == "No matches")
-        viewer.press(.character("/"), .character("C"), .character("a"), .character("f"), .character("é"), .enter)
+        // Lower case, so case is ignored, and the accent must match.
+        viewer.press(.character("/"), .character("c"), .character("a"), .character("f"), .character("é"), .enter)
         #expect(viewer.state.notice == nil)
-        #expect(viewer.state.searchText == "Café")
+        #expect(viewer.state.searchText == "café")
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "1/1")
     }
 
     @Test func enterWithEmptyTextClearsTheSearch() {
@@ -678,6 +718,7 @@ struct ViewStateTests {
         viewer.press(.escape)
         #expect(viewer.state.searchText == nil)
         #expect(viewer.state.currentMatch == nil)
+        #expect(viewer.state.matchingLines.isEmpty)
         #expect(viewer.state.matchStatus(in: viewer.layout) == nil)
         #expect(viewer.state.mode == .reading)
         #expect(viewer.state.top == top)

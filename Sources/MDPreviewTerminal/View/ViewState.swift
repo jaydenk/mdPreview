@@ -68,6 +68,10 @@ struct ViewState: Sendable, Equatable {
     /// Which of the active search's matching lines the view was last taken to (by Enter, `n` or
     /// `N`), counting from 0; nil with no search or no match.
     var currentMatch: Int?
+    /// The indices of the rendered lines that match the active search, found when the search is
+    /// made, stepped through or given a new layout, so drawing a frame never scans the document.
+    /// Empty with no search.
+    var matchingLines: [Int] = []
     var isMouseOn = false
     var notice: String?
     var size: TerminalSize
@@ -86,12 +90,12 @@ struct ViewState: Sendable, Equatable {
     }
 
     /// Where the view is among the active search's matching lines, such as `3/12`; nil with no
-    /// search or no current match.
+    /// search or no current match. Reads the stored `matchingLines` and does not scan `layout`;
+    /// nil if they reach past its end, as they would for a layout never adopted.
     func matchStatus(in layout: LaidOutDocument) -> String? {
-        guard let searchText, let currentMatch else { return nil }
-        let count = matchingLines(searchText, in: layout).count
-        guard currentMatch < count else { return nil }
-        return "\(currentMatch + 1)/\(count)"
+        guard searchText != nil, let currentMatch, matchingLines.indices.contains(currentMatch),
+              let last = matchingLines.last, last < layout.lines.count else { return nil }
+        return "\(currentMatch + 1)/\(matchingLines.count)"
     }
 
     /// Handles one key against the document and layout currently on screen.
@@ -158,8 +162,8 @@ struct ViewState: Sendable, Equatable {
     /// `top` is then clamped. A focus found only by the fallback never moves the view.
     ///
     /// An open outline is kept (its selection limited to the headings there are) and an open copy
-    /// choice is closed, since its blocks may now be others. The current search match is found
-    /// again among the lines that now match. With `keepsMode`, for a new layout of the same
+    /// choice is closed, since its blocks may now be others. The search's matching lines are found
+    /// again, and the current match among them. With `keepsMode`, for a new layout of the same
     /// document at the same width (newly highlighted code), the mode and the current match are
     /// kept as they are.
     mutating func adopt(layout: LaidOutDocument, document: Document,
@@ -206,8 +210,8 @@ struct ViewState: Sendable, Equatable {
         }
 
         sideways = min(max(sideways, 0), max(layout.widestTableOverflow, 0))
+        refindMatches(in: layout, keepsCurrent: keepsMode)
         guard !keepsMode else { return }
-        refindCurrentMatch(in: layout)
         switch mode {
         case .outline(let selected):
             mode = document.headings.isEmpty ? .reading : .outline(selected: min(selected, document.headings.count - 1))
@@ -480,7 +484,8 @@ struct ViewState: Sendable, Equatable {
                 return
             }
             searchText = text
-            let matches = matchingLines(text, in: layout)
+            let matches = Self.scanMatchingLines(text, in: layout)
+            matchingLines = matches
             guard !matches.isEmpty else {
                 currentMatch = nil
                 notice = "No matches"
@@ -510,41 +515,57 @@ struct ViewState: Sendable, Equatable {
     private mutating func clearSearch() {
         searchText = nil
         currentMatch = nil
+        matchingLines = []
     }
 
-    /// Jumps to the next or previous matching line that moves the view, wrapping, and counts it
-    /// as the current match. Matches that would leave the view where it is (all already on
-    /// screen) are passed over.
+    /// Makes the next or previous matching line the current match, wrapping, so every match is
+    /// counted in turn.
+    ///
+    /// While the current match is on screen, the step is from it, and the view moves only when
+    /// the new match is off screen: matches that share the last screen are stepped through with
+    /// the view still. Otherwise (no current match, or the reader has scrolled it away) the step
+    /// is from the view: forward to the first match below the top line, back to the last match
+    /// above it, and the view is taken to that match as Enter does.
     private mutating func stepThroughMatches(forward: Bool, in layout: LaidOutDocument) {
         guard let searchText else { return }
-        let matches = matchingLines(searchText, in: layout)
+        let matches = Self.scanMatchingLines(searchText, in: layout)
+        matchingLines = matches
         guard !matches.isEmpty else {
             currentMatch = nil
             notice = "No matches"
             return
         }
-        let current = top
-        let indices = Array(matches.indices)
-        let ordered = forward
-            ? indices.filter { matches[$0] > current } + indices.filter { matches[$0] <= current }
-            : indices.filter { matches[$0] < current }.reversed() + indices.filter { matches[$0] >= current }.reversed()
-        let maximum = maximumTop(in: layout)
-        if let match = ordered.first(where: { min(matches[$0], maximum) != current }) {
+        let visible = visibleLines(in: layout)
+        if let current = currentMatch, matches.indices.contains(current), visible.contains(matches[current]) {
+            let match = (current + (forward ? 1 : matches.count - 1)) % matches.count
             currentMatch = match
-            top = min(matches[match], maximum)
+            if !visible.contains(matches[match]) { top = clampedTop(matches[match], in: layout) }
+        } else {
+            let match = forward
+                ? matches.firstIndex { $0 > top } ?? 0
+                : matches.lastIndex { $0 < top } ?? matches.count - 1
+            currentMatch = match
+            top = clampedTop(matches[match], in: layout)
         }
     }
 
-    /// After a new layout the lines may match differently: the current match becomes the first
-    /// at or after the top, else the last, and nil when nothing matches.
-    private mutating func refindCurrentMatch(in layout: LaidOutDocument) {
-        guard let searchText, currentMatch != nil else { return }
-        let matches = matchingLines(searchText, in: layout)
+    /// After a new layout the lines may match differently: they are found again, and the current
+    /// match becomes the first at or after the top, else the last, and nil when nothing matches.
+    /// With `keepsCurrent` (the same text laid out again) the current match stays as it is.
+    private mutating func refindMatches(in layout: LaidOutDocument, keepsCurrent: Bool) {
+        guard let searchText else {
+            matchingLines = []
+            return
+        }
+        let matches = Self.scanMatchingLines(searchText, in: layout)
+        matchingLines = matches
+        guard !keepsCurrent, currentMatch != nil else { return }
         currentMatch = matches.isEmpty ? nil : (matches.firstIndex { $0 >= top } ?? matches.count - 1)
     }
 
-    /// The indices of the rendered lines that match `text`.
-    private func matchingLines(_ text: String, in layout: LaidOutDocument) -> [Int] {
+    /// The indices of the rendered lines that match `text`: a scan of the whole layout, made
+    /// only when a key or a new layout calls for it.
+    private static func scanMatchingLines(_ text: String, in layout: LaidOutDocument) -> [Int] {
         layout.lines.indices.filter { TextSearch.contains(layout.lines[$0].content.plainText, text) }
     }
 
