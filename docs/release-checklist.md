@@ -54,11 +54,12 @@ This Mac can, so the check is made here, on the very file the draft holds.
 
 ## The terminal tool
 
-- [ ] Double-click the `.tar.gz` in `~/Downloads` in Finder → a folder appears holding exactly `mdpreview`, `LICENSE` and `THIRD-PARTY-NOTICES.md`. (Extracting with Finder keeps the quarantine flag on the tool, as a user's would be.)
+- [ ] Double-click the `.tar.gz` in `~/Downloads` in Finder → a folder appears holding exactly `mdpreview`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, `mdpreview.1` and a `completions` folder holding `_mdpreview`, `mdpreview.bash` and `mdpreview.fish`. (Extracting with Finder keeps the quarantine flag on the tool, as a user's would be.)
 - [ ] In that folder, run `xattr -p com.apple.quarantine ./mdpreview` → it prints a value. If it prints "No such xattr", extraction dropped the flag and the next item tests nothing: delete the folder and extract again with Finder.
 - [ ] In that folder, run `./mdpreview --version` → it prints `mdpreview <version>`, and macOS shows no dialog and does not kill it. Apple's notary records are looked up online for a bare tool, so this Mac must be online.
 - [ ] Run `./mdpreview ~/Desktop/release-check/tick.md` in a terminal window → the document opens full-screen; press Tab until the first box is focused (the heading is the first stop), then Space → the first box ticks; press `q` → it quits and the terminal is as it was.
-- [ ] Run `cmp -l ~/Desktop/release-check/tick-before.md ~/Desktop/release-check/tick.md | wc -l` → `1`. Then run `./mdpreview ~/Desktop/release-check/tick.md | cat` → the rendered text is printed, with no colour codes, and the tool exits.
+- [ ] Run `cmp -l ~/Desktop/release-check/tick-before.md ~/Desktop/release-check/tick.md | wc -l` → `1`. Then run `./mdpreview ~/Desktop/release-check/tick.md | cat` with `CLICOLOR_FORCE` unset (`env -u CLICOLOR_FORCE ./mdpreview ~/Desktop/release-check/tick.md | cat` makes sure) → the rendered text is printed, with no colour codes, and the tool exits.
+- [ ] In the extracted folder, run `man ./mdpreview.1` → the manual opens, with the KEYS list matching `./mdpreview --help`; `q` closes it.
 - [ ] In Terminal.app (not another terminal), run `printf '\e[9mstruck\e[0m\n'` → the word `struck` is drawn with a line through it. If it is not, write it down: the viewer then needs to keep the `~~` marks in Terminal.app too (`TERM_PROGRAM` is `Apple_Terminal`), and the README must say so.
 
 ## Publish
@@ -75,6 +76,7 @@ the Homebrew tap run to finish (a green run, and a commit titled `mdpreview <ver
 - [ ] Move the app you installed from the DMG to the Trash, and delete the extracted terminal tool's folder → neither is left, so Homebrew has nothing to collide with.
 - [ ] Run `brew install jaydenk/tap/mdpreview` → it downloads the archive from the release, installs it, and finishes without an error. Since Homebrew 6.0.0 a third-party tap must be trusted, and Homebrew's documentation says installing a fully qualified name trusts just that item, so note whether it asks anything more than that (it shouldn't).
 - [ ] Run `mdpreview --version` → it prints `mdpreview <version>`, with no Gatekeeper block.
+- [ ] Run `man mdpreview` → the manual shows. In a new zsh window type `mdpreview --` and press Tab, then do the same in a new fish window → each lists `--color`, `--width`, `--help` and `--version`. (From 0.2.0; the formula for an earlier release installs neither.)
 - [ ] Run `brew install --cask jaydenk/tap/mdpreview-app` → it installs `mdPreview.app` into `/Applications` without an error.
 - [ ] Open mdPreview from `/Applications` and open `~/Desktop/release-check/tick.md` → it opens with no warning beyond the ordinary first-open question, and shows the file.
 - [ ] Run `brew uninstall mdpreview` → it finishes, and `command -v mdpreview` prints nothing.

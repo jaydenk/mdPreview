@@ -1,7 +1,8 @@
 #!/bin/bash
-# Writes the Homebrew tap's three files for a release: Formula/mdpreview.rb (the terminal tool, ready-built),
-# Casks/mdpreview-app.rb (the Mac app) and README.md (kept in Packaging/homebrew/README.md). The version and both
-# checksums come from the release; the checksums are the 64 hex digits in the release's .sha256 files.
+# Writes the Homebrew tap's three files for a release: Formula/mdpreview.rb (the terminal tool, ready-built, with its
+# manual and shell completions from 0.2.0), Casks/mdpreview-app.rb (the Mac app) and README.md (kept in
+# Packaging/homebrew/README.md). The version and both checksums come from the release; the checksums are the 64 hex
+# digits in the release's .sha256 files.
 # Usage: Scripts/tap-files.sh <version> <dmg-sha256> <tool-sha256> <out-dir>
 # Downloads come from the release at https://github.com/jaydenk/mdPreview/releases/download/v<version>/. For tests,
 # MDP_DOWNLOAD_BASE replaces that folder's address (for example a file:// address); it is for tests only, the workflow
@@ -40,6 +41,28 @@ base="${base%/}"
 # because Homebrew would read 64 from macos-arm64); a cask's url is read after.
 formula_base="${base//'#{version}'/$version}"
 
+# ships_from <first version>: whether this release is that version or a later one. A file the release archive gained at
+# some version is installed only by formulae for that version on, so a formula written again for an older release (or a
+# tap rebuilt from older tags) never names a file its archive lacks, which would stop brew install. The one version
+# gate in this script: every such line goes through it.
+ships_from() {
+  local standing
+  standing=$("$(dirname "$0")/version-compare.sh" "$version" "$1") || exit 1
+  [[ "$standing" != older ]]
+}
+
+# The formula's install lines. The man page and the shell completions are in the archive from 0.2.0. The file names are
+# the ones each shell looks for: bash the command's name, zsh _mdpreview and fish mdpreview.fish (Homebrew's
+# generate_completions_from_executable uses the same names).
+install_lines='    bin.install "mdpreview"'
+if ships_from 0.2.0; then
+  install_lines+='
+    man1.install "mdpreview.1"
+    bash_completion.install "completions/mdpreview.bash" => "mdpreview"
+    zsh_completion.install "completions/_mdpreview"
+    fish_completion.install "completions/mdpreview.fish"'
+fi
+
 echo "writing the Homebrew formula and cask for $version into $out" >&2
 mkdir -p "$out/Formula" "$out/Casks"
 
@@ -56,7 +79,7 @@ class Mdpreview < Formula
   depends_on macos: :golden_gate
 
   def install
-    bin.install "mdpreview"
+$install_lines
   end
 
   test do

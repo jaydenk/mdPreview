@@ -1,0 +1,12 @@
+#compdef mdpreview
+# zsh completion for mdpreview: its options, then file names, Markdown files (and folders) first; other files are
+# offered when none of those match, as _files does with a pattern. Installed by the Homebrew formula into
+# share/zsh/site-functions. Written for _arguments as zshcompsys(1) describes it.
+
+_arguments -S \
+  '(- : *)'{-h,--help}'[show help and exit]' \
+  '(- : *)--version[show the version and exit]' \
+  '(--colour)--color=-[when to use colour]:when:(auto always never)' \
+  '(--color)--colour=-[when to use colour]:when:(auto always never)' \
+  '--width=[wrap text to at most this many columns]:columns: ' \
+  '1:Markdown file:_files -g "*.(md|markdown|mdown|mkd|mkdn|mdwn)(-.)"'

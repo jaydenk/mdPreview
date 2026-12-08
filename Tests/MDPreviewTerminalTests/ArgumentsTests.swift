@@ -181,4 +181,80 @@ struct ArgumentsTests {
             #expect(Arguments.helpText.contains("\n  \(status) "), "missing status \(status)")
         }
     }
+
+    @Test func quitEntryNamesCtrlCToo() {
+        #expect(KeyHelp.entries.contains { $0.keys == "q or Ctrl-C" && $0.action == "Quit" })
+    }
+
+    // MARK: The man page
+
+    /// `Packaging/man/mdpreview.1`, read from the checkout this test was built from.
+    private static func manPage() throws -> String {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: root.appending(path: "Packaging/man/mdpreview.1"), encoding: .utf8)
+    }
+
+    /// The source lines of one `.Sh` section of the man page, without the `.Sh` line itself.
+    private static func section(_ name: String, of page: String) -> [String] {
+        let lines = page.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard let start = lines.firstIndex(of: ".Sh \(name)") else { return [] }
+        let rest = lines[(start + 1)...]
+        return Array(rest.prefix { !$0.hasPrefix(".Sh ") })
+    }
+
+    /// The keys of each `.It` entry in the KEYS section, as written: quotes and the zero-width
+    /// `\&` that keeps a lone `?` from being read as punctuation are removed.
+    private static func manPageKeys(_ page: String) -> [String] {
+        section("KEYS", of: page).compactMap { line -> String? in
+            guard line.hasPrefix(".It ") else { return nil }
+            var keys = String(line.dropFirst(4)).replacingOccurrences(of: "\\&", with: "")
+            if keys.hasPrefix("\""), keys.hasSuffix("\""), keys.count >= 2 {
+                keys = String(keys.dropFirst().dropLast())
+            }
+            return keys
+        }
+    }
+
+    @Test func manPageListsEveryKey() throws {
+        let keys = Self.manPageKeys(try Self.manPage())
+        let listed = KeyHelp.entries.map(\.keys)
+        // The same keys in the same order: a key added to one and not the other fails here.
+        #expect(keys == listed)
+        for missing in listed where !keys.contains(missing) {
+            Issue.record("the man page has no entry for \(missing)")
+        }
+        for extra in keys where !listed.contains(extra) {
+            Issue.record("the man page lists \(extra), which KeyHelp.entries does not")
+        }
+    }
+
+    @Test func manPageCoversTheHelpTextsOptionsEnvironmentAndExitStatus() throws {
+        let page = try Self.manPage()
+        for section in ["NAME", "SYNOPSIS", "DESCRIPTION", "OPTIONS", "KEYS", "ENVIRONMENT", "FILES",
+                        "EXIT STATUS", "SEE ALSO"] {
+            #expect(page.contains("\n.Sh \(section)\n"), "missing section \(section)")
+        }
+        let options = Self.section("OPTIONS", of: page).joined(separator: "\n")
+        for option in ["color", "colour", "width", "help", "version"] {
+            #expect(options.contains("Fl \\-\(option)"), "missing --\(option)")
+        }
+        #expect(options.contains("Fl h"))
+        let environment = Self.section("ENVIRONMENT", of: page).joined(separator: "\n")
+        for name in ["NO_COLOR", "CLICOLOR_FORCE", "CLICOLOR", "TERM", "VISUAL", "EDITOR", "SSH_TTY",
+                     "SSH_CONNECTION", "MDPREVIEW_STATE_DIR"] {
+            #expect(environment.contains(".It Ev \(name)") || environment.contains("Ev \(name)"),
+                    "missing \(name)")
+        }
+        // Test-only variables are not for users.
+        for hidden in ["MDPREVIEW_OPEN_LOG", "MDPREVIEW_CLIPBOARD_FILE", "MDPREVIEW_TERMINAL_CHECK"] {
+            #expect(!page.contains(hidden), "\(hidden) is documented")
+        }
+        let exitStatus = Self.section("EXIT STATUS", of: page).joined(separator: "\n")
+        for status in ["0", "64", "66", "70", "74"] {
+            #expect(exitStatus.contains(".It \(status)\n"), "missing status \(status)")
+        }
+        #expect(exitStatus.contains("128"))
+        #expect(Self.section("FILES", of: page).joined(separator: "\n").contains("terminal-positions.json"))
+    }
 }

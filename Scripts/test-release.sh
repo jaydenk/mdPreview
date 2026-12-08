@@ -574,11 +574,24 @@ fi
 echo "release.sh make_tool_archive:" >&2
 tool_stub="$work/tool-stub"; echo "binary" >"$tool_stub"; chmod 755 "$tool_stub"
 echo "licence text" >"$work/LICENSE-stub"; echo "notices text" >"$work/NOTICES-stub"
-make_tool_archive "$tool_stub" "$work/LICENSE-stub" "$work/NOTICES-stub" "$work/first.tar.gz" 1796000000
+# packaging_stub <folder>: a Packaging folder holding the man page and the three completions, as the repository's does.
+packaging_stub() {
+  mkdir -p "$1/man" "$1/completions"
+  echo ".Dd stub" >"$1/man/mdpreview.1"
+  echo "#compdef mdpreview" >"$1/completions/_mdpreview"
+  echo "complete -F _mdpreview mdpreview" >"$1/completions/mdpreview.bash"
+  echo "complete -c mdpreview" >"$1/completions/mdpreview.fish"
+  # A file the archive must leave out: only the named files go in.
+  echo "not shipped" >"$1/completions/README"
+  chmod 600 "$1/man/mdpreview.1" "$1/completions/_mdpreview"
+}
+packaging_stub "$work/packaging-stub"
+make_tool_archive "$tool_stub" "$work/LICENSE-stub" "$work/NOTICES-stub" "$work/packaging-stub" "$work/first.tar.gz" 1796000000
 sleep 1
 # The same content in fresh files a second later: new mtimes on disk, and the same bytes in the archive.
 cp "$tool_stub" "$work/tool-stub-2"; cp "$work/LICENSE-stub" "$work/LICENSE-stub-2"; cp "$work/NOTICES-stub" "$work/NOTICES-stub-2"
-make_tool_archive "$work/tool-stub-2" "$work/LICENSE-stub-2" "$work/NOTICES-stub-2" "$work/second.tar.gz" 1796000000
+packaging_stub "$work/packaging-stub-2"
+make_tool_archive "$work/tool-stub-2" "$work/LICENSE-stub-2" "$work/NOTICES-stub-2" "$work/packaging-stub-2" "$work/second.tar.gz" 1796000000
 if cmp -s "$work/first.tar.gz" "$work/second.tar.gz"; then
   echo "ok: make_tool_archive: the same files made a second apart give byte-identical archives" >&2
 else
@@ -588,18 +601,87 @@ fi
 # LC_ALL=C: tar writes the date in the reader's own order ("30 Nov" in Australia, "Nov 30" on the runner).
 listing=$(LC_ALL=C TZ=UTC tar -tvzf "$work/first.tar.gz")
 names=$(awk '{print $NF}' <<<"$listing" | paste -sd ' ' -)
-expect 0 "mdpreview LICENSE THIRD-PARTY-NOTICES.md" "make_tool_archive: holds mdpreview, LICENSE and THIRD-PARTY-NOTICES.md, in that order" echo "$names"
+expect 0 "" "make_tool_archive: holds the tool, the licence, the notices, the man page and the three completions, in that order (got: $names)" \
+  test "$names" == "mdpreview LICENSE THIRD-PARTY-NOTICES.md mdpreview.1 completions/_mdpreview completions/mdpreview.bash completions/mdpreview.fish"
 expect 0 "root   wheel" "make_tool_archive: owner is root:wheel" echo "$listing"
-expect 0 "-rwxr-xr-x" "make_tool_archive: the tool is executable" echo "$listing"
-expect 0 "-rw-r--r--" "make_tool_archive: the documents are plain files" echo "$listing"
+expect 0 "" "make_tool_archive: only the tool is executable" test "$(grep -c '^-rwxr-xr-x' <<<"$listing")" -eq 1
+expect 0 "" "make_tool_archive: the six documents are plain files, mode 644 whatever their mode on disk" \
+  test "$(grep -c '^-rw-r--r--' <<<"$listing")" -eq 6
 expect_absent "make_tool_archive: no AppleDouble or extended-attribute files" "._" echo "$names"
-expect 0 "Nov 30 00:53" "make_tool_archive: the files carry the given time" echo "$listing"
-make_tool_archive "$tool_stub" "$work/LICENSE-stub" "$work/NOTICES-stub" "$work/third.tar.gz" 1796000001
+expect 0 "" "make_tool_archive: every member carries the given time" test "$(grep -c 'Nov 30 00:53' <<<"$listing")" -eq 7
+make_tool_archive "$tool_stub" "$work/LICENSE-stub" "$work/NOTICES-stub" "$work/packaging-stub" "$work/third.tar.gz" 1796000001
 if cmp -s "$work/first.tar.gz" "$work/third.tar.gz"; then
   echo "FAIL: make_tool_archive: a different time gave the same archive" >&2
   failures=$((failures + 1))
 else
   echo "ok: make_tool_archive: a different time gives a different archive" >&2
+fi
+packaging_stub "$work/packaging-no-man"; rm "$work/packaging-no-man/man/mdpreview.1"
+expect 1 "man/mdpreview.1" "make_tool_archive: a packaging folder without the man page is refused" \
+  make_tool_archive "$tool_stub" "$work/LICENSE-stub" "$work/NOTICES-stub" "$work/packaging-no-man" "$work/no-man.tar.gz" 1796000000
+packaging_stub "$work/packaging-no-fish"; rm "$work/packaging-no-fish/completions/mdpreview.fish"
+expect 1 "completions/mdpreview.fish" "make_tool_archive: a packaging folder without a completion is refused" \
+  make_tool_archive "$tool_stub" "$work/LICENSE-stub" "$work/NOTICES-stub" "$work/packaging-no-fish" "$work/no-fish.tar.gz" 1796000000
+expect 0 "" "make_tool_archive: a refused archive is not written" test ! -e "$work/no-man.tar.gz" -a ! -e "$work/no-fish.tar.gz"
+# The check final_checks makes on the finished archive: exactly these members, so 0.1.0's three-file shape fails it.
+expect 0 "" "archive_members_are_expected: the archive make_tool_archive writes passes" archive_members_are_expected "$work/first.tar.gz"
+old_shape="$work/old-shape"; mkdir -p "$old_shape"
+cp "$tool_stub" "$old_shape/mdpreview"; cp "$work/LICENSE-stub" "$old_shape/LICENSE"; cp "$work/NOTICES-stub" "$old_shape/THIRD-PARTY-NOTICES.md"
+(cd "$old_shape" && COPYFILE_DISABLE=1 tar --format ustar -czf "$work/old-shape.tar.gz" mdpreview LICENSE THIRD-PARTY-NOTICES.md)
+expect 1 "" "archive_members_are_expected: an archive without the man page and completions (0.1.0's shape) fails" archive_members_are_expected "$work/old-shape.tar.gz"
+
+echo "the man page and the shell completions:" >&2
+packaging="$scripts/../Packaging"
+expect 0 "" "mandoc -T lint: the man page reports nothing" bash -c 'out=$(mandoc -T lint "$1") && [[ -z "$out" ]] || { echo "$out"; exit 1; }' _ "$packaging/man/mdpreview.1"
+expect 0 "MDPREVIEW" "mandoc: the man page renders, with its title" bash -c 'mandoc -T utf8 "$1" | col -b' _ "$packaging/man/mdpreview.1"
+expect 0 "3.2" "the bash checks run under macOS's bash 3.2" /bin/bash -c 'echo "$BASH_VERSION"'
+expect 0 "" "bash -n (3.2): the bash completion parses" /bin/bash -n "$packaging/completions/mdpreview.bash"
+expect 0 "-F _mdpreview" "bash 3.2: the bash completion loads and registers for mdpreview" \
+  /bin/bash -c 'source "$1" && complete -p mdpreview' _ "$packaging/completions/mdpreview.bash"
+expect 0 "" "zsh -n: the zsh completion parses" zsh -n "$packaging/completions/_mdpreview"
+expect 0 "#compdef mdpreview" "zsh: the completion's first line names the command, as compinit needs" head -1 "$packaging/completions/_mdpreview"
+# bash_complete <folder> <words...>: what the bash completion offers (one per line) for a command line whose last word is
+# being completed, run under /bin/bash 3.2 in <folder>.
+bash_complete() {
+  local dir="$1"; shift
+  (cd "$dir" && /bin/bash -c '
+    source "$1"; shift
+    COMP_WORDS=("$@"); COMP_CWORD=$(( $# - 1 )); COMP_LINE="$*"; COMP_POINT=${#COMP_LINE}
+    _mdpreview mdpreview "${COMP_WORDS[COMP_CWORD]}" "${COMP_WORDS[COMP_CWORD-1]}"
+    printf "%s\n" "${COMPREPLY[@]}"' _ "$packaging/completions/mdpreview.bash" "$@")
+}
+completion_dir="$work/completion-files"; mkdir -p "$completion_dir/mixed/notes" "$completion_dir/plain"
+touch "$completion_dir/mixed/plan.md" "$completion_dir/mixed/guide.markdown" "$completion_dir/mixed/data.txt" "$completion_dir/plain/data.txt"
+mixed=$(bash_complete "$completion_dir/mixed" mdpreview "")
+expect 0 "plan.md" "bash: Markdown files are offered" echo "$mixed"
+expect 0 "guide.markdown" "bash: every Markdown extension counts" echo "$mixed"
+expect 0 "notes" "bash: folders are offered beside them" echo "$mixed"
+expect_absent "bash: other files wait while a Markdown file matches" "data.txt" echo "$mixed"
+expect 0 "data.txt" "bash: other files are offered when no Markdown file matches" bash_complete "$completion_dir/plain" mdpreview ""
+expect 0 "--color=always" "bash: --col completes to the colour choices" bash_complete "$completion_dir/plain" mdpreview --col
+expect 0 "--version" "bash: -- lists the options" bash_complete "$completion_dir/plain" mdpreview --
+# Bash splits --color=a at the = (COMP_WORDBREAKS), so the word being completed is what follows it.
+expect 0 "always" "bash: --color= completes the choice after the =" bash_complete "$completion_dir/plain" mdpreview --color = a
+# Bash 3.2 keeps --color=a as one word, but readline still replaces only the text after the =, so the reply is the bare
+# choice.
+expect 0 "" "bash 3.2: --color=al, one word, completes to the bare choice" \
+  test "$(bash_complete "$completion_dir/plain" mdpreview --color=al)" == always
+expect_absent "bash: --width takes a number, so no file is offered after it" "data.txt" bash_complete "$completion_dir/plain" mdpreview --width ""
+expect 0 "data.txt" "bash: after --, every word is a file" bash_complete "$completion_dir/plain" mdpreview -- ""
+# Preflight item 13: fish is installed on CI by .github/actions/setup-tools, so this check never skips there; a run
+# without fish fails, saying why, rather than passing untested.
+if command -v fish >/dev/null 2>&1; then
+  expect 0 "" "fish -n: the fish completion parses" fish --no-config -n "$packaging/completions/mdpreview.fish"
+  # shellcheck disable=SC2016 # $argv is fish's, expanded by fish
+  fish_complete() { (cd "$1" && fish --no-config -c 'source $argv[1]; complete -C $argv[2]' "$packaging/completions/mdpreview.fish" "$2"); }
+  expect 0 "" "fish: Markdown files come first (got: $(fish_complete "$completion_dir/mixed" 'mdpreview ' | head -1))" \
+    test "$(fish_complete "$completion_dir/mixed" 'mdpreview ' | head -1 | cut -f1)" == guide.markdown
+  expect 0 "data.txt" "fish: other files are still offered" fish_complete "$completion_dir/mixed" 'mdpreview '
+  expect 0 "--color=always" "fish: --color= completes the colour choices" fish_complete "$completion_dir/plain" 'mdpreview --color='
+  expect 0 "--width" "fish: -- lists the options" fish_complete "$completion_dir/plain" 'mdpreview --'
+else
+  echo "FAIL: fish is not installed, so the fish completion is not checked (brew install fish; CI installs it in .github/actions/setup-tools)" >&2
+  failures=$((failures + 1))
 fi
 
 echo "release.sh checksums and notes:" >&2
@@ -897,6 +979,39 @@ expect 0 'app "mdPreview.app"' "tap-files.sh: the cask installs the app" cat "$t
 expect 0 "strategy :github_latest" "tap-files.sh: the cask checks the latest GitHub release" cat "$tap_out/Casks/mdpreview-app.rb"
 expect 0 "io.github.jaydenk.mdPreview.savedState" "tap-files.sh: the cask's zap names the saved state" cat "$tap_out/Casks/mdpreview-app.rb"
 expect 0 "jaydenk/homebrew-tap" "tap-files.sh: the tap's README is copied in" cat "$tap_out/README.md"
+# Review Focus 5: the man page and completions ship from 0.2.0, so a formula for an earlier release (0.1.0 written again,
+# or a tap rebuilt from older tags) must not install them: brew would stop on the missing file.
+shipped_lines=('man1.install "mdpreview.1"' 'bash_completion.install "completions/mdpreview.bash" => "mdpreview"'
+  'zsh_completion.install "completions/_mdpreview"' 'fish_completion.install "completions/mdpreview.fish"')
+for line in "${shipped_lines[@]}"; do
+  expect_absent "tap-files.sh: 0.1.0's formula does not install what its archive lacks ($line)" "$line" cat "$tap_out/Formula/mdpreview.rb"
+done
+for shipping in 0.2.0 0.2.1 0.10.0 1.0.0; do
+  "$tap_script" "$shipping" "$dmg_digest" "$tool_digest" "$work/tap-$shipping" 2>/dev/null
+  for line in "${shipped_lines[@]}"; do
+    expect 0 "$line" "tap-files.sh: $shipping's formula installs it ($line)" cat "$work/tap-$shipping/Formula/mdpreview.rb"
+  done
+  expect 0 'bin.install "mdpreview"' "tap-files.sh: $shipping's formula still installs the tool" cat "$work/tap-$shipping/Formula/mdpreview.rb"
+done
+"$tap_script" 0.1.9 "$dmg_digest" "$tool_digest" "$work/tap-0.1.9" 2>/dev/null
+expect_absent "tap-files.sh: 0.1.9 is before 0.2.0 too (numbers, not text)" "man1.install" cat "$work/tap-0.1.9/Formula/mdpreview.rb"
+# Both sides against real archives: every file a formula's install block names is in the archive of that release's shape.
+# formula_installs <formula>: the source path of each .install line, one a line.
+formula_installs() { sed -n 's/^ *[a-z0-9_]*\.install "\([^"]*\)".*/\1/p' "$1"; }
+# installs_only_members <formula> <archive>: fails, naming it, on any installed path the archive does not hold.
+installs_only_members() {
+  local members path missing=0
+  members=$(tar -tzf "$2") || return 1
+  while IFS= read -r path; do
+    grep -qxF "$path" <<<"$members" || { echo "not in the archive: $path"; missing=1; }
+  done < <(formula_installs "$1")
+  return "$missing"
+}
+expect 0 "mdpreview.1" "formula_installs: reads the paths a formula installs" formula_installs "$work/tap-0.2.0/Formula/mdpreview.rb"
+expect 0 "" "tap-files.sh: 0.1.0's formula installs only files 0.1.0's archive holds" installs_only_members "$tap_out/Formula/mdpreview.rb" "$work/old-shape.tar.gz"
+expect 0 "" "tap-files.sh: 0.2.0's formula installs only files the new archive holds" installs_only_members "$work/tap-0.2.0/Formula/mdpreview.rb" "$work/first.tar.gz"
+expect 1 "not in the archive: mdpreview.1" "tap-files.sh: 0.2.0's formula against 0.1.0's archive would fail (the check can fail)" installs_only_members "$work/tap-0.2.0/Formula/mdpreview.rb" "$work/old-shape.tar.gz"
+expect 0 "" "tap-files.sh: ships_from is the one version gate (preflight 21)" grep -q '^ships_from()' "$tap_script"
 MDP_DOWNLOAD_BASE="file:///some/where/" "$tap_script" 0.1.0 "$dmg_digest" "$tool_digest" "$work/tap-base" 2>/dev/null
 expect 0 'url "file:///some/where/mdpreview-0.1.0-macos-arm64.tar.gz"' "tap-files.sh: MDP_DOWNLOAD_BASE replaces the formula's download folder" cat "$work/tap-base/Formula/mdpreview.rb"
 # shellcheck disable=SC2016 # #{version} is Ruby's
@@ -1039,6 +1154,15 @@ brew_tap_test() {
   [[ "$printed" == *"$version"* ]] || { echo "error: mdpreview --version printed '$printed', not $version" >&2; return 1; }
   echo "mdpreview --version printed: $printed" >&2
   must brew test "$tap/mdpreview" || return 1
+  # From 0.2.0 the formula also installs the man page and the completions, linked into Homebrew's prefix.
+  if [[ "$("$scripts/version-compare.sh" "$version" 0.2.0)" != older ]]; then
+    local installed
+    for installed in share/man/man1/mdpreview.1 etc/bash_completion.d/mdpreview share/zsh/site-functions/_mdpreview \
+      share/fish/vendor_completions.d/mdpreview.fish; do
+      [[ -f "$(brew --prefix)/$installed" ]] || { echo "error: $(brew --prefix)/$installed was not installed" >&2; return 1; }
+    done
+    echo "the man page and the three completions are installed" >&2
+  fi
 }
 # Removes the installed formula, the trust, the temporary tap and the downloads cached for them, turns developer mode
 # off again if it was off, and says what it did. Runs as the exit trap of brew_tap_test's subshell.

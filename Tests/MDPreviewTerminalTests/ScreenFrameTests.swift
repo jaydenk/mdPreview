@@ -264,6 +264,21 @@ struct ScreenFrameTests {
         #expect(seen == Set(KeyHelp.entries.map(\.keys)))
     }
 
+    @Test func helpBoxShowsEveryActionWholeAt60x20() {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.press(.character("?"))
+        var whole: Set<String> = []
+        for _ in 0...KeyHelp.entries.count {
+            let rows = viewer.frame().map(\.plainText)
+            #expect(!rows.contains { $0.contains("…") }, "an entry is cut at 60 columns")
+            for entry in KeyHelp.entries where rows.contains(where: { $0.contains(entry.keys) && $0.contains(entry.action) }) {
+                whole.insert(entry.keys)
+            }
+            viewer.press(.down)
+        }
+        #expect(whole == Set(KeyHelp.entries.map(\.keys)))
+    }
+
     @Test func helpBoxPutsEachActionAfterItsKeys() {
         var viewer = Viewer(sectionsMarkdown, columns: 120, rows: 40)
         viewer.press(.character("?"))

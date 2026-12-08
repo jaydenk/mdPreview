@@ -730,6 +730,12 @@ struct ViewState: Sendable, Equatable {
             mode = .help(firstRow: min(max(firstRow - 1, 0), last))
         case .down, .character("j"):
             mode = .help(firstRow: min(max(firstRow + 1, 0), last))
+        // The wheel (it reports only while mouse support is on) scrolls the box, not the document
+        // under it, by the step it scrolls a document.
+        case .scrollUp:
+            mode = .help(firstRow: min(max(firstRow - Self.wheelStep, 0), last))
+        case .scrollDown:
+            mode = .help(firstRow: min(max(firstRow + Self.wheelStep, 0), last))
         case .escape, .character("?"), .character("q"):
             mode = .reading
         default:

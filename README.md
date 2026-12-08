@@ -15,14 +15,14 @@ brew install jaydenk/tap/mdpreview               # the terminal tool
 brew install --cask jaydenk/tap/mdpreview-app    # the Mac app
 ```
 
-The formula and cask live in the tap [jaydenk/homebrew-tap](https://github.com/jaydenk/homebrew-tap), which each published release updates (`.github/workflows/tap.yml`, using `Scripts/tap-files.sh`; the tap's own README is `Packaging/homebrew/README.md`). Homebrew 6.0.0 and later load a third-party tap's files only once you trust them; installing by the full name above, which names the tap, trusts just that formula or cask. To remove the app along with its settings and saved state, run `brew uninstall --cask --zap mdpreview-app`.
+The formula and cask live in the tap [jaydenk/homebrew-tap](https://github.com/jaydenk/homebrew-tap), which each published release updates (`.github/workflows/tap.yml`, using `Scripts/tap-files.sh`; the tap's own README is `Packaging/homebrew/README.md`). From 0.2.0 the formula also installs the manual (`man mdpreview`) and the completions for bash, zsh and fish; each shell loads them once it is set up as Homebrew's [Shell Completion](https://docs.brew.sh/Shell-Completion) page describes (for macOS's own bash, the `bash-completion` formula). Homebrew 6.0.0 and later load a third-party tap's files only once you trust them; installing by the full name above, which names the tap, trusts just that formula or cask. To remove the app along with its settings and saved state, run `brew uninstall --cask --zap mdpreview-app`.
 
 ### Direct download
 
 Download from the [releases page](https://github.com/jaydenk/mdPreview/releases):
 
 - `mdPreview-<version>.dmg`: open it and drag `mdPreview.app` onto the Applications link.
-- `mdpreview-<version>-macos-arm64.tar.gz`: extract it and put `mdpreview` somewhere on your `PATH`, for example `/usr/local/bin`. It also holds the licence and the third-party notices. The terminal tool is notarised but cannot carry Apple's ticket with it, so the first run needs the Mac to be online.
+- `mdpreview-<version>-macos-arm64.tar.gz`: extract it and put `mdpreview` somewhere on your `PATH`, for example `/usr/local/bin`. It also holds the licence and the third-party notices, and from 0.2.0 the manual `mdpreview.1` and the shell completions in `completions/` (see [Manual and completions](#manual-and-completions)). The terminal tool is notarised but cannot carry Apple's ticket with it, so the first run needs the Mac to be online.
 
 Each file has a `.sha256` file beside it; to check a download, run `shasum -a 256 -c <file>.sha256` in the folder holding both.
 
@@ -85,13 +85,24 @@ swift run mdpreview --color=always README.md | less -R
 | `e` | Edit the file in your editor (`VISUAL`, else `EDITOR`), at the focused heading's or checkbox's line, else the top line's: the viewer gives the terminal to the editor and comes back when it ends, showing what was saved. See [Editing and handing off](#editing-and-handing-off) |
 | `A` | Open the file in the mdPreview app |
 | `F` | Reveal the file in Finder |
-| `m` | Turn mouse support on or off; when on, clicking a checkbox's mark ticks it, and clicking elsewhere on a heading's or checkbox's line focuses it |
-| `?` | Show the keys in a box: ↑ ↓ or `j` `k` scroll it, `?`, `q` or Escape close it |
+| `m` | Turn mouse support on or off; when on, clicking a checkbox's mark ticks it, clicking elsewhere on a heading's or checkbox's line focuses it, and the wheel scrolls the document (or the keys box while it is open) |
+| `?` | Show the keys in a box: ↑ ↓ or `j` `k` (or the wheel, with mouse support on) scroll it, `?`, `q` or Escape close it |
 | Ctrl-L | Clear the screen and draw it again, for when something else has written over it |
 | Ctrl-Z | Suspend (`fg` to come back) |
 | `q` or Ctrl-C | Quit |
 
-`mdpreview --help` lists the same keys, the environment variables and the exit statuses. When the status bar shows only the file name and has room, it starts with `? help`.
+`mdpreview --help` lists the same keys, the environment variables and the exit statuses, and `man mdpreview` describes them in full. When the status bar shows only the file name and has room, it starts with `? help`.
+
+### Manual and completions
+
+`man mdpreview` shows the manual (`Packaging/man/mdpreview.1` in this repository), and Tab completes the options and file names in bash, zsh and fish, offering Markdown files first. Homebrew installs both from 0.2.0. From the release archive, or from this repository's `Packaging` folder, put them in place by hand; these commands work in fish and bash, from the folder holding `mdpreview.1` and `completions/`:
+
+```sh
+mkdir -p ~/.local/share/man/man1 && cp mdpreview.1 ~/.local/share/man/man1/      # then man mdpreview (add ~/.local/share/man to MANPATH if man can't find it)
+mkdir -p ~/.config/fish/completions && cp completions/mdpreview.fish ~/.config/fish/completions/
+```
+
+For zsh, copy `completions/_mdpreview` into a folder on your `fpath` before `compinit` runs; for bash, `source` `completions/mdpreview.bash` from `~/.bash_profile` (it works with macOS's bash 3.2).
 
 ### Behaviour
 
@@ -106,7 +117,7 @@ swift run mdpreview --color=always README.md | less -R
 ### Editing and handing off
 
 - `e` runs `VISUAL`, or `EDITOR` when `VISUAL` is unset or empty, as git does: the value is a command line of your choosing, read by `/bin/sh` as the start of the command `<value> "$@"`, so `code -w`, a quoted path with spaces and `~` all work. The file's absolute path follows as a separate argument, never inside that command line, so a file name with spaces, quotes, `$` or a newline in it, or one starting with `-`, reaches the editor as one file name. Editors known to take `+LINE` (`vi`, `vim`, `nvim`, `nano`, `emacs`, `emacsclient`, `micro`, `mg`, `joe`, `ne`, `kak`, matched by the command's name) are also given the line; others open at the top. With neither variable set the status bar says `Set VISUAL or EDITOR to edit`; standard input cannot be edited.
-- While the editor runs, the viewer leaves the alternate screen and raw mode; Ctrl-Z in the editor stops both, and `fg` brings both back. Ctrl-C (or Ctrl-\\) typed while the editor runs goes to the editor only, as with git; the viewer ignores it until the editor has ended. A `SIGTERM` or `SIGHUP` for the viewer while the editor runs is passed on to the editor alone (never to whatever started the viewer, such as `make` or a script), and the viewer ends once the editor has, so the editor is never left behind reading the terminal. A termination signal that has arrived but not yet been acted on stops `e`, `A`, `F` and link opening from starting anything. An editor with its own window needs its wait flag (such as `code -w`), or the viewer comes back at once.
+- While the editor runs, the viewer leaves the alternate screen and raw mode; Ctrl-Z in the editor stops both, and `fg` brings both back. Ctrl-C (or Ctrl-\\) typed while the editor runs goes to the editor only, as with git; the viewer ignores it until the editor has ended. A `SIGTERM` or `SIGHUP` for the viewer while the editor runs is passed on to the editor alone (never to whatever started the viewer, such as `make` or a script), and the viewer ends once the editor has, so the editor is never left behind reading the terminal. When `VISUAL` or `EDITOR` is more than one command (such as `cd notes && vim`), the signal goes to the shell running them, which passes it on as shells do. A termination signal that has arrived but not yet been acted on stops `e`, `A`, `F` and link opening from starting anything. An editor with its own window needs its wait flag (such as `code -w`), or the viewer comes back at once.
 - `A` runs `open -b io.github.jaydenk.mdPreview` on the file; if the app is not installed the status bar says so. `F` runs `open -R`, which selects the file in a Finder window and opens nothing. Both act only on the file being viewed, never on a path from its content, and neither is possible for standard input.
 
 ### Following links
@@ -134,10 +145,11 @@ When `mdpreview` runs over SSH (`SSH_TTY` or `SSH_CONNECTION` is set and not emp
   ```
 
   tmux then passes the copy on to the terminal outside it, as long as tmux knows that terminal can take it (it assumes so for any `TERM` starting with `xterm`; `tmux info | grep Ms` shows it).
+- A tmux session keeps the environment it was started with, so one started locally and later attached over SSH (or the reverse) can send the copy to the wrong clipboard while the status bar still says `Copied`.
 
 ### Colour
 
-Whether `mdpreview` uses colour is decided in this order; the first rule that applies wins, and a variable set to an empty value counts as unset (as [no-color.org](https://no-color.org) and [bixense.com/clicolors](https://bixense.com/clicolors/) describe):
+Whether `mdpreview` uses colour is decided in this order; the first rule that applies wins, and a variable set to an empty value counts as unset. These are mdpreview's own rules, modelled on the convention that [no-color.org](https://no-color.org) and [bixense.com/clicolors](https://bixense.com/clicolors/) describe; they are not quoted from either site.
 
 1. `--color=always` or `--color=never` on the command line.
 2. `NO_COLOR` set: no colour.
@@ -271,7 +283,7 @@ Requires macOS 27 and Swift 6.2 or later.
 Scripts/ci.sh
 ```
 
-This runs, in order: `Scripts/version.sh` (prints the version, and fails if the terminal tool's `Arguments.version` or the app's `Info.plist` differs from `MARKETING_VERSION` in `App/project.yml`), `Scripts/test-release.sh` (the shell tests for the version, changelog and release scripts), a release build of the package in which any Swift warning is an error (the package has no dependencies, so every warning is in its own sources), `swift test --no-parallel`, `Scripts/build-app.sh release`, and `Scripts/smoke-app.sh`. Each stage prints a `==>` line first, and the script exits non-zero on the first failure. It needs Xcode 27 and XcodeGen.
+This runs, in order: `Scripts/version.sh` (prints the version, and fails if the terminal tool's `Arguments.version` or the app's `Info.plist` differs from `MARKETING_VERSION` in `App/project.yml`), `Scripts/test-release.sh` (the shell tests for the version, changelog and release scripts, the man page and the shell completions; it needs fish, `brew install fish`, and fails without it rather than skip the fish checks), a release build of the package in which any Swift warning is an error (the package has no dependencies, so every warning is in its own sources), `swift test --no-parallel`, `Scripts/build-app.sh release`, and `Scripts/smoke-app.sh`. Each stage prints a `==>` line first, and the script exits non-zero on the first failure. It needs Xcode 27, XcodeGen and fish.
 
 The script runs the tests one at a time. Many of them start processes and must see a result within a few seconds, and run all at once on GitHub's small runner they ran slow enough to fail. One at a time, the tests take about 2 minutes 15 seconds there instead of 45 seconds. At a desk, plain `swift test` runs them in parallel and is fine.
 

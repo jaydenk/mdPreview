@@ -525,7 +525,8 @@ stored in your login keychain. It needs no exported secret and takes no argument
 `Scripts/test-release.sh` is fast and runs the shell tests on canned input. One more test is opt in, because it uses this
 Mac's Homebrew: it installs the formula from a temporary tap, with the unnotarised artefacts above served from a
 temporary folder under their real names, and checks the cask with `brew style`, `brew audit` and `brew fetch` only (it
-installs no cask).
+installs no cask). For 0.2.0 and later it also checks that the formula put the man page and the three shell
+completions in Homebrew's prefix.
 
 ```sh
 env RELEASE_SKIP_NOTARY=1 Scripts/release.sh

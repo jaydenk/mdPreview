@@ -674,6 +674,22 @@ struct ViewStateTests {
         #expect(viewer.state.focus == nil)
     }
 
+    @Test func wheelScrollsTheHelpBoxNotTheDocument() {
+        // 60 × 20: the box shows 16 of the entries; a notch moves it by the wheel's step, clamped.
+        var viewer = Viewer(sectionsMarkdown)
+        let last = KeyHelp.lastFirstRow(rows: 20)
+        #expect(last > 0)
+        viewer.press(.character("?"), .scrollDown)
+        #expect(viewer.state.mode == .help(firstRow: min(ViewState.wheelStep, last)))
+        for _ in 0..<KeyHelp.entries.count { viewer.press(.scrollDown) }
+        #expect(viewer.state.mode == .help(firstRow: last))
+        viewer.press(.scrollUp)
+        #expect(viewer.state.mode == .help(firstRow: max(last - ViewState.wheelStep, 0)))
+        for _ in 0..<KeyHelp.entries.count { viewer.press(.scrollUp) }
+        #expect(viewer.state.mode == .help(firstRow: 0))
+        #expect(viewer.state.top == 0)
+    }
+
     @Test func adoptKeepsHelpOpenWithinTheNewSize() {
         var viewer = Viewer(sectionsMarkdown)
         viewer.state.mode = .help(firstRow: KeyHelp.entries.count)

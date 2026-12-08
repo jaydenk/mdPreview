@@ -14,7 +14,7 @@
 #
 # It produces, in build/release:
 #   mdPreview-<version>.dmg                      the notarised, stapled disk image holding the app
-#   mdpreview-<version>-macos-arm64.tar.gz       the notarised terminal tool, with LICENSE and THIRD-PARTY-NOTICES.md
+#   mdpreview-<version>-macos-arm64.tar.gz       the notarised terminal tool, its licence, notices, man page and completions
 #   a .sha256 file beside each, and notes.md     the release notes: the changelog section, checksums, Homebrew commands
 # and, from the work on the way:
 #   export/mdPreview.app, tool/mdpreview         both tools, signed with Developer ID (the app stapled)
@@ -496,29 +496,52 @@ carrier_zip() {
   /usr/bin/ditto -c -k --keepParent "$1" "$2"
 }
 
-# make_tool_archive <tool> <licence> <notices> <archive.tar.gz> <epoch>: the terminal tool's archive, the same bytes
-# whenever the same files and epoch go in. (Two full release runs differ all the same: each signs with a fresh secure
-# timestamp, so the tool's bytes differ.) It is made from copies in a temporary folder, with the owner (root:wheel),
-# the modes, the order and the times fixed, no extended attributes or AppleDouble files, the ustar format (whose
-# headers hold only the one time) and no timestamp in the gzip header, which bsdtar otherwise writes.
+# The terminal tool's archive, member by member in this order: the tool, the licence, the notices, the man page and the
+# three shell completions. The Homebrew formula installs the last four from 0.2.0 on (Scripts/tap-files.sh).
+TOOL_ARCHIVE_MEMBERS="mdpreview LICENSE THIRD-PARTY-NOTICES.md mdpreview.1 completions/_mdpreview completions/mdpreview.bash completions/mdpreview.fish"
+
+# make_tool_archive <tool> <licence> <notices> <packaging-dir> <archive.tar.gz> <epoch>: the terminal tool's archive, the
+# same bytes whenever the same files and epoch go in. (Two full release runs differ all the same: each signs with a
+# fresh secure timestamp, so the tool's bytes differ.) <packaging-dir> is the repository's Packaging folder, holding
+# man/mdpreview.1 and completions/; a missing file there stops it before anything is written. It is made from copies
+# in a temporary folder, with the owner (root:wheel), the modes (755 for the tool, 644 for the rest), the order and the
+# times fixed, no extended attributes or AppleDouble files, the ustar format (whose headers hold only the one time) and
+# no timestamp in the gzip header, which bsdtar otherwise writes. Only the members are archived, not their folder.
 make_tool_archive() {
-  local tool="$1" licence="$2" notices="$3" out="$4" epoch="$5" stage stamp out_abs
+  local tool="$1" licence="$2" notices="$3" packaging="$4" out="$5" epoch="$6" stage stamp out_abs source
+  for source in man/mdpreview.1 completions/_mdpreview completions/mdpreview.bash completions/mdpreview.fish; do
+    [[ -f "$packaging/$source" ]] || { echo "error: $packaging/$source not found" >&2; return 1; }
+  done
   stage=$(mktemp -d "${TMPDIR:-/tmp}/mdpreview-archive.XXXXXX")
+  mkdir "$stage/completions"
   cp "$tool" "$stage/mdpreview"
   cp "$licence" "$stage/LICENSE"
   cp "$notices" "$stage/THIRD-PARTY-NOTICES.md"
+  cp "$packaging/man/mdpreview.1" "$stage/mdpreview.1"
+  cp "$packaging/completions/_mdpreview" "$packaging/completions/mdpreview.bash" "$packaging/completions/mdpreview.fish" \
+    "$stage/completions/"
   chmod 755 "$stage/mdpreview"
-  chmod 644 "$stage/LICENSE" "$stage/THIRD-PARTY-NOTICES.md"
+  (cd "$stage" && chmod 644 LICENSE THIRD-PARTY-NOTICES.md mdpreview.1 completions/*)
   stamp=$(TZ=UTC date -j -r "$epoch" '+%Y%m%d%H%M.%S')
-  TZ=UTC touch -t "$stamp" "$stage/mdpreview" "$stage/LICENSE" "$stage/THIRD-PARTY-NOTICES.md"
+  # shellcheck disable=SC2086 # the member list is split into its words on purpose
+  (cd "$stage" && TZ=UTC touch -t "$stamp" $TOOL_ARCHIVE_MEMBERS)
   out_abs="$(cd "$(dirname "$out")" && pwd)/$(basename "$out")"
   rm -f "$out_abs"
   (
     cd "$stage"
+    # shellcheck disable=SC2086 # as above
     COPYFILE_DISABLE=1 tar --format ustar --uid 0 --gid 0 --uname root --gname wheel --no-xattrs --no-mac-metadata \
-      --options 'gzip:!timestamp' -czf "$out_abs" mdpreview LICENSE THIRD-PARTY-NOTICES.md
+      --options 'gzip:!timestamp' -czf "$out_abs" $TOOL_ARCHIVE_MEMBERS
   )
   rm -rf "$stage"
+}
+
+# archive_members_are_expected <archive.tar.gz>: whether the archive holds exactly TOOL_ARCHIVE_MEMBERS, in that order,
+# and nothing else; says what it holds when it does not.
+archive_members_are_expected() {
+  local held
+  held=$(tar -tzf "$1" | paste -sd ' ' -) || return 1
+  [[ "$held" == "$TOOL_ARCHIVE_MEMBERS" ]] || { echo "the archive holds: $held" >&2; return 1; }
 }
 
 # sign_dmg <dmg> <identity>: the disk image's own signature, with its identifier and a secure timestamp (no hardened
@@ -823,8 +846,7 @@ final_checks() {
   extracted=$(mktemp -d "${TMPDIR:-/tmp}/mdpreview-extract.XXXXXX")
   EXTRACTED="$extracted"
   tar -xzf "$archive" -C "$extracted" || die "couldn't extract $archive"
-  report "archive: holds mdpreview, LICENSE and THIRD-PARTY-NOTICES.md" \
-    test "$(find "$extracted" -mindepth 1 -maxdepth 1 -exec basename {} \; | LC_ALL=C sort | paste -sd ' ' -)" == "LICENSE THIRD-PARTY-NOTICES.md mdpreview" || die "the archive's contents are wrong"
+  report "archive: holds $TOOL_ARCHIVE_MEMBERS, in that order" archive_members_are_expected "$archive" || die "the archive's contents are wrong"
   report "extracted mdpreview: signature verifies" signature_verifies "$extracted/mdpreview" || die "the extracted tool's signature doesn't verify"
   report "extracted mdpreview: identifier $TOOL_IDENTIFIER" has_identifier "$extracted/mdpreview" "$TOOL_IDENTIFIER" || die "the extracted tool's identifier isn't $TOOL_IDENTIFIER"
   report "extracted mdpreview: version $version" tool_version_is "$version" "$extracted/mdpreview" || die "the extracted tool's version isn't $version"
@@ -875,7 +897,7 @@ package_tool() {
     rm -f "$zip"
   fi
   step "Archive the terminal tool"
-  make_tool_archive "$TOOL" LICENSE THIRD-PARTY-NOTICES.md "$archive" "$(git log -1 --format=%ct)"
+  make_tool_archive "$TOOL" LICENSE THIRD-PARTY-NOTICES.md Packaging "$archive" "$(git log -1 --format=%ct)"
 }
 
 # publish_artefacts <work folder> <out folder>: moves the finished files into place, the last act of a release. Every file
