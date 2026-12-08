@@ -120,8 +120,10 @@ struct KeyDecoder: Sendable {
         case .ss3:
             state = .ground
             guard (0x40...0x7E).contains(byte) else {
-                // Not an SS3 final byte, so the ESC O was Alt-O (or a cut-short sequence):
-                // Escape and O, then this byte again from the ground state.
+                // Not an SS3 final byte, so this cannot be an SS3 sequence: give Escape and O,
+                // then handle this byte again from the ground state. A byte in 0x40...0x7E is
+                // still taken as the final byte (a known one decodes, an unknown one is
+                // dropped), so Alt-O followed by such a key remains ambiguous and reads as SS3.
                 keys.append(.escape)
                 keys.append(.character("O"))
                 return false

@@ -846,6 +846,43 @@ struct ViewStateTests {
         #expect(new.layout.lines[viewer.state.top].content.plainText != "Filler 20.")
     }
 
+    @Test func aWidthChangeIgnoresARepeatedTopLineTextAndKeepsTheSourceLineRule() throws {
+        // At 60 columns the paragraph's second line is "Repeated.", which is also the next
+        // paragraph. At 30 columns the paragraph wraps differently, so only the source line counts.
+        let paragraph = Array(repeating: "word", count: 11).joined(separator: " ") + " Repeated."
+        var viewer = Viewer(filler(1...3) + "\n\n" + paragraph + "\n\nRepeated.\n\n" + filler(4...30))
+        let first = try #require(viewer.layout.lines.firstIndex { $0.content.plainText.hasPrefix("word") })
+        try #require(viewer.layout.lines[first + 1].content.plainText == "Repeated.")
+        viewer.state.top = first + 1
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        let narrow = Viewer.layOut(viewer.document, columns: 30)
+        let expected = narrow.firstLineIndex(atOrAfterSourceLine: anchor.sourceLine) + 1
+        try #require(narrow.lines[expected].content.plainText != "Repeated.")
+        viewer.state.size = TerminalSize(columns: 30, rows: 20)
+        viewer.state.adopt(layout: narrow, document: viewer.document, keeping: anchor, previousFocus: nil)
+        #expect(viewer.state.top == expected)
+    }
+
+    @Test func aBlankTopLineWithLinesInsertedAboveKeepsTheSourceLineRule() throws {
+        var viewer = Viewer(sectionsMarkdown)
+        let filler19 = try #require(viewer.layout.lines.firstIndex { $0.content.plainText == "Filler 19." })
+        try #require(viewer.layout.lines[filler19 + 1].content.plainText.isEmpty)
+        viewer.state.top = filler19 + 1
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        #expect(anchor.topText == "")
+        // One paragraph of two source lines: everything below moves down three source lines.
+        let new = Viewer("Inserted one.\nInserted two.\n\n" + sectionsMarkdown)
+        let first = new.layout.firstLineIndex(atOrAfterSourceLine: anchor.sourceLine)
+        var expected = first
+        if new.layout.lines[first].sourceLine == anchor.sourceLine {
+            let run = new.layout.lines[first...].prefix { $0.sourceLine == anchor.sourceLine }.count
+            expected = first + min(anchor.offset, run - 1)
+        }
+        try #require(!new.layout.lines[expected].content.plainText.isEmpty)
+        viewer.state.adopt(layout: new.layout, document: new.document, keeping: anchor, previousFocus: nil)
+        #expect(viewer.state.top == expected)
+    }
+
     @Test func adoptPositionsBySourceLineWhenTheFocusedTaskWasRemoved() throws {
         var viewer = Viewer(sectionsMarkdown)
         viewer.state.top = try #require(viewer.layout.lines.firstIndex { $0.content.plainText == "Filler 12." })

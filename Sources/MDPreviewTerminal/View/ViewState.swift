@@ -36,6 +36,9 @@ struct ViewAnchor: Sendable, Equatable {
     /// The plain text of the rendered line at the top: where to put the top back when lines were
     /// inserted or removed above it and no focus was re-found to hold the view.
     var topText: String?
+    /// The terminal's columns when the anchor was taken. At other columns the lines may wrap
+    /// differently, so `topText` says nothing about where the top line went.
+    var columns: Int?
 }
 
 /// The viewer's state and its reducer. Pure: no input or output, no clocks.
@@ -118,9 +121,10 @@ struct ViewState: Sendable, Equatable {
     /// 1. with a re-found focus that was visible (`anchor.focusRow`), so that stop's first line is
     ///    on the same screen row, which holds even when lines were inserted or removed above. The
     ///    row is limited to the current viewport, so the focus stays visible after a shrink;
-    /// 2. with no focus re-found, when the line rule 3 picks no longer reads `anchor.topText`
-    ///    (lines were inserted or removed above), at the line with that text nearest the old
-    ///    `top`, if one is within a viewport's height of it;
+    /// 2. with no focus re-found, at the same columns as the anchor and a top text that is not
+    ///    blank, when the line rule 3 picks no longer reads `anchor.topText` (lines were
+    ///    inserted or removed above), at the line with that text nearest the old `top`, if one
+    ///    is within a viewport's height of it;
     /// 3. otherwise `anchor.offset` lines into the run of lines with `anchor.sourceLine`, or at
     ///    the first line after it when that source line has no lines now.
     /// `top` is then clamped. A focus found only by the fallback never moves the view.
@@ -160,7 +164,10 @@ struct ViewState: Sendable, Equatable {
                 offset = min(max(anchor.offset, 0), run - 1)
             }
             let bySourceLine = first + offset
-            if refound == nil, let text = anchor.topText, layout.lines[bySourceLine].content.plainText != text,
+            // A blank line matches any separator, and after a width change the text has re-wrapped:
+            // in both cases the text says nothing, so only the source line counts.
+            if refound == nil, anchor.columns == size.columns, let text = anchor.topText,
+               !text.allSatisfy(\.isWhitespace), layout.lines[bySourceLine].content.plainText != text,
                let line = Self.nearestLine(withText: text, around: top, within: viewportHeight, in: layout) {
                 top = clampedTop(line, in: layout)
             } else {
@@ -200,7 +207,8 @@ struct ViewState: Sendable, Equatable {
         let sourceLine = layout.lines[index].sourceLine
         var anchor = ViewAnchor(sourceLine: sourceLine,
                                 offset: index - layout.firstLineIndex(atOrAfterSourceLine: sourceLine),
-                                focusRow: nil, topText: layout.lines[index].content.plainText)
+                                focusRow: nil, topText: layout.lines[index].content.plainText,
+                                columns: size.columns)
         if let focus, let line = StopLines(layout).index(of: focus) {
             anchor.focusSourceLine = layout.lines[line].sourceLine
             if visibleLines(in: layout).contains(line) { anchor.focusRow = line - top }
