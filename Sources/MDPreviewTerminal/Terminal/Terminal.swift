@@ -54,7 +54,8 @@ final class Terminal {
     /// the terminal.
     var onTerminate: (@MainActor () -> Void)?
 
-    /// False when `NO_COLOR` is set to a non-empty value or `TERM` is `dumb`.
+    /// Whether `--color=auto` uses colour here, by `ColourPolicy`: the environment
+    /// (`NO_COLOR`, `CLICOLOR_FORCE`, `CLICOLOR`, `TERM`) for output that is a terminal.
     let supportsColour: Bool
 
     /// How long a lone ESC waits for the rest of a sequence before it is the Escape key.
@@ -77,7 +78,8 @@ final class Terminal {
         }
         self.descriptor = descriptor
         self.rawSettings = Self.raw(from: original)
-        self.supportsColour = Self.supportsColour(environment: ProcessInfo.processInfo.environment)
+        self.supportsColour = ColourPolicy.usesColour(
+            .auto, environment: ProcessInfo.processInfo.environment, outputIsTerminal: true)
 
         TerminalRestore.prepare(descriptor: descriptor, settings: original, leaveBytes: Array(Self.leaveSequence.utf8))
         TerminalRestore.installCrashHandlers()
@@ -217,11 +219,6 @@ final class Terminal {
         }
         frame += "\u{1B}[?2026l"
         return frame
-    }
-
-    nonisolated static func supportsColour(environment: [String: String]) -> Bool {
-        if let noColour = environment["NO_COLOR"], !noColour.isEmpty { return false }
-        return environment["TERM"] != "dumb"
     }
 
     /// `cfmakeraw`, with reads returning as soon as one byte is available.

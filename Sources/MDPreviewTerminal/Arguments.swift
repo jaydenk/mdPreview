@@ -1,6 +1,7 @@
 import Foundation
 
-/// When the viewer may use colour. `auto` follows the terminal and `NO_COLOR`.
+/// When output may use colour. `auto` follows `ColourPolicy`: `NO_COLOR`, `CLICOLOR_FORCE`,
+/// `CLICOLOR`, then whether the output is a terminal and `TERM`.
 public enum ColourChoice: Sendable, Equatable { case auto, always, never }
 
 /// Where the document comes from.
@@ -118,10 +119,13 @@ public enum Arguments {
         lines += [
             "",
             "ENVIRONMENT",
-            helpRow("NO_COLOR", "Not empty: the viewer uses no colour unless"),
+            helpRow("NO_COLOR", "Not empty: no colour, unless --color=always"),
+            helpRow("CLICOLOR_FORCE", "Set and not 0: colour, printed output included,"),
+            helpRow("", "unless NO_COLOR is set or --color=never"),
+            helpRow("CLICOLOR", "0: no colour, unless CLICOLOR_FORCE is set or"),
             helpRow("", "--color=always"),
             helpRow("TERM", "dumb: the viewer uses no links, and no colour"),
-            helpRow("", "unless --color=always"),
+            helpRow("", "unless --color=always or CLICOLOR_FORCE"),
             helpRow("MDPREVIEW_STATE_DIR", "The folder for terminal-positions.json, where"),
             helpRow("", "the place in each file is remembered; by default"),
             helpRow("", "~/Library/Application Support/mdPreview"),

@@ -51,11 +51,9 @@ final class Controller {
         self.document = input.document
         self.initialIdentity = input.identity
         self.title = input.file?.lastPathComponent ?? "standard input"
-        let usesColour = switch colour {
-        case .always: true
-        case .never: false
-        case .auto: terminal.supportsColour
-        }
+        // The viewer always draws on a terminal (`/dev/tty`).
+        let usesColour = ColourPolicy.usesColour(
+            colour, environment: ProcessInfo.processInfo.environment, outputIsTerminal: true)
         self.usesColour = usesColour
         self.encoder = ANSIEncoder(
             usesColour: usesColour, usesHyperlinks: ProcessInfo.processInfo.environment["TERM"] != "dumb")

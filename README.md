@@ -93,13 +93,26 @@ swift run mdpreview --color=always README.md | less -R
 - Ticking changes exactly one byte of the file, and only when the file still holds the task as shown. If the file changed in the meantime nothing is written and the status bar says `File changed — try again` after showing the new version. A read-only file, a file that is not valid UTF-8 and standard input cannot be ticked; the status bar says why, and shows `read-only` when ticking is not possible.
 - The file is watched: when another program changes or replaces it, the new version is shown, keeping the place by source line and the focus on the same heading or checkbox where it still exists. If the file is deleted the document stays on screen with `File removed`, and the new file is shown if it comes back. Notices clear on the next key or after 4 seconds.
 - The place in each file (top line and focus) is remembered between runs, in `~/Library/Application Support/mdPreview/terminal-positions.json`, or in `terminal-positions.json` inside `MDPREVIEW_STATE_DIR` when that is set. Nothing is remembered for standard input.
-- Colour: `--color=auto` (the default) uses colour unless `NO_COLOR` is set to a non-empty value or `TERM` is `dumb`; `--color=always` and `--color=never` override that. Without colour, bold, dim, italic, underline and reverse are still used. Links are terminal hyperlinks unless `TERM` is `dumb`.
+- Colour: see [Colour](#colour) below. Without colour, the viewer still uses bold, dim, italic, underline, strikethrough and reverse. Links are terminal hyperlinks unless `TERM` is `dumb`.
 - Text wraps to the window, or to `--width` columns if that is narrower, and never wider than 100 columns of text. A table too wide to fit keeps its shape and scrolls sideways.
+
+### Colour
+
+Whether `mdpreview` uses colour is decided in this order; the first rule that applies wins, and a variable set to an empty value counts as unset (as [no-color.org](https://no-color.org) and [bixense.com/clicolors](https://bixense.com/clicolors/) describe):
+
+1. `--color=always` or `--color=never` on the command line.
+2. `NO_COLOR` set: no colour.
+3. `CLICOLOR_FORCE` set to anything but `0`: colour, even when the output is not a terminal.
+4. `CLICOLOR=0`: no colour.
+5. Otherwise colour when the output is a terminal and `TERM` is not `dumb`.
+
+Rules, table borders, the bars beside quotes and code, list markers, and code comments are drawn dim rather than in a grey, so they follow your terminal's own text colour and stay visible on schemes such as Solarized, whose "bright black" is the background colour.
 
 ### Printed output
 
 - Text wraps to `--width` columns (80 by default); a table too wide for that is printed whole.
-- Piped output has no colour or hyperlinks unless you pass `--color=always`, which also colours code blocks.
+- Piped output has no colour, attributes or hyperlinks unless the colour rules above give it colour (`--color=always`, or `CLICOLOR_FORCE`); then code blocks are coloured too.
+- Without colour, struck-through text keeps its `~~` marks, since there is no attribute to show it.
 
 ### Errors and exit status
 

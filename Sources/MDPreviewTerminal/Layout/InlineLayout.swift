@@ -19,11 +19,12 @@ enum InlineLayout {
     // MARK: Building rows
 
     /// The rows of an inline sequence: one per hard break, plus one. A soft break reads as a
-    /// space, as does any newline left in text.
+    /// space, as does any newline left in text. With `marksStrikethrough`, struck-through text
+    /// is also put between `~~` marks, drawn in the surrounding style.
     ///
     /// The walk keeps its own stack of open inline sequences rather than recursing, so nesting as
     /// deep as the core allows cannot exhaust the thread's stack.
-    static func rows(_ inlines: [Inline], style: Style) -> [[StyledCharacter]] {
+    static func rows(_ inlines: [Inline], style: Style, marksStrikethrough: Bool) -> [[StyledCharacter]] {
         var rows: [[(text: String, style: Style)]] = [[]]
         func append(_ text: String, _ style: Style) {
             let cleaned = Sanitiser.clean(text).replacing("\n", with: " ")
@@ -53,6 +54,11 @@ enum InlineLayout {
             case .strong(let content):
                 open.append((content[...], style.adding(Palette.strong)))
             case .strikethrough(let content):
+                if marksStrikethrough {
+                    // The closing mark waits beneath the content, so it comes after it.
+                    append("~~", style)
+                    open.append(([Inline.text("~~")][...], style))
+                }
                 open.append((content[...], style.adding(Palette.strikethrough)))
             case .link(let destination, _, let content):
                 var linkStyle = style.adding(Palette.link)

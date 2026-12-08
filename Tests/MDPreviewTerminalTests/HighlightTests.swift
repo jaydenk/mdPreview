@@ -31,16 +31,19 @@ struct HighlightTests {
     // MARK: Palette
 
     @Test func paletteMapsKindsToTheTerminalsColours() {
-        let expected: [(String, Colour)] = [
-            ("keyword", .magenta), ("string", .green), ("comment", .brightBlack),
-            ("number", .yellow), ("literal", .yellow),
-            ("title", .blue), ("title.function", .blue),
-            ("type", .cyan), ("built_in", .cyan), ("title.class", .cyan),
-            ("attr", .cyan), ("attribute", .cyan), ("variable", .cyan),
-            ("meta", .brightBlack), ("deletion", .red), ("addition", .green),
+        let expected: [(String, Style)] = [
+            ("keyword", Style(foreground: .magenta)), ("string", Style(foreground: .green)),
+            ("comment", Style(isDim: true)),
+            ("number", Style(foreground: .yellow)), ("literal", Style(foreground: .yellow)),
+            ("title", Style(foreground: .blue)), ("title.function", Style(foreground: .blue)),
+            ("type", Style(foreground: .cyan)), ("built_in", Style(foreground: .cyan)),
+            ("title.class", Style(foreground: .cyan)), ("attr", Style(foreground: .cyan)),
+            ("attribute", Style(foreground: .cyan)), ("variable", Style(foreground: .cyan)),
+            ("meta", Style(isDim: true)), ("deletion", Style(foreground: .red)),
+            ("addition", Style(foreground: .green)),
         ]
-        for (kind, colour) in expected {
-            #expect(Palette.token(kind: kind) == Style(foreground: colour), "\(kind)")
+        for (kind, style) in expected {
+            #expect(Palette.token(kind: kind) == style, "\(kind)")
         }
         #expect(Palette.token(kind: nil) == .plain)
         #expect(Palette.token(kind: "no-such-kind") == .plain)
@@ -71,11 +74,11 @@ struct HighlightTests {
             #expect(plain.lines.map(\.codeBlock) == coloured.lines.map(\.codeBlock))
             #expect(plain.codeBlocks == coloured.codeBlocks)
         }
-        #expect(styledSnapshot(Self.sample, width: 40) == "[brightBlack]│ [/]let x = \"hi\" // note\n[brightBlack]│ [/]func go() {}")
+        #expect(styledSnapshot(Self.sample, width: 40) == "[d]│ [/]let x = \"hi\" // note\n[d]│ [/]func go() {}")
         let styled = layOut(Self.sample, width: 40, highlights: [0: tokens]).lines.map { styledText($0.content) }
         #expect(styled == [
-            "[brightBlack]│ [/][magenta]let[/] x = [green]\"hi\"[/] [brightBlack]// note[/]",
-            "[brightBlack]│ [/][magenta]func[/] go() {}",
+            "[d]│ [/][magenta]let[/] x = [green]\"hi\"[/] [d]// note[/]",
+            "[d]│ [/][magenta]func[/] go() {}",
         ])
     }
 
@@ -83,7 +86,7 @@ struct HighlightTests {
         let markdown = "```\n/* a\nb */ x\n```"
         let tokens = [HighlightToken(kind: "comment", text: "/* a\nb */"), HighlightToken(kind: nil, text: " x\n")]
         let lines = layOut(markdown, width: 20, highlights: [0: tokens]).lines.map { styledText($0.content) }
-        #expect(lines == ["[brightBlack]│ [/][brightBlack]/* a[/]", "[brightBlack]│ [/][brightBlack]b */[/] x"])
+        #expect(lines == ["[d]│ [/][d]/* a[/]", "[d]│ [/][d]b */[/] x"])
     }
 
     @Test func tokensThatDifferFromTheBlockTextAreIgnored() {
@@ -108,8 +111,8 @@ struct HighlightTests {
         let markdown = "```\na\n```\n\n```\nb\n```"
         let tokens = [HighlightToken(kind: "keyword", text: "b\n")]
         let lines = layOut(markdown, width: 20, highlights: [1: tokens]).lines.map { styledText($0.content) }
-        #expect(lines.first == "[brightBlack]│ [/]a")
-        #expect(lines.last == "[brightBlack]│ [/][magenta]b[/]")
+        #expect(lines.first == "[d]│ [/]a")
+        #expect(lines.last == "[d]│ [/][magenta]b[/]")
     }
 
     @Test func tokenTextIsSanitised() {

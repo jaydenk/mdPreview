@@ -58,6 +58,23 @@ struct LayoutTests {
             == "[i]a [/][b,i]b [/][b,i,cyan]c[/][i] [/][i,s]d[/]")
     }
 
+    @Test func strikethroughKeepsItsMarksOnlyWhenAsked() {
+        let markdown = "a ~~b *c*~~ d\n\n| ~~e~~ |\n|---|\n| f |"
+        let document = MarkdownParser.parse(Data(markdown.utf8))
+        let marked = DocumentLayout.layOut(document, options: LayoutOptions(width: 40, marksStrikethrough: true))
+        // The marks are in the surrounding style, so they are not struck themselves.
+        #expect(marked.lines.map { styledText($0.content) } == [
+            "a ~~[s]b [/][i,s]c[/]~~ d",
+            "",
+            "[d]┌───────┐[/]",
+            "[d]│[/] [b]~~[/][b,s]e[/][b]~~[/] [d]│[/]",
+            "[d]├───────┤[/]",
+            "[d]│[/] f     [d]│[/]",
+            "[d]└───────┘[/]",
+        ])
+        #expect(snapshot(markdown, width: 40).hasPrefix("a b c d\n"))
+    }
+
     // MARK: Headings
 
     @Test func headingsAreBoldWithRulesUnderTheFirstTwoLevels() {
@@ -118,7 +135,7 @@ struct LayoutTests {
                   • four
             • five
             """)
-        #expect(styledSnapshot("- one", width: 40) == "[brightBlack]•[/] one")
+        #expect(styledSnapshot("- one", width: 40) == "[d]•[/] one")
     }
 
     @Test func continuationLinesAreIndentedUnderTheText() {
@@ -240,13 +257,13 @@ struct LayoutTests {
     @Test func quotesArePrefixedWithABar() {
         #expect(snapshot("> one\n>\n> > two", width: 20) == "│ one\n│\n│ │ two")
         #expect(snapshot("> alpha beta gamma", width: 10) == "│ alpha\n│ beta\n│ gamma")
-        #expect(styledSnapshot("> one", width: 20) == "[brightBlack]│ [/]one")
+        #expect(styledSnapshot("> one", width: 20) == "[d]│ [/]one")
     }
 
     @Test func taskInAQuoteKeepsItsBarAndMarkInNarrowPanes() {
         #expect(Self.lines("> - [ ] alpha beta", width: 20) == ["│ [ ] alpha beta"])
         #expect(Self.lines("> - [ ] alpha beta", width: 12) == ["│ [ ] alpha", "│     beta"])
-        #expect(styledSnapshot("> - [x] alpha", width: 12) == "[brightBlack]│ [/][green][x][/] alpha")
+        #expect(styledSnapshot("> - [x] alpha", width: 12) == "[d]│ [/][green][x][/] alpha")
     }
 
     // MARK: Code
@@ -257,7 +274,7 @@ struct LayoutTests {
         let document = layOut(markdown, width: 12)
         #expect(document.lines.allSatisfy { $0.codeBlock == 0 })
         #expect(document.codeBlocks == [CodeBlock(language: "swift", text: "let  x = 1\n\nabcdefghijklmnop\n")])
-        #expect(styledSnapshot("```\nx\n```", width: 12) == "[brightBlack]│ [/]x")
+        #expect(styledSnapshot("```\nx\n```", width: 12) == "[d]│ [/]x")
     }
 
     @Test func emptyCodeBlockRendersOneBarLine() {
@@ -280,7 +297,7 @@ struct LayoutTests {
 
     @Test func thematicBreakFillsTheContentWidth() {
         #expect(snapshot("a\n\n---\n\nb", width: 10) == "a\n\n──────────\n\nb")
-        #expect(styledSnapshot("---", width: 3) == "[brightBlack]───[/]")
+        #expect(styledSnapshot("---", width: 3) == "[d]───[/]")
     }
 
     @Test func rawHTMLIsShownAsDimLiteralText() {

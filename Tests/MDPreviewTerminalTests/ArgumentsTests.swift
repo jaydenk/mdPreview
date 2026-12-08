@@ -150,7 +150,7 @@ struct ArgumentsTests {
             #expect(Arguments.helpText.contains(entry.keys), "missing \(entry.keys)")
             #expect(Arguments.helpText.contains(entry.action), "missing \(entry.action)")
         }
-        for name in ["NO_COLOR", "TERM", "MDPREVIEW_STATE_DIR"] {
+        for name in ["NO_COLOR", "CLICOLOR_FORCE", "CLICOLOR", "TERM", "MDPREVIEW_STATE_DIR"] {
             #expect(Arguments.helpText.contains(name), "missing \(name)")
         }
         for status in ["0", "64", "66", "70", "74", "128+n"] {

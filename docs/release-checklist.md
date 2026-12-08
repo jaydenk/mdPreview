@@ -59,6 +59,7 @@ This Mac can, so the check is made here, on the very file the draft holds.
 - [ ] In that folder, run `./mdpreview --version` → it prints `mdpreview <version>`, and macOS shows no dialog and does not kill it. Apple's notary records are looked up online for a bare tool, so this Mac must be online.
 - [ ] Run `./mdpreview ~/Desktop/release-check/tick.md` in a terminal window → the document opens full-screen; press Tab until the first box is focused (the heading is the first stop), then Space → the first box ticks; press `q` → it quits and the terminal is as it was.
 - [ ] Run `cmp -l ~/Desktop/release-check/tick-before.md ~/Desktop/release-check/tick.md | wc -l` → `1`. Then run `./mdpreview ~/Desktop/release-check/tick.md | cat` → the rendered text is printed, with no colour codes, and the tool exits.
+- [ ] In Terminal.app (not another terminal), run `printf '\e[9mstruck\e[0m\n'` → the word `struck` is drawn with a line through it. If it is not, write it down: the viewer then needs to keep the `~~` marks in Terminal.app too (`TERM_PROGRAM` is `Apple_Terminal`), and the README must say so.
 
 ## Publish
 

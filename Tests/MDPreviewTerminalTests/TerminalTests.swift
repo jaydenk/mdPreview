@@ -77,16 +77,39 @@ struct TerminalTests {
     }
 
     @Test(
-        "Colour follows NO_COLOR and TERM",
+        "Colour follows the flag, then NO_COLOR, then CLICOLOR_FORCE, then CLICOLOR, then the terminal",
         arguments: [
-            ([String: String](), true),
-            (["TERM": "xterm-256color"], true),
-            (["TERM": "dumb"], false),
-            (["TERM": "xterm-256color", "NO_COLOR": "1"], false),
-            (["TERM": "xterm-256color", "NO_COLOR": ""], true),
-        ])
-    func colourSupport(environment: [String: String], expected: Bool) {
-        #expect(Terminal.supportsColour(environment: environment) == expected)
+            // The terminal decides.
+            (ColourChoice.auto, [String: String](), true, true),
+            (.auto, [:], false, false),
+            (.auto, ["TERM": "xterm-256color"], true, true),
+            (.auto, ["TERM": "dumb"], true, false),
+            // NO_COLOR: an empty value counts as unset.
+            (.auto, ["TERM": "xterm-256color", "NO_COLOR": "1"], true, false),
+            (.auto, ["TERM": "xterm-256color", "NO_COLOR": ""], true, true),
+            // CLICOLOR_FORCE: set and not 0 forces colour, even off a terminal or with TERM=dumb.
+            (.auto, ["CLICOLOR_FORCE": "1"], false, true),
+            (.auto, ["CLICOLOR_FORCE": "1", "TERM": "dumb"], true, true),
+            (.auto, ["CLICOLOR_FORCE": "0"], false, false),
+            (.auto, ["CLICOLOR_FORCE": ""], false, false),
+            // NO_COLOR beats CLICOLOR_FORCE, which beats CLICOLOR.
+            (.auto, ["NO_COLOR": "1", "CLICOLOR_FORCE": "1"], true, false),
+            (.auto, ["CLICOLOR_FORCE": "1", "CLICOLOR": "0"], false, true),
+            // CLICOLOR=0 turns colour off; any other value leaves it to the terminal.
+            (.auto, ["CLICOLOR": "0"], true, false),
+            (.auto, ["CLICOLOR": "1"], true, true),
+            (.auto, ["CLICOLOR": "1"], false, false),
+            (.auto, ["CLICOLOR": ""], true, true),
+            // The command line beats every variable.
+            (.always, ["NO_COLOR": "1"], false, true),
+            (.always, ["TERM": "dumb", "CLICOLOR": "0"], false, true),
+            (.never, ["CLICOLOR_FORCE": "1"], true, false),
+            (.never, [:], true, false),
+        ] as [(ColourChoice, [String: String], Bool, Bool)])
+    func colourFollowsTheFlagThenNoColorThenClicolor(
+        choice: ColourChoice, environment: [String: String], outputIsTerminal: Bool, expected: Bool
+    ) {
+        #expect(ColourPolicy.usesColour(choice, environment: environment, outputIsTerminal: outputIsTerminal) == expected)
     }
 
     @Test(
@@ -485,6 +508,8 @@ struct TerminalTests {
             ([String: String](), "COLOUR on"),
             (["TERM": "dumb"], "COLOUR off"),
             (["NO_COLOR": "1"], "COLOUR off"),
+            (["CLICOLOR": "0"], "COLOUR off"),
+            (["TERM": "dumb", "CLICOLOR_FORCE": "1"], "COLOUR on"),
         ])
     func colourReport(environment: [String: String], expected: String) async throws {
         let pty = try await startCheck(environment: environment)

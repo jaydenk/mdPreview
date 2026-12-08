@@ -22,8 +22,14 @@ private struct Scratch: ~Copyable {
     }
 }
 
+/// The layout printed output uses without colour: struck-through text keeps its `~~` marks.
+private func layOutPlain(_ markdown: String, width: Int) -> LaidOutDocument {
+    DocumentLayout.layOut(MarkdownParser.parse(Data(markdown.utf8)),
+                          options: LayoutOptions(width: width, marksStrikethrough: true))
+}
+
 private func expectedPlain(_ markdown: String, contentWidth: Int) -> String {
-    let lines = snapshot(markdown, width: contentWidth).split(separator: "\n", omittingEmptySubsequences: false)
+    let lines = layOutPlain(markdown, width: contentWidth).lines.map(\.content.plainText)
     let trimmed = lines.map { line -> String in
         var text = "  " + line
         while text.last == " " { text.removeLast() }
@@ -32,10 +38,14 @@ private func expectedPlain(_ markdown: String, contentWidth: Int) -> String {
     return trimmed.joined(separator: "\n") + "\n"
 }
 
+/// Renders with an empty environment unless one is given, so the test runner's own `NO_COLOR`
+/// or `CLICOLOR_FORCE` cannot change the result.
 private func render(
-    _ input: Input, colour: ColourChoice = .auto, width: Int? = nil, standardInput: FileHandle = .nullDevice
+    _ input: Input, colour: ColourChoice = .auto, width: Int? = nil, standardInput: FileHandle = .nullDevice,
+    environment: [String: String] = [:]
 ) async -> (output: String, status: Int32, error: String?) {
-    await renderPlain(input: input, colour: colour, width: width, standardInput: standardInput)
+    await renderPlain(input: input, colour: colour, width: width, environment: environment,
+                      standardInput: standardInput)
 }
 
 @Suite("PlainOutput")
@@ -59,7 +69,7 @@ struct PlainOutputTests {
         let result = await render(.file(url), width: 40)
         #expect(result.output == expectedPlain(markdown, contentWidth: 38))
         // Every line fits, except the table lines the layout flagged to scroll sideways.
-        let laid = layOut(markdown, width: 38)
+        let laid = layOutPlain(markdown, width: 38)
         let lines = result.output.components(separatedBy: "\n")
         for (line, rendered) in zip(lines, laid.lines) where !rendered.scrollsSideways {
             #expect(line.displayWidth <= 40, "\(line)")
@@ -112,6 +122,29 @@ struct PlainOutputTests {
         }
     }
 
+    @Test func plainOutputKeepsStrikethroughMarks() async throws {
+        let scratch = try Scratch()
+        let url = try scratch.file("a.md", Data("~~gone~~\n".utf8))
+        let plain = await render(.file(url), colour: .never)
+        #expect(plain.output == "  ~~gone~~\n")
+        let coloured = await render(.file(url), colour: .always)
+        #expect(coloured.output == "  \u{1B}[9mgone\u{1B}[0m\n")
+    }
+
+    @Test func clicolorForceColoursPrintedOutputUnlessNoColorIsSet() async throws {
+        let scratch = try Scratch()
+        let url = try scratch.file("a.md", Data("# Title\n\n~~gone~~ [site](https://example.com)\n".utf8))
+        let forced = await render(.file(url), environment: ["CLICOLOR_FORCE": "1"])
+        #expect(forced.output.contains("\u{1B}[1mTitle"))
+        #expect(forced.output.contains("\u{1B}[9mgone"))
+        #expect(forced.output.contains("\u{1B}]8;;https://example.com"))
+        for environment in [["CLICOLOR_FORCE": "1", "NO_COLOR": "1"], ["CLICOLOR_FORCE": "0"], ["CLICOLOR": "1"]] {
+            let result = await render(.file(url), environment: environment)
+            #expect(!result.output.unicodeScalars.contains("\u{1B}"), "\(environment)")
+            #expect(result.output.contains("~~gone~~"), "\(environment)")
+        }
+    }
+
     @Test func aBlockWithAnUnknownLanguageIsPrintedPlain() async throws {
         let scratch = try Scratch()
         let url = try scratch.file("a.md", Data("```nonesuchlang\nlet x = 1\n```\n".utf8))
@@ -154,7 +187,7 @@ struct PlainOutputTests {
         let scratch = try Scratch()
         let typed = scratch.directory.path + "/"
         let result = await renderPlain(input: .file(URL(fileURLWithPath: typed)), colour: .auto, width: nil,
-                                       standardInput: .nullDevice, typedPath: typed)
+                                       environment: [:], standardInput: .nullDevice, typedPath: typed)
         #expect(result.error == "mdpreview: not a file: \(typed)")
     }
 

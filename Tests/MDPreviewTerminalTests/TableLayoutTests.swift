@@ -86,11 +86,11 @@ struct TableLayoutTests {
     @Test func headerIsBoldBordersAreRuleColouredAndCellsKeepInlineStyles() {
         let markdown = "| a | `b` |\n|---|---|\n| `x` | [l](https://example.com/) |"
         #expect(styledSnapshot(markdown, width: 40) == """
-            [brightBlack]┌───┬───┐[/]
-            [brightBlack]│[/] [b]a[/] [brightBlack]│[/] [b,cyan]b[/] [brightBlack]│[/]
-            [brightBlack]├───┼───┤[/]
-            [brightBlack]│[/] [cyan]x[/] [brightBlack]│[/] [u,blue,link=https://example.com/]l[/] [brightBlack]│[/]
-            [brightBlack]└───┴───┘[/]
+            [d]┌───┬───┐[/]
+            [d]│[/] [b]a[/] [d]│[/] [b,cyan]b[/] [d]│[/]
+            [d]├───┼───┤[/]
+            [d]│[/] [cyan]x[/] [d]│[/] [u,blue,link=https://example.com/]l[/] [d]│[/]
+            [d]└───┴───┘[/]
             """)
     }
 

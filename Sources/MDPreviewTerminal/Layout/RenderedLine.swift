@@ -23,6 +23,9 @@ struct RenderedLine: Sendable, Equatable {
 struct LayoutOptions: Sendable, Equatable {
     /// Cells available for content, after the gutter.
     var width: Int
+    /// Draws struck-through text between `~~` marks as well as in its style, for output that
+    /// writes no attributes (printed output without colour), where the style alone would be lost.
+    var marksStrikethrough = false
     static let gutterWidth = 2
     static let maximumContentWidth = 100
 }

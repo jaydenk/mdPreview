@@ -53,14 +53,17 @@ private let failureStatus: Int32 = 66
 /// Renders the document for standard output that is not a terminal.
 ///
 /// - `width` is the whole line width including the 2-cell gutter; 80 when nil.
-/// - Colour and hyperlinks are used only for `always`: here `auto` means no terminal, so none.
-///   With `always` the function waits for the highlighting of each code block, in document
-///   order, and a block that cannot be highlighted is printed plain.
+/// - Colour follows `ColourPolicy` for output that is not a terminal, so `auto` gives colour only
+///   when `environment` forces it (`CLICOLOR_FORCE`). With colour come attributes and
+///   hyperlinks, and the function waits for the highlighting of each code block, in document
+///   order; a block that cannot be highlighted is printed plain.
+/// - Without colour the text is plain, so struck-through text keeps its `~~` marks.
 /// - A table too wide for the width is printed whole, so a line can exceed `width`.
 ///
 /// On failure the output is empty, the status is 66 and `error` holds the message for standard error.
 func renderPlain(
-    input: Input, colour: ColourChoice, width: Int?, standardInput: FileHandle, typedPath: String? = nil
+    input: Input, colour: ColourChoice, width: Int?, environment: [String: String], standardInput: FileHandle,
+    typedPath: String? = nil
 ) async -> (output: String, status: Int32, error: String?) {
     let document: Document
     switch openInput(input, standardInput: standardInput, typedPath: typedPath) {
@@ -68,11 +71,11 @@ func renderPlain(
     case .failure(let failure): return ("", failureStatus, failure.message)
     }
 
+    let usesColour = ColourPolicy.usesColour(colour, environment: environment, outputIsTerminal: false)
     let contentWidth = max(1, (width ?? defaultWidth) - LayoutOptions.gutterWidth)
-    let options = LayoutOptions(width: contentWidth)
+    let options = LayoutOptions(width: contentWidth, marksStrikethrough: !usesColour)
     var laidOut = DocumentLayout.layOut(document, options: options)
 
-    let usesColour = colour == .always
     if usesColour {
         let highlights = await highlights(for: laidOut.codeBlocks)
         if !highlights.isEmpty {

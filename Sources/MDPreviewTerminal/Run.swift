@@ -34,6 +34,7 @@ public func run(arguments: [String]) async -> Int32 {
             return await runViewer(input: input, colour: colour, width: width, typedPath: path)
         }
         let result = await renderPlain(input: input, colour: colour, width: width,
+                                       environment: ProcessInfo.processInfo.environment,
                                        standardInput: .standardInput, typedPath: path)
         if let message = result.error { write(message + "\n", to: .standardError) }
         switch PlainOutput.write(result.output, to: STDOUT_FILENO) {
