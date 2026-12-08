@@ -1,7 +1,7 @@
-# bash completion for mdpreview: its options, then file names, Markdown files (and folders) first; other files are
-# offered when no Markdown file or folder matches. Installed by the Homebrew formula into etc/bash_completion.d, which
-# bash-completion loads; or source this file from ~/.bash_profile. Written for macOS's bash 3.2 too: no compopt, no
-# associative arrays, no mapfile, and no reliance on extglob.
+# bash completion for mdpreview: its options and - (standard input), then file names, Markdown files (and folders)
+# first; other files are offered when no Markdown file or folder matches. Installed by the Homebrew formula into
+# etc/bash_completion.d, which bash-completion loads; or source this file from ~/.bash_profile. Written for macOS's
+# bash 3.2 too: no compopt, no associative arrays, no mapfile, and no reliance on extglob.
 
 # shellcheck disable=SC2207 # compgen's words have no spaces, and mapfile is not in bash 3.2
 _mdpreview() {
@@ -34,6 +34,11 @@ _mdpreview() {
       esac
     fi
     case $cur in
+      # An = that readline itself quoted (menu-complete inserts a whole reply, as --color\=): readline does not break the
+      # word at a quoted =, so it replaces the whole word, and the reply carries its option.
+      --color\\=* | --colour\\=*)
+        COMPREPLY=($(compgen -P "${cur%%\\=*}=" -W "$colours" -- "${cur#*\\=}"))
+        return 0 ;;
       --color=* | --colour=*)
         local prefix="${cur%%=*}="
         [[ $COMP_WORDBREAKS == *=* ]] && prefix=""
@@ -43,10 +48,13 @@ _mdpreview() {
     esac
     # --width takes a number, which there is no list of.
     [[ $prev == --width ]] && return 0
+    # The colour options are offered without a choice, each both bare and with its =: -o filenames (kept so readline
+    # quotes file names and puts / after folders) makes readline quote an = it inserts (--color\=), and gives a single
+    # reply a space after it. With both forms there are always two replies, so readline inserts only what they share
+    # (--color or --colour, never the =) and adds no space; the list shows --color= as the form to type, and once the
+    # reader types the =, the choices are completed above. - is standard input.
     if [[ $cur == -* ]]; then
-      local listed="--color=auto --color=always --color=never --width --help -h --version -"
-      [[ $cur == --colou* ]] && listed="--colour=auto --colour=always --colour=never"
-      COMPREPLY=($(compgen -W "$listed" -- "$cur"))
+      COMPREPLY=($(compgen -W "--color --color= --colour --colour= --width --help -h --version -" -- "$cur"))
       return 0
     fi
   fi

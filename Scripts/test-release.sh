@@ -658,7 +658,7 @@ expect 0 "guide.markdown" "bash: every Markdown extension counts" echo "$mixed"
 expect 0 "notes" "bash: folders are offered beside them" echo "$mixed"
 expect_absent "bash: other files wait while a Markdown file matches" "data.txt" echo "$mixed"
 expect 0 "data.txt" "bash: other files are offered when no Markdown file matches" bash_complete "$completion_dir/plain" mdpreview ""
-expect 0 "--color=always" "bash: --col completes to the colour choices" bash_complete "$completion_dir/plain" mdpreview --col
+expect 0 "--color=" "bash: --col offers the colour options" bash_complete "$completion_dir/plain" mdpreview --col
 expect 0 "--version" "bash: -- lists the options" bash_complete "$completion_dir/plain" mdpreview --
 # Bash splits --color=a at the = (COMP_WORDBREAKS), so the word being completed is what follows it.
 expect 0 "always" "bash: --color= completes the choice after the =" bash_complete "$completion_dir/plain" mdpreview --color = a
@@ -666,7 +666,41 @@ expect 0 "always" "bash: --color= completes the choice after the =" bash_complet
 # choice.
 expect 0 "" "bash 3.2: --color=al, one word, completes to the bare choice" \
   test "$(bash_complete "$completion_dir/plain" mdpreview --color=al)" == always
+# The two Tabs as bash 3.2 presents them. The completion is registered with -o filenames, so readline quotes what it
+# inserts: a reply holding = would go in as \= (the shell reads it the same, but the next Tab would see a backslash),
+# and a single reply gets a space after it. readline inserts the longest prefix the replies share; with more than one
+# reply it adds no space and lists them.
+# common_prefix: the longest prefix of the lines on standard input.
+common_prefix() {
+  local line prefix="" first=1
+  while IFS= read -r line; do
+    if ((first)); then prefix=$line; first=0; continue; fi
+    while [[ "${line#"$prefix"}" == "$line" && -n "$prefix" ]]; do prefix=${prefix%?}; done
+  done
+  printf '%s' "$prefix"
+}
+# tab_inserts <word> <words...>: what readline would put in place of the word being completed (the last of the words).
+tab_inserts() { bash_complete "$completion_dir/plain" "$@" | common_prefix; }
+tab_choices() { bash_complete "$completion_dir/plain" "$@" | grep -c .; }
+expect 0 "" "bash 3.2, first Tab on --colo: nothing with an = goes in (got: $(tab_inserts mdpreview --colo))" \
+  test "$(tab_inserts mdpreview --colo)" == --colo
+expect 0 "" "bash 3.2, first Tab on --colo: several choices, so no space is added" test "$(tab_choices mdpreview --colo)" -gt 1
+expect 0 "" "bash 3.2, Tab on --colou: --colour goes in, with no space after it (got: $(tab_inserts mdpreview --colou))" \
+  test "$(tab_inserts mdpreview --colou)" == --colour -a "$(tab_choices mdpreview --colou)" -gt 1
+expect 0 "--color=" "bash 3.2: the choices listed show the = form to type" bash_complete "$completion_dir/plain" mdpreview --colo
+# The reader then types =, and bash 3.2 hands over --color= as one word; readline replaces only the text after the =.
+expect 0 "" "bash 3.2, Tab after --color=: the three choices, bare" \
+  test "$(bash_complete "$completion_dir/plain" mdpreview --color= | paste -sd ' ' -)" == "auto always never"
+expect 0 "" "bash 3.2, Tab after --colour=n: never" test "$(bash_complete "$completion_dir/plain" mdpreview --colour=n)" == never
+# A word that already holds an escaped = (from a readline set to menu-complete, or typed so): readline does not break
+# the word at a quoted =, so it replaces the whole word, and the reply carries its option.
+expect 0 "" "bash 3.2, Tab after --color\\=al: the whole word, --color=always" \
+  test "$(bash_complete "$completion_dir/plain" mdpreview '--color\=al')" == --color=always
+expect 0 "" "bash 3.2, Tab after --color\\=: the three choices, whole" \
+  test "$(bash_complete "$completion_dir/plain" mdpreview '--color\=' | paste -sd ' ' -)" == "--color=auto --color=always --color=never"
 expect_absent "bash: --width takes a number, so no file is offered after it" "data.txt" bash_complete "$completion_dir/plain" mdpreview --width ""
+expect 0 "" "bash: - is offered, for standard input" bash -c 'grep -qx -- - <<<"$1"' _ "$(bash_complete "$completion_dir/plain" mdpreview -)"
+expect 0 "read the document from standard input" "zsh: - is offered, as reading standard input" cat "$packaging/completions/_mdpreview"
 expect 0 "data.txt" "bash: after --, every word is a file" bash_complete "$completion_dir/plain" mdpreview -- ""
 # Preflight item 13: fish is installed on CI by .github/actions/setup-tools, so this check never skips there; a run
 # without fish fails, saying why, rather than passing untested.
@@ -679,6 +713,8 @@ if command -v fish >/dev/null 2>&1; then
   expect 0 "data.txt" "fish: other files are still offered" fish_complete "$completion_dir/mixed" 'mdpreview '
   expect 0 "--color=always" "fish: --color= completes the colour choices" fish_complete "$completion_dir/plain" 'mdpreview --color='
   expect 0 "--width" "fish: -- lists the options" fish_complete "$completion_dir/plain" 'mdpreview --'
+  expect 0 "" "fish: - is offered, as reading standard input" \
+    bash -c 'grep -qxF -- "$(printf -- "-\tRead the document from standard input")" <<<"$1"' _ "$(fish_complete "$completion_dir/plain" 'mdpreview -')"
 else
   echo "FAIL: fish is not installed, so the fish completion is not checked (brew install fish; CI installs it in .github/actions/setup-tools)" >&2
   failures=$((failures + 1))

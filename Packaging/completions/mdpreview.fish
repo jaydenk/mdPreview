@@ -5,6 +5,8 @@
 # File names come only from the list below, which __fish_complete_suffix orders Markdown first; -k keeps that order.
 complete -c mdpreview -f -k -a '(__fish_complete_suffix .md .markdown .mdown .mkd .mkdn .mdwn)'
 
+# - reads the document from standard input; offered once the word starts with -, beside the options.
+complete -c mdpreview -n 'string match -q -- "-*" (commandline -ct)' -a - -d 'Read the document from standard input'
 complete -c mdpreview -s h -l help -d 'Show help and exit'
 complete -c mdpreview -l version -d 'Show the version and exit'
 # No -r: the choice must be joined with =, as in --color=auto (mdpreview refuses --color auto).

@@ -95,7 +95,7 @@ swift run mdpreview --color=always README.md | less -R
 
 ### Manual and completions
 
-`man mdpreview` shows the manual (`Packaging/man/mdpreview.1` in this repository), and Tab completes the options and file names in bash, zsh and fish, offering Markdown files first. Homebrew installs both from 0.2.0. From the release archive, or from this repository's `Packaging` folder, put them in place by hand; these commands work in fish and bash, from the folder holding `mdpreview.1` and `completions/`:
+`man mdpreview` shows the manual (`Packaging/man/mdpreview.1` in this repository), and Tab completes the options, `-` for standard input and file names in bash, zsh and fish, offering Markdown files first. Homebrew installs both from 0.2.0. From the release archive, or from this repository's `Packaging` folder, put them in place by hand; these commands work in fish and bash, from the folder holding `mdpreview.1` and `completions/`:
 
 ```sh
 mkdir -p ~/.local/share/man/man1 && cp mdpreview.1 ~/.local/share/man/man1/      # then man mdpreview (add ~/.local/share/man to MANPATH if man can't find it)

@@ -1,12 +1,26 @@
 #compdef mdpreview
 # zsh completion for mdpreview: its options, then file names, Markdown files (and folders) first; other files are
-# offered when none of those match, as _files does with a pattern. Installed by the Homebrew formula into
-# share/zsh/site-functions. Written for _arguments as zshcompsys(1) describes it.
+# offered when none of those match, as _files does with a pattern. - (standard input) is offered once the word starts
+# with -, beside the options. Installed by the Homebrew formula into share/zsh/site-functions. Written for _arguments
+# and _alternative as zshcompsys(1) describes them.
 
-_arguments -S \
+local curcontext="$curcontext" state line ret=1
+typeset -A opt_args
+
+_arguments -C -S \
   '(- : *)'{-h,--help}'[show help and exit]' \
   '(- : *)--version[show the version and exit]' \
   '(--colour)--color=-[when to use colour]:when:(auto always never)' \
   '(--color)--colour=-[when to use colour]:when:(auto always never)' \
   '--width=[wrap text to at most this many columns]:columns: ' \
-  '1:Markdown file:_files -g "*.(md|markdown|mdown|mkd|mkdn|mdwn)(-.)"'
+  '1: :->file' && ret=0
+
+if [[ $state == file ]]; then
+  if [[ $PREFIX == -* ]]; then
+    local -a stdin=('-:read the document from standard input')
+    _describe -t stdin 'standard input' stdin && ret=0
+  else
+    _files -g "*.(md|markdown|mdown|mkd|mkdn|mdwn)(-.)" && ret=0
+  fi
+fi
+return ret

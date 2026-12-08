@@ -30,7 +30,7 @@ enum KeyHelp {
         Entry(keys: "A", action: "Open the file in the mdPreview app"),
         Entry(keys: "F", action: "Reveal the file in Finder"),
         Entry(keys: "m", action: "Turn mouse support on or off"),
-        Entry(keys: "?", action: "Show or close this help"),
+        Entry(keys: "?", action: "Help; j / k or the wheel scrolls it"),
         Entry(keys: "Ctrl-L", action: "Redraw the screen"),
         Entry(keys: "Ctrl-Z", action: "Suspend; fg comes back"),
         Entry(keys: "q or Ctrl-C", action: "Quit"),
