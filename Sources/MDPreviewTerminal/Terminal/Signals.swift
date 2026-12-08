@@ -167,15 +167,16 @@ private func handleCrashSignal(_ signal: Int32) {
     _ = raise(signal)
 }
 
-/// Set by `recordTerminationSignal` when `SIGTERM`, `SIGHUP`, `SIGINT` or `SIGQUIT` arrives; read
-/// on the main thread to tell a termination signal from other interruptions. Statically
-/// initialised and without exclusivity checks, like `restoreRecord`, so the handler that sets it
-/// makes no Swift runtime call.
-@exclusivity(unchecked) nonisolated(unsafe) private var terminationSignalFlag: Int32 = 0
+/// One bit (`1 << n`) for each termination signal n (`SIGTERM`, `SIGHUP`, `SIGINT`, `SIGQUIT`) the
+/// handler has caught; read on the main thread to tell a termination signal from other
+/// interruptions, and which. Statically initialised and without exclusivity checks, like
+/// `restoreRecord`, so the handler that sets it makes no Swift runtime call.
+@exclusivity(unchecked) nonisolated(unsafe) private var terminationSignalFlags: Int32 = 0
 
-/// Catches a termination signal for its dispatch source and records that one arrived.
+/// Catches a termination signal for its dispatch source and records that it arrived. Plain
+/// integer operations only (`&<<` neither traps nor calls the runtime).
 private func recordTerminationSignal(_ signal: Int32) {
-    terminationSignalFlag = 1
+    terminationSignalFlags |= 1 &<< signal
 }
 
 /// Set by `recordStopRequest` when `SIGTSTP` is caught; taken (read and cleared) on the main
@@ -217,7 +218,40 @@ final class SignalSources {
 
     /// Whether a termination signal has arrived (it may not have reached its source yet).
     nonisolated static var terminationSignalArrived: Bool {
-        terminationSignalFlag != 0
+        terminationSignalFlags != 0
+    }
+
+    /// Whether the handler caught `signal`. A signal source also counts a delivery the handler
+    /// never saw, such as one made while the signal was ignored (kqueue(2), `EVFILT_SIGNAL`), so a
+    /// termination source acts only when this is true.
+    nonisolated static func wasCaught(_ signal: Int32) -> Bool {
+        terminationSignalFlags & (1 &<< signal) != 0
+    }
+
+    /// The first caught termination signal, in the order `SIGTERM`, `SIGHUP`, `SIGINT`, `SIGQUIT`;
+    /// nil when none has arrived.
+    nonisolated static var arrivedTerminationSignal: Int32? {
+        [SIGTERM, SIGHUP, SIGINT, SIGQUIT].first { wasCaught($0) }
+    }
+
+    /// Forgets caught `signals` whose sources have not run yet.
+    static func discardTerminationSignals(_ signals: [Int32]) {
+        for signal in signals { terminationSignalFlags &= ~(1 &<< signal) }
+    }
+
+    /// Runs `body` with `signals` ignored, then puts back the dispositions they had. A child
+    /// started meanwhile still gets them at their default when it is spawned with
+    /// `POSIX_SPAWN_SETSIGDEF` (an ignored signal otherwise stays ignored across `exec`).
+    static func withIgnored(_ signals: [Int32], _ body: () -> Void) {
+        var previous = Array(repeating: sigaction(), count: signals.count)
+        for (index, signal) in signals.enumerated() {
+            var ignore = sigaction()
+            ignore.__sigaction_u.__sa_handler = SIG_IGN
+            sigemptyset(&ignore.sa_mask)
+            _ = sigaction(signal, &ignore, &previous[index])
+        }
+        body()
+        for (index, signal) in signals.enumerated() { _ = sigaction(signal, &previous[index], nil) }
     }
 
     /// Whether `SIGTSTP` has been caught since the last call; clears the record.

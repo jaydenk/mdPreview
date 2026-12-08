@@ -37,18 +37,29 @@ private final class Workspace: Sendable {
          "MDPREVIEW_OPEN_LOG": openLog.path]
     }
 
+    /// Where the stand-in editor writes its process ID.
+    var editorProcessFile: URL { directory.appendingPathComponent("editor-pid") }
+
     /// A stand-in editor for `VISUAL`, never a real one: a script named `vim` in the workspace's
     /// `bin` folder, so the viewer gives it `+LINE`. It writes each argument followed by a NUL to
-    /// `editorArguments`, prints `editor-ready`, and, when `STANDIN_EDITOR_WAITS` is `1`, reads a
-    /// line from the terminal before it exits.
+    /// `editorArguments` and its process ID to `editorProcessFile`; when `STANDIN_EDITOR_APPENDS`
+    /// is `1` it appends a line to the file it was given (its last argument); it prints
+    /// `editor-ready`, and, when `STANDIN_EDITOR_WAITS` is `1`, reads a line from the terminal
+    /// before it exits.
     func makeStandInEditor() throws -> URL {
         let bin = directory.appendingPathComponent("bin", isDirectory: true)
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
         let script = bin.appendingPathComponent("vim")
         let target = editorArguments.path.replacingOccurrences(of: "'", with: "'\\''")
+        let pidTarget = editorProcessFile.path.replacingOccurrences(of: "'", with: "'\\''")
         try Data("""
             #!/bin/sh
             printf '%s\\0' "$@" > '\(target)'
+            echo $$ > '\(pidTarget)'
+            if [ "$STANDIN_EDITOR_APPENDS" = 1 ]; then
+                for last; do :; done
+                printf '\\nAdded by the editor.\\n' >> "$last"
+            fi
             printf 'editor-ready\\n'
             if [ "$STANDIN_EDITOR_WAITS" = 1 ]; then IFS= read -r reply; fi
             exit 0
@@ -146,6 +157,17 @@ private func occursInOrder(_ parts: [String], in output: String, afterOffset off
         position = range.upperBound
     }
     return true
+}
+
+/// Whether process `id` has gone (and been reaped by whoever its parent is now) within the timeout.
+/// Only asks (`kill` with signal 0); never signals it.
+private func processEnds(_ id: pid_t) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while ContinuousClock.now < deadline {
+        if kill(id, 0) == -1 && errno == ESRCH { return true }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return false
 }
 
 /// The rows of the last complete frame written after `offset`, as plain text; nil before one.
@@ -1046,6 +1068,73 @@ struct ViewerTests {
         #expect(try await pty.waitForExit(timeout: timeout) == 0)
     }
 
+    @Test("Ctrl-C in a waiting editor ends the editor, not the viewer, which redraws and quits normally")
+    func editorInterruptedWithCtrlC() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let editor = try workspace.makeStandInEditor()
+        let pty = try workspace.open([file.path], environment: ["VISUAL": editor.path, "STANDIN_EDITOR_WAITS": "1"])
+        try await pty.waitForScreen("the document") { $0.statusBar.contains("plan.md") }
+        let offset = pty.offset
+        try pty.send("e")
+        _ = try await pty.waitForOutput(containing: "editor-ready", afterOffset: offset, timeout: timeout)
+        try pty.send("\u{03}")
+        try await pty.waitForScreen(after: offset, "the document again") {
+            $0.row(containing: "Shopping") != nil && $0.statusBar.contains("plan.md")
+        }
+        let editorID = try #require(pid_t(String(decoding: Data(contentsOf: workspace.editorProcessFile), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        #expect(await processEnds(editorID), "the stand-in editor should have ended")
+        // Still running: a key works, and q quits with status 0.
+        let helpOffset = pty.offset
+        try pty.send("?")
+        try await pty.waitForScreen(after: helpOffset, "the keys box") { $0.row(containing: "Show or close this help") != nil }
+        try pty.send("q")
+        try await pty.quit()
+    }
+
+    @Test(
+        "A termination signal while the editor runs ends the editor too, and the viewer with the usual status",
+        arguments: [(SIGTERM, 143), (SIGHUP, 129)] as [(Int32, Int32)])
+    func editorEndsWithTheViewer(signal: Int32, status: Int32) async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let editor = try workspace.makeStandInEditor()
+        let pty = try workspace.open([file.path], environment: ["VISUAL": editor.path, "STANDIN_EDITOR_WAITS": "1"])
+        try await pty.waitForScreen("the document") { $0.statusBar.contains("plan.md") }
+        let offset = pty.offset
+        try pty.send("e")
+        _ = try await pty.waitForOutput(containing: "editor-ready", afterOffset: offset, timeout: timeout)
+        let editorID = try #require(pid_t(String(decoding: Data(contentsOf: workspace.editorProcessFile), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        pty.signal(signal)
+        #expect(try await pty.waitForTermination(timeout: timeout) == .exited(status))
+        #expect(await processEnds(editorID), "the stand-in editor should not be left reading the terminal")
+        #expect(pty.isInCanonicalEchoMode)
+        #expect(pty.settingsDifferencesFromInitial.isEmpty)
+        // The terminal was not taken again after the editor: the last alternate-screen switch is off.
+        let output = pty.outputSoFar
+        let lastOn = output.range(of: alternateScreenOn, options: .backwards)
+        let lastOff = output.range(of: "\u{1B}[?1049l", options: .backwards)
+        #expect(lastOff != nil && (lastOn == nil || lastOn!.lowerBound < lastOff!.lowerBound))
+    }
+
+    @Test("What the editor saved is shown when the viewer comes back")
+    func editorChangeIsShown() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let editor = try workspace.makeStandInEditor()
+        let pty = try workspace.open([file.path], environment: ["VISUAL": editor.path, "STANDIN_EDITOR_APPENDS": "1"])
+        try await pty.waitForScreen("the document") { $0.statusBar.contains("plan.md") }
+        let offset = pty.offset
+        try pty.send("e")
+        try await pty.waitForScreen(after: offset, "the line the editor added") {
+            $0.row(containing: "Added by the editor.") != nil && $0.row(containing: "Shopping") != nil
+        }
+        #expect(try String(contentsOf: file, encoding: .utf8) == shopping + "\nAdded by the editor.\n")
+        try await pty.quit()
+    }
+
     @Test("e with no editor set, an editor that cannot run, or standard input says why and stays")
     func editorRefusals() async throws {
         let workspace = try Workspace()
@@ -1053,7 +1142,7 @@ struct ViewerTests {
         let missing = workspace.directory.appendingPathComponent("bin/no-such-editor").path
         for (arguments, environment, standardInput, notice) in [
             ([file.path], [:], nil, "Set VISUAL or EDITOR to edit"),
-            ([file.path], ["EDITOR": missing], nil, "Could not run the editor"),
+            ([file.path], ["EDITOR": missing], nil, "Editor ended with status 127 — check VISUAL or EDITOR"),
             (["-"], ["EDITOR": missing], file as URL?, "Cannot edit standard input"),
         ] as [([String], [String: String], URL?, String)] {
             let pty = try workspace.open(arguments, environment: environment, standardInput: standardInput)

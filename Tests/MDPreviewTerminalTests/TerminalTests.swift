@@ -208,6 +208,16 @@ struct TerminalTests {
         #expect(HandOff.editorCommand(environment: ["EDITOR": "vim"], file: folder, line: 0)?[4] == "+1")
     }
 
+    @Test("Only an editor that could not be started, or ended 126 or 127 as sh does for a command it cannot run, is reported")
+    func editorNotices() {
+        #expect(Controller.editorNotice(status: 0) == nil)
+        #expect(Controller.editorNotice(status: 1) == nil)
+        #expect(Controller.editorNotice(status: 130) == nil)
+        #expect(Controller.editorNotice(status: -1) == "Could not start the editor")
+        #expect(Controller.editorNotice(status: 126) == "Editor ended with status 126 — check VISUAL or EDITOR")
+        #expect(Controller.editorNotice(status: 127) == "Editor ended with status 127 — check VISUAL or EDITOR")
+    }
+
     @Test("The app is opened by its bundle identifier, and Finder reveals the file, both through /usr/bin/open")
     func openCommands() {
         let file = URL(fileURLWithPath: "/tmp/plan.md")

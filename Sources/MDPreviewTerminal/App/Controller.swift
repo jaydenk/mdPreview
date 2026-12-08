@@ -225,8 +225,8 @@ final class Controller {
 
     /// Runs the reader's editor on the file at `line`, with the terminal given up (the normal
     /// screen, the original settings) until it ends; then takes the terminal again and redraws.
-    /// The watcher shows whatever the editor saved. Through `Terminal.whileReleased`, so Ctrl-Z in
-    /// the editor stops the viewer with it, and `fg` brings both back.
+    /// The watcher shows whatever the editor saved. Through `Terminal.whileChildRuns`, so Ctrl-Z in
+    /// the editor stops the viewer with it and `fg` brings both back, and Ctrl-C ends only the editor.
     private func edit(at line: Int) {
         guard let file else {
             setNotice("Cannot edit standard input")
@@ -238,13 +238,25 @@ final class Controller {
             return
         }
         var status: Int32 = 0
-        terminal.whileReleased { status = runChild(command) }
-        // The editor's own exit status is its business (`:cq` in vim); only a command the shell
-        // could not run (126, 127) or one that could not be started (-1) is reported, since the
-        // shell's message was on the screen the viewer has just covered again.
-        if status < 0 || status == 126 || status == 127 {
-            Self.log.notice("The editor could not run (status \(status, privacy: .public))")
-            setNotice("Could not run the editor")
+        terminal.whileChildRuns { status = runChild(command) }
+        if let notice = Self.editorNotice(status: status) {
+            Self.log.notice("The editor ended with status \(status, privacy: .public)")
+            setNotice(notice)
+        }
+    }
+
+    /// What to say after the editor ends with `status` (from `runChild`), or nil for nothing.
+    ///
+    /// The editor's own exit status is its business (`:cq` in vim). 126 and 127 are what `sh`
+    /// exits with when it cannot run the command (not executable, not found), and its message was
+    /// on the screen the viewer has just covered again, so they are reported. The wait status
+    /// cannot tell that from an editor that itself exits 126 or 127, so the notice gives the
+    /// status and is true either way. -1: the program could not be started at all.
+    nonisolated static func editorNotice(status: Int32) -> String? {
+        switch status {
+        case ..<0: "Could not start the editor"
+        case 126, 127: "Editor ended with status \(status) — check VISUAL or EDITOR"
+        default: nil
         }
     }
 

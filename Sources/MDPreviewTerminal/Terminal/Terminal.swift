@@ -113,6 +113,9 @@ final class Terminal {
         _ = pthread_sigmask(SIG_UNBLOCK, &ttou, nil)
         for signal in [SIGTERM, SIGHUP, SIGINT, SIGQUIT] {
             signals.observe(signal, catching: .recordingTermination) { [weak self] in
+                // Not for a delivery the handler never caught (one made while it was ignored,
+                // during `whileChildRuns`).
+                guard SignalSources.wasCaught(signal) else { return }
                 guard let self else { exit(128 + signal) }
                 terminate(status: 128 + signal)
             }
@@ -245,6 +248,22 @@ final class Terminal {
             SignalSources.discardStopRequest()
         }
         if wasEntered { enter() }
+    }
+
+    /// `whileReleased` for a program run in the terminal (the editor): as well, `SIGINT` and
+    /// `SIGQUIT` are ignored while it runs, as git does around an editor, so Ctrl-C or Ctrl-\
+    /// typed to that program ends it and not the viewer. Any caught before they were ignored are
+    /// dropped before the terminal is taken again, and their handlers are then put back; the
+    /// program, spawned with every signal at its default, still gets them. `SIGTERM` and `SIGHUP`
+    /// stay caught: `HandOff.run` passes them on to the program's process group and the viewer
+    /// ends once the program has (see there).
+    func whileChildRuns(_ body: () -> Void) {
+        whileReleased {
+            SignalSources.withIgnored([SIGINT, SIGQUIT]) {
+                body()
+                SignalSources.discardTerminationSignals([SIGINT, SIGQUIT])
+            }
+        }
     }
 
     /// Writes a whole control sequence the caller has built (such as `Clipboard.osc52Sequence`),

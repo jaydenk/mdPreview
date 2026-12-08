@@ -13,8 +13,11 @@ enum HandOff {
     /// the file in Finder instead of opening it.
     static let openTool = "/usr/bin/open"
 
-    /// Test-only: when set and not empty, `run` appends each `open` command to this file, one JSON
-    /// array a line, instead of starting it, and fails if it cannot write there.
+    /// For tests only (they set it so that no test starts the mdPreview app, Finder or a browser):
+    /// when set and not empty, `run` does not start an `open` command but appends it (`open` and
+    /// its arguments) to this file as one JSON array of strings a line, and returns 1, as a failed
+    /// `open` would, when it cannot write there. The file is opened with `O_NOFOLLOW`. Other
+    /// programs (the editor) are run as usual.
     static let openLogVariable = "MDPREVIEW_OPEN_LOG"
 
     /// Editors that open a file at a line given as `+LINE` before it. Matched by the command's base
@@ -112,26 +115,27 @@ enum HandOff {
             return record(arguments, in: log) ? 0 : 1
         }
 
+        // Every setup call returns 0 or an error number; any failure means the program is not run.
         var actions: posix_spawn_file_actions_t?
-        posix_spawn_file_actions_init(&actions)
+        guard posix_spawn_file_actions_init(&actions) == 0 else { return -1 }
         defer { posix_spawn_file_actions_destroy(&actions) }
-        posix_spawn_file_actions_addopen(&actions, 0, isOpen ? "/dev/null" : "/dev/tty", O_RDWR, 0)
-        posix_spawn_file_actions_adddup2(&actions, 0, 1)
-        posix_spawn_file_actions_adddup2(&actions, 0, 2)
+        guard posix_spawn_file_actions_addopen(&actions, 0, isOpen ? "/dev/null" : "/dev/tty", O_RDWR, 0) == 0,
+              posix_spawn_file_actions_adddup2(&actions, 0, 1) == 0,
+              posix_spawn_file_actions_adddup2(&actions, 0, 2) == 0 else { return -1 }
 
         var attributes: posix_spawnattr_t?
-        posix_spawnattr_init(&attributes)
+        guard posix_spawnattr_init(&attributes) == 0 else { return -1 }
         defer { posix_spawnattr_destroy(&attributes) }
         // Only the three descriptors above are inherited; every signal is put back to its default
         // (the viewer ignores or catches several) and unblocked.
-        posix_spawnattr_setflags(
-            &attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
         var allSignals = sigset_t()
         sigfillset(&allSignals)
-        posix_spawnattr_setsigdefault(&attributes, &allSignals)
         var noSignals = sigset_t()
         sigemptyset(&noSignals)
-        posix_spawnattr_setsigmask(&attributes, &noSignals)
+        guard posix_spawnattr_setflags(
+                &attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)) == 0,
+              posix_spawnattr_setsigdefault(&attributes, &allSignals) == 0,
+              posix_spawnattr_setsigmask(&attributes, &noSignals) == 0 else { return -1 }
 
         let argv = arguments.map { strdup($0) } + [nil]
         defer { argv.forEach { free($0) } }
@@ -140,8 +144,22 @@ enum HandOff {
 
         // A caught signal (SIGCONT after a stop, SIGWINCH) interrupts the wait; it is resumed.
         // waitpid(2) without WUNTRACED reports only the end, not a stop.
+        //
+        // A termination signal for the viewer (`SIGTERM`, `SIGHUP`; `SIGINT` and `SIGQUIT` too
+        // when they are not ignored) is passed on, once, to the whole process group: the program
+        // and anything it started (the `sh` here and the editor it runs), the viewer included,
+        // whose handler only records it again. The viewer goes on waiting, so it never exits with
+        // the program still running and reading the terminal; once the program has ended, the
+        // signal's source restores the terminal and exits. A signal landing between the check and
+        // `waitpid` blocking is passed on only if another signal interrupts the wait.
         var status: Int32 = 0
-        while waitpid(child, &status, 0) == -1 {
+        var passedOn = false
+        while true {
+            if !passedOn, let signal = SignalSources.arrivedTerminationSignal {
+                passedOn = true
+                _ = kill(0, signal)
+            }
+            if waitpid(child, &status, 0) != -1 { break }
             guard errno == EINTR else { return -1 }
         }
         // <sys/wait.h>: WIFEXITED is a low seven bits of 0, WEXITSTATUS the next eight bits;
@@ -156,7 +174,8 @@ enum HandOff {
         encoder.outputFormatting = .withoutEscapingSlashes
         guard var line = try? encoder.encode(arguments) else { return false }
         line.append(UInt8(ascii: "\n"))
-        let descriptor = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600)
+        // Never through a symbolic link: the log is a file of the test's own.
+        let descriptor = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard descriptor >= 0 else { return false }
         defer { close(descriptor) }
         return line.withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) } == line.count
