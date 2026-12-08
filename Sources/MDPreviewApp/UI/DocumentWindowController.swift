@@ -877,7 +877,6 @@ extension DocumentWindowController {
     func exportPDF(to url: URL, completion: ((Bool) -> Void)? = nil) {
         // A copy, so saving to a file is not kept in the document's settings for the next print.
         let info = (makePrintInfo().copy() as? NSPrintInfo) ?? NSPrintInfo()
-        info.dictionary()[NSPrintInfo.AttributeKey.headerAndFooter] = true
         info.jobDisposition = .save
         info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = url
         runPrintOperation(with: info, showPanels: false, completion: completion)

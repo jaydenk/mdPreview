@@ -572,6 +572,33 @@ private let longDocument = (0..<6).map { section in
         #expect(await eventually { controller.session.currentHeading == 1 })
     }
 
+    /// Going to a heading is a jump, so the page's report straight after it already names the new
+    /// heading: a second Next Heading pressed as soon as the first has been reported goes on to the
+    /// heading after, rather than aiming at the same one again (as it did while the jump scrolled
+    /// smoothly and the first report still named the heading it started from).
+    @Test func twoNextHeadingsInARowLandOnTheSecondNextHeading() async throws {
+        let fixture = try WindowFixture(longDocument)
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        #expect(await eventually { controller.session.currentHeading == 0 })
+
+        var scrollReports = 0
+        let forward = controller.page.onMessage
+        controller.page.onMessage = { message in
+            forward?(message)
+            if case .scroll = message { scrollReports += 1 }
+        }
+
+        controller.nextHeading(nil)
+        #expect(await eventually { scrollReports >= 1 })
+        controller.nextHeading(nil)
+        #expect(await eventually(timeout: .seconds(5)) { controller.session.currentHeading == 2 })
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(controller.session.currentHeading == 2)
+    }
+
     @Test func returnAndShiftReturnFindForwardsAndBackwards() async throws {
         let fixture = try WindowFixture()
         defer { fixture.cleanUp() }

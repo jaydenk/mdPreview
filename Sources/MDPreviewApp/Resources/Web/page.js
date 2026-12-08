@@ -508,21 +508,16 @@
         reportScroll();
     };
 
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-
     /**
-     * Goes to a heading (a sidebar pick, a heading command or a link to an anchor): smoothly,
-     * unless the reader has asked for less motion (Reduce Motion), which WebKit reports as
-     * `prefers-reduced-motion: reduce`. While a theme loads the jump is instant, so the place kept
-     * for the new sheet is the heading, not a point part-way through the scroll. Restoring a
-     * position (`scrollTo`) is always instant.
+     * Goes to a heading (a sidebar pick, a heading command or a link to an anchor). Always a jump,
+     * never a smooth scroll: the report sent straight after it must already name the heading, or
+     * the app's current heading (which Next and Previous Heading start from) would be stale.
      */
     const scrollToHeading = (index) => {
         if (!Number.isSafeInteger(index)) return;
         const heading = findInChunks(firstHeadings, 'data-h', index);
         if (heading) {
-            const smooth = !reducedMotion.matches && !themeLoading;
-            heading.scrollIntoView({ block: 'start', behavior: smooth ? 'smooth' : 'instant' });
+            heading.scrollIntoView({ block: 'start', behavior: 'instant' });
             notePlaced();
             rememberWhileThemeLoads({ heading, index });
         }

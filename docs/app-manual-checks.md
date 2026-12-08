@@ -156,8 +156,8 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 
 ## Accessibility settings
 
-- [ ] Turn on Reduce Motion (System Settings › Accessibility › Display), open a file, and click a sidebar heading → the page appears without a fade, and the page jumps to the heading with no smooth scroll; ⌥⌘↓ and a `#section` link jump the same way.
-- [ ] Turn Reduce Motion off and repeat → the page fades in, and going to a heading scrolls smoothly; reopening a document still lands where you left it without scrolling there.
+- [ ] Turn on Reduce Motion (System Settings › Accessibility › Display) and open a file → the page appears without a fade. Turn it off and open another → the page fades in briefly.
+- [ ] With Reduce Motion either way, click a sidebar heading, press ⌥⌘↓ several times quickly, and click a `#section` link → each goes straight to its heading with no smooth scroll; quick ⌥⌘↓ presses move one heading per press, and the sidebar selection moves straight to each heading without passing through the ones between.
 - [ ] Turn on Increase Contrast, with the System theme chosen → stronger text and borders (black text and dark grey rules in Light, white text and light grey rules in Dark), without reopening the document. (WebKit is expected to report Increase Contrast as `prefers-contrast: more`; if nothing changes, report it.)
 - [ ] With Increase Contrast still on, choose the High Contrast theme and then GitHub → High Contrast looks as it always does, and GitHub is unchanged.
 
@@ -196,9 +196,10 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 
 - [ ] Choose File > Print → the print panel shows the document with a light palette, whatever the theme, with the headings and text intact.
 - [ ] Choose File > Export as PDF, save it, and open it in Preview → every page of the document is there, in a light palette, with no cut-off text.
-- [ ] Choose File > Print and look through the preview → each page has the title at the top and a page number at the bottom. (If no header or footer is drawn, WebKit's print view does not draw AppKit's standard ones: report it, so the setting is taken out and the README records the limit.)
+- [ ] Choose File > Print and look through the preview → each page carries macOS's standard header and footer: at the top, the document's name (without `.md`) and the date; at the bottom, the page number. If neither is drawn, WebKit's print view does not draw AppKit's standard header and footer: report it, so the setting is taken out and the README says printed pages carry no header or footer.
 - [ ] Rename a copy of a document `tab<Tab>name.md` (with a real tab, for example `cp long.md "$(printf 'tab\tname.md')"`), open it and choose File > Print → the header reads "tab name", on one line.
 - [ ] Choose File > Export as PDF for a document in `~/Desktop/mdp-checks` just after saving something elsewhere from another app → the save panel starts in `mdp-checks`, with the name `<document>.pdf`.
+- [ ] Run `mkdir -p locked-folder && cp other.md locked-folder/ && chmod 555 locked-folder`, open `locked-folder/other.md` and choose File > Export as PDF → the panel still starts in `locked-folder`; saving there fails with a message from macOS that you may not save there, and nothing is written. Run `chmod 755 locked-folder` afterwards.
 - [ ] Choose File > Reveal in Finder → Finder opens with the file selected.
 - [ ] Choose File > Open in the editor (the item names the app) → the file opens in that app; in Settings, choose a different editor and repeat → the new app opens it.
 - [ ] In Settings, choose an editor you have copied somewhere, then delete that app and look at the File menu → the item names the default text editor instead, and choosing it opens the file there; Settings shows the editor as the default.

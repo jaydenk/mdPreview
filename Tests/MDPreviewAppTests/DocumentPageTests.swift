@@ -493,11 +493,7 @@ import WebKit
             try await h.render(Self.scrollDocument)
             let start = h.messages.count
             h.page.scrollToHeading(1)
-            // The jump is smooth unless Reduce Motion is on, so reports along the way come first:
-            // wait for the one from the heading.
-            let report = try await h.nextMessage(from: start) {
-                if case .scroll(_, 1) = $0 { true } else { false }
-            }
+            let report = try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
             guard case .scroll(let position, let heading) = report else { return }
             #expect(heading == 1)
             // The heading, or the end of the paragraph above it if that still shows.
