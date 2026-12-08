@@ -47,6 +47,16 @@ private final class DropFolder {
         return url
     }
 
+    /// A Finder alias file named `name` pointing at `target` (bookmark data written as an alias
+    /// file, `URL.writeBookmarkData(_:to:)`); no Finder and no UI involved.
+    func alias(_ name: String, to target: URL) throws -> URL {
+        let url = folder.appending(path: name)
+        let data = try target.bookmarkData(options: .suitableForBookmarkFile, includingResourceValuesForKeys: nil,
+                                           relativeTo: nil)
+        try URL.writeBookmarkData(data, to: url)
+        return url
+    }
+
     func cleanUp() {
         try? FileManager.default.removeItem(at: folder)
     }
@@ -156,6 +166,34 @@ private final class DropFolder {
         #expect(DropPolicy.fileURLs(on: empty) == nil)
     }
 
+    /// A Finder alias is followed as the Open panel follows it, without mounting anything or asking
+    /// anything, and what it points at is judged by the whole rule; an alias that cannot be followed
+    /// that way is refused.
+    @Test func aliasesAreJudgedByWhatTheyPointAt() throws {
+        let drop = try DropFolder()
+        defer { drop.cleanUp() }
+        let markdown = try drop.file("a.md")
+        let text = try drop.file("b.txt")
+        let folder = try drop.directory("c.md")
+        let gone = try drop.file("gone.md")
+        let toMarkdown = try drop.alias("alias.md", to: markdown)
+        let unnamed = try drop.alias("alias to a", to: markdown)
+        let toText = try drop.alias("text.md", to: text)
+        let toFolder = try drop.alias("folder.md", to: folder)
+        let toGone = try drop.alias("dangling.md", to: gone)
+        try FileManager.default.removeItem(at: gone)
+        let isAlias = try toMarkdown.resourceValues(forKeys: [.isAliasFileKey, .isRegularFileKey])
+        #expect(isAlias.isAliasFile == true && isAlias.isRegularFile == true, "the fixture is a real alias file")
+
+        #expect(DropPolicy.openableFiles([toMarkdown, unnamed, toText, toFolder, toGone]) == [toMarkdown, unnamed])
+        let target = markdown.resolvingSymlinksInPath().path
+        #expect(DropPolicy.filesToOpen([toMarkdown])?.map(\.path) == [target])
+        #expect(DropPolicy.filesToOpen([unnamed])?.map(\.path) == [target])
+        #expect(DropPolicy.filesToOpen([toText]) == nil)
+        #expect(DropPolicy.filesToOpen([toFolder]) == nil)
+        #expect(DropPolicy.filesToOpen([toGone]) == nil)
+    }
+
     /// A drop opens only if every item is an openable Markdown file and there are no more than
     /// `maximumFiles` of them; otherwise nothing at all is opened.
     @Test func aDropOpensAllOrNothing() throws {
@@ -182,13 +220,19 @@ private final class DropFolder {
 @MainActor private final class FakeDrag: NSObject, @MainActor NSDraggingInfo {
     let draggingPasteboard: NSPasteboard
     var draggingSourceOperationMask: NSDragOperation = [.copy, .generic, .link]
+    /// Each fake drag is a new drag, as AppKit numbers them.
+    let draggingSequenceNumber: Int
+    private static var nextSequence = 1
     var draggingFormation: NSDraggingFormation = .default
     var animatesToDestination = false
     var numberOfValidItemsForDrop = 0
     var springLoadingHighlight: NSSpringLoadingHighlight { .none }
 
-    init(_ pasteboard: NSPasteboard) {
+    init(_ pasteboard: NSPasteboard, mask: NSDragOperation = [.copy, .generic, .link]) {
         draggingPasteboard = pasteboard
+        draggingSourceOperationMask = mask
+        draggingSequenceNumber = Self.nextSequence
+        Self.nextSequence += 1
     }
 
     var draggingDestinationWindow: NSWindow? { nil }
@@ -196,7 +240,6 @@ private final class DropFolder {
     var draggedImageLocation: NSPoint { .zero }
     var draggedImage: NSImage? { nil }
     var draggingSource: Any? { nil }
-    var draggingSequenceNumber: Int { 1 }
     func slideDraggedImage(to screenPoint: NSPoint) {}
     func enumerateDraggingItems(options enumOpts: NSDraggingItemEnumerationOptions = [], for view: NSView?,
                                 classes classArray: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
@@ -230,6 +273,67 @@ private final class DropFolder {
         view.concludeDragOperation(info)
         #expect(dropped.map { $0.map(\.path) } == [[markdown.resolvingSymlinksInPath().path]])
         #expect(harness.links.isEmpty)
+    }
+
+    /// A drop is judged once per drag: further moves over the page answer from that, and a new drag
+    /// is judged again.
+    @Test func aDragIsJudgedOnce() async throws {
+        let harness = try await WebHarness.make()
+        defer { harness.close() }
+        let drop = try DropFolder()
+        defer { drop.cleanUp() }
+        let board = pasteboard(fileURLs: [try drop.file("a.md")])
+        defer { board.releaseGlobally() }
+        harness.page.onDropFiles = { _ in }
+        let view = harness.page.webView
+        let drops = harness.page.drops
+        let first = FakeDrag(board)
+        #expect(view.draggingEntered(first) == .copy)
+        #expect(view.draggingUpdated(first) == .copy)
+        #expect(view.draggingUpdated(first) == .copy)
+        #expect(drops.evaluations == 1)
+        view.draggingExited(first)
+        let second = FakeDrag(board)
+        #expect(view.draggingEntered(second) == .copy)
+        #expect(drops.evaluations == 2)
+        #expect(view.prepareForDragOperation(second))
+        #expect(view.performDragOperation(second))
+        #expect(drops.evaluations == 2)
+    }
+
+    /// Finder offers copy, a Command-drag offers move only, and some sources offer only "generic":
+    /// each is taken, answered with the first of copy, generic and move that the source allows, so
+    /// the system shows its usual badge. A source allowing none of them is refused.
+    /// Pairs of the source's mask and the answer, as raw values (`NSDragOperation`).
+    nonisolated static let masks: [(UInt, UInt)] = [
+        (NSDragOperation.copy.rawValue, NSDragOperation.copy.rawValue),
+        (NSDragOperation.generic.rawValue, NSDragOperation.generic.rawValue),
+        (NSDragOperation.move.rawValue, NSDragOperation.move.rawValue),
+        (NSDragOperation([.move, .generic]).rawValue, NSDragOperation.generic.rawValue),
+        (NSDragOperation([.copy, .move]).rawValue, NSDragOperation.copy.rawValue),
+        (NSDragOperation.link.rawValue, 0), (0, 0),
+    ]
+
+    @Test(arguments: PageDropTests.masks)
+    func theOperationFollowsWhatTheSourceAllows(maskValue: UInt, expectedValue: UInt) async throws {
+        let mask = NSDragOperation(rawValue: maskValue)
+        let expected = NSDragOperation(rawValue: expectedValue)
+        let harness = try await WebHarness.make()
+        defer { harness.close() }
+        let drop = try DropFolder()
+        defer { drop.cleanUp() }
+        let markdown = try drop.file("a.md")
+        var dropped: [[URL]] = []
+        harness.page.onDropFiles = { dropped.append($0) }
+        let board = pasteboard(fileURLs: [markdown])
+        defer { board.releaseGlobally() }
+        let info = FakeDrag(board, mask: mask)
+        let view = harness.page.webView
+        #expect(view.draggingEntered(info) == expected)
+        #expect(view.draggingUpdated(info) == expected)
+        #expect(view.prepareForDragOperation(info) == !expected.isEmpty)
+        #expect(view.performDragOperation(info) == !expected.isEmpty)
+        #expect(dropped.count == (expected.isEmpty ? 0 : 1))
     }
 
     /// Text, a web address, a non-Markdown file and a folder are refused with no drop highlight:

@@ -17,48 +17,6 @@ final class PageInputs: Sendable {
     }
 }
 
-/// How a document window opens other documents: the Open panel for the tab bar's +, and the
-/// document controller for what that panel chose and for files dropped on the page. Both are
-/// passed in, so a test shows no panel and opens nothing.
-@MainActor struct DocumentOpener {
-    /// Asks for files on `window` and calls back with those chosen (none if cancelled).
-    var presentOpenPanel: (NSWindow, @escaping @MainActor ([URL]) -> Void) -> Void
-    /// Opens `url` as a document, as File ▸ Open does, and calls back with its window (nil if it
-    /// could not be opened; the error has been shown by then).
-    var open: (URL, @escaping @MainActor (NSWindow?) -> Void) -> Void
-
-    /// The Open panel as a sheet and `NSDocumentController.shared`.
-    static let live = DocumentOpener(
-        presentOpenPanel: { window, done in
-            let panel = makeOpenPanel()
-            panel.beginSheetModal(for: window) { response in
-                MainActor.assumeIsolated { done(response == .OK ? panel.urls : []) }
-            }
-        },
-        open: { url, done in
-            // What File ▸ Open does with each file its panel returns (`openDocument(_:)`,
-            // `NSDocumentController.h`): the same reading, size limit, error alert and Open Recent
-            // entry, and a file already open comes forward.
-            NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { document, _, error in
-                MainActor.assumeIsolated {
-                    if let error { _ = NSDocumentController.shared.presentError(error) }
-                    done(document?.windowControllers.first?.window)
-                }
-            }
-        })
-
-    /// The Open panel for the tab bar's +, not yet shown: Markdown files (`UTTypeMarkdown`,
-    /// `UTCoreTypes.h`), several at once, no folders.
-    static func makeOpenPanel() -> NSOpenPanel {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.markdown]
-        panel.allowsMultipleSelection = true
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        return panel
-    }
-}
-
 /// One document window: the headings sidebar and the page, split; the toolbar; and the page,
 /// resource server and session behind them, all wired together.
 ///
@@ -810,20 +768,21 @@ extension DocumentWindowController {
         }
     }
 
+    /// A document this opened joins the group; one that was open already is only brought forward
+    /// (the document controller does that), wherever it is, and never moved into this group.
     private func openAsTab(_ url: URL) {
-        opener.open(url) { [weak self] opened in
-            guard let self, let window = self.window, let opened, opened !== window,
+        opener.open(url) { [weak self] opened, wasAlreadyOpen in
+            guard let self, !wasAlreadyOpen, let window = self.window, let opened, opened !== window,
                   !(window.tabbedWindows ?? []).contains(where: { $0 === opened })
             else { return }
-            window.addTabbedWindow(opened, ordered: .above)
-            opened.makeKeyAndOrderFront(nil)
+            self.opener.addTab(window, opened)
         }
     }
 
     /// Markdown files dropped on the page open as dropping them on the Dock icon does: each in its
     /// own window (a tab, if the reader prefers tabs), or brought forward if already open.
     private func openDropped(_ files: [URL]) {
-        for file in files { opener.open(file) { _ in } }
+        for file in files { opener.open(file) { _, _ in } }
     }
 
     /// Opens the file in the reader's editor, or the default application for plain text. A

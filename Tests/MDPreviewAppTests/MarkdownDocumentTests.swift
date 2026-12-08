@@ -28,8 +28,12 @@ import WebKit
     var openPanelChoice: [URL] = []
     /// The files handed to the document controller; nothing is really opened.
     private(set) var openedDocuments: [URL] = []
-    /// What the stand-in document controller answers each open with.
+    /// What the stand-in document controller answers each open with: the document's window, and
+    /// whether the document was open already.
     var openedWindow: NSWindow?
+    var openedWasAlreadyOpen = false
+    /// Each window put into a tab group: the group's window, then the new one. Nothing is moved.
+    private(set) var tabbed: [(group: NSWindow, added: NSWindow)] = []
 
     /// Records panels and opens instead of showing an Open panel or asking the document controller.
     var opener: DocumentOpener {
@@ -40,7 +44,10 @@ import WebKit
             },
             open: { [weak self] url, done in
                 self?.openedDocuments.append(url)
-                done(self?.openedWindow)
+                done(self?.openedWindow, self?.openedWasAlreadyOpen ?? false)
+            },
+            addTab: { [weak self] group, added in
+                self?.tabbed.append((group, added))
             })
     }
 
@@ -201,6 +208,8 @@ import WebKit
         defer { fixture.cleanUp() }
         let document = MarkdownDocument()
         #expect(!document.allowsDocumentSharing, "a document with no file is not offered")
+        var presented: [NSError] = []
+        document.presentShareError = { presented.append($0 as NSError) }
         var noFileResult: Bool?
         let unused = RecordingSharingService()
         document.share(with: unused) { noFileResult = $0 }
@@ -222,10 +231,19 @@ import WebKit
         #expect(earlier.calls == ["didShare"], "a delegate the service already had still hears")
         #expect(service.delegate === earlier, "the service's own delegate is given back")
 
+        #expect(presented.isEmpty)
+
+        // A failure is shown, as AppKit's own sharing shows it; a cancellation is not.
         let failing = RecordingSharingService()
-        failing.fails = true
+        failing.failure = CocoaError(.fileReadNoPermission)
         document.share(with: failing) { result = $0 }
         #expect(result == false)
+        #expect(presented.map(\.code) == [CocoaError.fileReadNoPermission.rawValue])
+        let cancelled = RecordingSharingService()
+        cancelled.failure = CocoaError(.userCancelled)
+        document.share(with: cancelled) { result = $0 }
+        #expect(result == false)
+        #expect(presented.count == 1)
     }
 
     @Test func neverReportsEdited() {
@@ -356,7 +374,8 @@ import WebKit
 /// result to its delegate at once.
 @MainActor final class RecordingSharingService: NSSharingService {
     private(set) var shared: [[Any]] = []
-    var fails = false
+    /// The error the share fails with; nil for success.
+    var failure: (any Error)?
 
     init() {
         super.init(title: "Test", image: NSImage(size: NSSize(width: 1, height: 1)), alternateImage: nil) {}
@@ -370,8 +389,8 @@ import WebKit
         nonisolated(unsafe) let service = self
         MainActor.assumeIsolated {
             service.shared.append(items)
-            if service.fails {
-                service.delegate?.sharingService?(service, didFailToShareItems: items, error: CocoaError(.userCancelled))
+            if let failure = service.failure {
+                service.delegate?.sharingService?(service, didFailToShareItems: items, error: failure)
             } else {
                 service.delegate?.sharingService?(service, didShareItems: items)
             }

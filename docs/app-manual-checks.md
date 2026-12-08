@@ -58,6 +58,9 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Select `other.md` and `images.md` in Finder and drag both onto a page → both open, each in its own window (or tab).
 - [ ] Drag the `mdp-checks` folder, then `folder.md`, then `notes.txt`, then `run-me.command`, onto a page → each time there is no drop highlight (the cursor shows no +), nothing opens, the page does not change, nothing is revealed in Finder and `RAN-THE-SCRIPT` does not appear.
 - [ ] Drag `other.md` and `notes.txt` together onto a page → refused whole: nothing opens.
+- [ ] Hold Command while dragging `other.md` from Finder onto a page (Finder offers a move) → it is taken with the system's usual badge and opens; `other.md` stays where it was in Finder.
+- [ ] In Finder, make an alias of `other.md` (File > Make Alias) and drag the alias onto a page → `other.md` itself opens (its title is `other.md`, its text shows). Make an alias of `notes.txt`, rename it `fake.md`, and drag it → refused, nothing opens.
+- [ ] Drag `other.md` onto the sidebar or the toolbar instead of the page → no drop highlight there and nothing opens (only the page takes drops).
 - [ ] Select some text in TextEdit and drag it onto a page, then drag a link from Safari's address bar onto a page → both are refused with no highlight; the page does not navigate and no text is inserted.
 - [ ] Drag a heading's text from the page out to TextEdit → the text arrives there, as before (dragging from the page is unchanged).
 - [ ] Drag `images.md` onto the mdPreview icon in the Dock again with a window already open → it still opens (or comes forward) as before.
@@ -69,7 +72,7 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 
 ## Windows, tabs and restoration
 
-- [ ] With two documents in one window as tabs, click the + at the end of the tab bar → the Open panel slides down as a sheet on that window and offers only Markdown files; choose `other.md` → it opens as a new tab in that window. Click + again and press Cancel → nothing opens. Click + and choose two files at once → both open as tabs in that window.
+- [ ] With two documents in one window as tabs, click the + at the end of the tab bar → the Open panel slides down as a sheet on that window and offers only Markdown files; choose `other.md` → it opens as a new tab in that window. Click + again and press Cancel → nothing opens. Click + and choose two files at once → both open as tabs in that window. With `live.md` open in a separate window, click + in another window and choose `live.md` → the `live.md` window comes forward where it is; it is not moved into this window's tabs.
 
 - [ ] With one document open, choose Window > Merge All Windows after opening a second → both show as tabs in one window, and each tab shows its own document.
 - [ ] Scroll `long.md` partway down, tick one task, then quit with Command-Q and open the app again → the windows come back (same tabs, same sizes and places), the document is at the same place, and the tick is still there.
@@ -157,6 +160,7 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 
 ## Menus and their enabled state
 
+- [ ] With a document in front, choose File > Share > Mail with Mail not set up (or any service that fails) → an alert says why the share failed; nothing fails silently. Cancelling a share shows no alert.
 - [ ] With a document in front, open File > Share → the macOS share menu lists services for the file (AirDrop, Mail, Messages and so on); choose Mail → the new message has the Markdown file attached, not a web page or an `mdpreview-app:` address. With only the Settings window in front, File > Share is greyed out or empty.
 - [ ] Open the File menu and hold Option → Reveal in Finder turns into Copy Path (⌥⇧⌘R); choose it, then paste into TextEdit → the full path of the document (for example `/Users/…/mdp-checks/other.md`), as plain text. Press ⌥⇧⌘R with the File menu closed → the same path is copied. Release Option → the item is Reveal in Finder again.
 - [ ] With a document in front and nothing yet ticked, open every menu → Reveal in Finder, Open in the editor, Export as PDF and Print are enabled; Undo Tick is greyed out until you tick something, then enabled; Find Next and Find Previous are greyed out while the Find field is empty and no app has shared a search (the find pasteboard is shared by every app, so after searching in Safari or TextEdit they are enabled); Load Remote Images is greyed out unless the document has blocked images; Next Heading is greyed out on the last heading and Previous Heading on the first; Save, Save As, Revert and Duplicate are absent or greyed out.

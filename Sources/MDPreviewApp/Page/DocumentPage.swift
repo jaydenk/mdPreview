@@ -78,6 +78,8 @@ public final class DocumentPage: NSObject, PageSink {
     /// The Markdown files dropped on the page (`DropPolicy.filesToOpen(on:)`), to be opened as
     /// documents. A drop of anything else never gets here, nor to WebKit.
     var onDropFiles: (([URL]) -> Void)?
+    /// Judges each drag over the page once (`PageWebView`).
+    let drops = DropEvaluator()
 
     static let openLinkItem = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierOpenLink")
     static let copyLinkItem = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierCopyLink")
@@ -771,26 +773,22 @@ private final class PageWebView: WKWebView {
     /// opened as documents, and everything else is refused with no drop highlight. Dragging from the
     /// page (the source side, `NSDraggingSource`) is untouched.
     private func operation(for info: any NSDraggingInfo) -> NSDragOperation {
-        guard info.draggingSourceOperationMask.contains(.copy),
-              DropPolicy.filesToOpen(on: info.draggingPasteboard) != nil
-        else { return [] }
-        return .copy
+        page?.drops.judge(info).operation ?? []
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { operation(for: sender) }
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { operation(for: sender) }
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) {}
-    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { operation(for: sender) == .copy }
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) { page?.drops.forget() }
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { !operation(for: sender).isEmpty }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        guard operation(for: sender) == .copy, let files = DropPolicy.filesToOpen(on: sender.draggingPasteboard),
-              let open = page?.onDropFiles
-        else { return false }
+        guard let page, let files = page.drops.judge(sender).files, let open = page.onDropFiles else { return false }
         open(files)
         return true
     }
 
-    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {}
+    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) { page?.drops.forget() }
+    override func draggingEnded(_ sender: any NSDraggingInfo) { page?.drops.forget() }
 
     /// WKWebView answers `centerSelectionInVisibleArea:` itself, but validates it through its web
     /// content process, so the item is disabled until that answer arrives and a first Command-J

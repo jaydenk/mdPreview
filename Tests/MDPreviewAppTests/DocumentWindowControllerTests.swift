@@ -92,6 +92,39 @@ import WebKit
         #expect(fixture.openedDocuments == [first, second])
     }
 
+    /// A document the + newly opened joins this window's tab group; one already open elsewhere is
+    /// only brought forward (by the document controller), never moved into this group.
+    @Test func newWindowForTabTabsOnlyANewlyOpenedDocument() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let window = try #require(controller.window)
+        // Never shown: the stand-in tabbing records it and moves nothing.
+        let other = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled],
+                             backing: .buffered, defer: true)
+        other.isReleasedWhenClosed = false
+        fixture.openPanelChoice = [fixture.folder.appending(path: "other.md")]
+        fixture.openedWindow = other
+
+        fixture.openedWasAlreadyOpen = true
+        controller.newWindowForTab(nil)
+        #expect(fixture.tabbed.isEmpty)
+
+        fixture.openedWasAlreadyOpen = false
+        controller.newWindowForTab(nil)
+        #expect(fixture.tabbed.count == 1)
+        #expect(fixture.tabbed.first?.group === window)
+        #expect(fixture.tabbed.first?.added === other)
+
+        // A file that could not be opened, or this window's own document, is not tabbed.
+        fixture.openedWindow = nil
+        controller.newWindowForTab(nil)
+        fixture.openedWindow = window
+        controller.newWindowForTab(nil)
+        #expect(fixture.tabbed.count == 1)
+    }
+
     /// The live panel takes Markdown files only, several at once, and no folders.
     @Test func theTabOpenPanelTakesMarkdownFiles() throws {
         let panel = DocumentOpener.makeOpenPanel()

@@ -114,6 +114,7 @@ public final class MarkdownDocument: MDPDocumentBase {
             url: url, loaded: loadedDocument, services: services,
             findPasteboard: DocumentWindowController.liveFindPasteboard, announce: DocumentPage.liveAnnounce,
             opener: .live))
+        presentShareError = { [weak self] error in self?.presentOnWindow(error) }
     }
 
     /// `NSDocument` sets this when the file is moved or renamed while open (possibly off the main
@@ -145,6 +146,12 @@ public final class MarkdownDocument: MDPDocumentBase {
     /// The relay for the share in progress; the service holds its delegate weakly.
     private var shareRelay: ShareRelay?
 
+    /// Shows why a share failed, as AppKit's own sharing does. In the app it is the document's
+    /// usual error presentation (`presentOnWindow(_:)`), set when its window is made; until then,
+    /// and in tests, which replace it with a recorder, it shows nothing, so no alert ever appears
+    /// from a test.
+    var presentShareError: @MainActor (any Error) -> Void = { _ in }
+
     /// Shares the document's file (its file URL, the only item) with `sharingService`, which is what
     /// AppKit's own version does, but without its first step of saving the document (autosaving or
     /// a save panel): mdPreview never saves, and the file on disk is the document. It is never the
@@ -159,14 +166,30 @@ public final class MarkdownDocument: MDPDocumentBase {
         }
         let previous = sharingService.delegate
         let relay = ShareRelay(forwardingTo: previous)
-        relay.onFinish = { [weak self, weak sharingService] success in
+        relay.onFinish = { [weak self, weak sharingService] error in
             sharingService?.delegate = previous
             self?.shareRelay = nil
-            completionHandler?(success)
+            if let error, !Self.isCancellation(error) { self?.presentShareError(error) }
+            completionHandler?(error == nil)
         }
         shareRelay = relay
         sharingService.delegate = relay
         sharingService.perform(withItems: [url])
+    }
+
+    /// Whether `error` only says the reader cancelled, which is never shown.
+    private static func isCancellation(_ error: any Error) -> Bool {
+        let error = error as NSError
+        return error.domain == NSCocoaErrorDomain && error.code == CocoaError.userCancelled.rawValue
+    }
+
+    /// The live way to show a share error: as a sheet on the document's window, else app-modal.
+    private func presentOnWindow(_ error: any Error) {
+        if let window = windowForSheet {
+            presentError(error, modalFor: window, delegate: nil, didPresent: nil, contextInfo: nil)
+        } else {
+            _ = presentError(error)
+        }
     }
 
     // MARK: - Never edited
@@ -249,7 +272,8 @@ public final class MarkdownDocument: MDPDocumentBase {
     /// Set once, in `init`; read by the runtime's `responds(to:)` and `forwardingTarget(for:)`,
     /// which are not main-actor isolated, so it is not isolated either.
     nonisolated(unsafe) private weak var forwardee: (any NSSharingServiceDelegate)?
-    var onFinish: ((Bool) -> Void)?
+    /// Called once with nil when the share succeeded, or the error it failed with.
+    var onFinish: (((any Error)?) -> Void)?
 
     init(forwardingTo forwardee: (any NSSharingServiceDelegate)?) {
         self.forwardee = forwardee
@@ -263,17 +287,17 @@ public final class MarkdownDocument: MDPDocumentBase {
 
     func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) {
         forwardee?.sharingService?(sharingService, didShareItems: items)
-        finish(true)
+        finish(nil)
     }
 
     func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: any Error) {
         forwardee?.sharingService?(sharingService, didFailToShareItems: items, error: error)
-        finish(false)
+        finish(error)
     }
 
-    private func finish(_ success: Bool) {
+    private func finish(_ error: (any Error)?) {
         let onFinish = onFinish
         self.onFinish = nil
-        onFinish?(success)
+        onFinish?(error)
     }
 }
