@@ -149,9 +149,13 @@ final class PageInputs: Sendable {
 
     // MARK: - Page and session
 
-    /// The theme a choice is shown as: the default while the chosen one cannot be loaded.
-    private static func themeResolver(_ themes: ThemeCatalog) -> (String) -> String {
-        { themes.resolve(id: $0).theme.id }
+    /// The theme a choice is shown as (the default while the chosen one cannot be loaded), with the
+    /// revision of its stylesheet, which changes when its file is edited.
+    private static func themeResolver(_ themes: ThemeCatalog) -> (String) -> (id: String, revision: String) {
+        { id in
+            let theme = themes.resolve(id: id).theme
+            return (theme.id, themes.revision(of: theme))
+        }
     }
 
     private static func makeServer(inputs: PageInputs, themes: ThemeCatalog) -> ResourceServer {

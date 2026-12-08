@@ -152,10 +152,18 @@
         return best;
     };
 
+    /**
+     * The scroll position the page last put itself at. A scroll event finding the page anywhere else
+     * comes from a scroll the page did not make: the reader's (or the app's, on the reader's behalf).
+     */
+    let placedY = 0;
+    const notePlaced = () => { placedY = window.scrollY; };
+
     /** Scrolls so `element`'s top sits `offset` points above the top of the view. */
     const placeAt = (element, offset) => {
         const delta = element.getBoundingClientRect().top + offset;
         if (delta !== 0) window.scrollTo({ left: window.scrollX, top: window.scrollY + delta, behavior: 'instant' });
+        notePlaced();
     };
 
     // ---------- The place to keep while the theme loads ----------
@@ -163,10 +171,14 @@
     // The theme stylesheet loads asynchronously. Until it has, the page is laid out with base.css's
     // fallbacks, and it reflows when the sheet arrives (or, if it fails, when the previous theme's
     // sheet is dropped). So whatever place the page means to show while a theme is loading is
-    // remembered, kept in step with patches, and placed again once the link's load or error fires.
+    // remembered, kept in step with patches and with the reader's own scrolling, and placed again
+    // once the link's load or error fires, or after two seconds if neither does: a sheet that never
+    // arrives must not hold the place for ever, pulling the page back to it on every patch.
     // A place is `{ element, line, offset }` (element may be null) or `{ heading, index }`.
+    const themeWaitLimit = 2000;
     let themeLoading = false;
     let intended = null;
+    let themeTimer = null;
 
     /** Places `place` now. */
     const placeIntended = (place) => {
@@ -174,6 +186,7 @@
             const heading = place.heading.isConnected
                 ? place.heading : findInChunks(firstHeadings, 'data-h', place.index);
             if (heading) heading.scrollIntoView({ block: 'start', behavior: 'instant' });
+            notePlaced();
             return;
         }
         const element = place.element && place.element.isConnected ? place.element : elementForLine(place.line);
@@ -188,6 +201,8 @@
     const themeSettled = () => {
         if (!themeLoading) return;
         themeLoading = false;
+        clearTimeout(themeTimer);
+        themeTimer = null;
         const place = intended;
         intended = null;
         if (place) placeIntended(place);
@@ -227,8 +242,12 @@
 
     // Scroll events are dispatched at most once per rendering update, so a report per event is at
     // most one per frame; no frame callback is needed, which also keeps reports flowing while the
-    // page is not on screen and frames are not produced.
-    window.addEventListener('scroll', reportScroll, { passive: true });
+    // page is not on screen and frames are not produced. A scroll the page did not make while a
+    // theme loads is the reader moving on: that becomes the place to show once it has loaded.
+    window.addEventListener('scroll', () => {
+        if (themeLoading && Math.abs(window.scrollY - placedY) >= 1) intended = anchorAtTop();
+        reportScroll();
+    }, { passive: true });
 
     // ---------- Stops and focus ----------
 
@@ -415,6 +434,7 @@
         firstHeadings = patch.firstHeadings.slice();
         headingElements = Array.from(docElement.querySelectorAll('[data-h]'));
 
+        notePlaced();
         if (anchor) {
             // An element in a kept chunk is the same element, whatever its line is now; one in a
             // removed chunk is replaced by what now stands at its line, since the chunks before the
@@ -454,22 +474,29 @@
         const heading = findInChunks(firstHeadings, 'data-h', index);
         if (heading) {
             heading.scrollIntoView({ block: 'start', behavior: 'instant' });
+            notePlaced();
             rememberWhileThemeLoads({ heading, index });
         }
         reportScroll();
     };
 
     /**
-     * Swaps the theme stylesheet. The place at the top now is kept until the new sheet has loaded
-     * or failed; a switch made while another is still loading keeps the place already kept.
+     * Swaps the theme stylesheet. `revision` changes when a user theme's file is edited, so the
+     * edited sheet has a new address and is fetched again. The place at the top now is kept until
+     * the new sheet has loaded or failed, or for two seconds; a switch made while another is still
+     * loading keeps the place already kept, and waits two seconds from now.
      */
-    const setTheme = (id) => {
-        const href = 'theme.css?id=' + encodeURIComponent(String(id));
+    const setTheme = (id, revision) => {
+        const href = 'theme.css?id=' + encodeURIComponent(String(id))
+            + '&rev=' + encodeURIComponent(revision === undefined ? '' : String(revision));
         if (themeLink.getAttribute('href') === href) return;
         if (!themeLoading) {
             themeLoading = true;
             intended = anchorAtTop();
+            notePlaced();
         }
+        clearTimeout(themeTimer);
+        themeTimer = setTimeout(themeSettled, themeWaitLimit);
         themeLink.setAttribute('href', href);
     };
 
@@ -495,8 +522,10 @@
         },
         setRemoteImageNotice(count) {
             const n = Number.isSafeInteger(count) ? count : 0;
-            remoteText.textContent = 'This document has ' + n
-                + ' remote image(s). Loading them tells their hosts you opened it.';
+            remoteText.textContent = n === 1
+                ? 'This document has 1 remote image. Loading it tells its host you opened the document.'
+                : 'This document has ' + n
+                    + ' remote images. Loading them tells their hosts you opened the document.';
             remoteBar.hidden = n <= 0;
         },
     };

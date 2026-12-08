@@ -16,7 +16,7 @@ import Testing
         case checked(task: Int, Bool)
         case scroll(SavedPosition)
         case heading(Int)
-        case theme(String)
+        case theme(String, revision: String = "")
         case notice(String)
         case remoteImages(Int)
     }
@@ -71,7 +71,7 @@ import Testing
 
     func scroll(to position: SavedPosition) { record(.scroll(position)) }
     func scrollToHeading(_ index: Int) { record(.heading(index)) }
-    func setTheme(id: String) { record(.theme(id)) }
+    func setTheme(id: String, revision: String) { record(.theme(id, revision: revision)) }
     func showNotice(_ text: String) { record(.notice(text)) }
     func setRemoteImageNotice(count: Int) { record(.remoteImages(count)) }
 
@@ -152,8 +152,9 @@ private final class HighlightCalls: Sendable {
     /// Runs straight after a successful tick, before the session reads the file back.
     var afterToggle: (() -> Void)?
     private(set) var changes = 0
-    /// What a chosen theme resolves to; a test changes it to stand for a theme file going or returning.
-    var resolveTheme: (String) -> String = { $0 }
+    /// What a chosen theme resolves to, and its revision; a test changes it to stand for a theme file
+    /// going, returning or being edited.
+    var resolveTheme: (String) -> (id: String, revision: String) = { ($0, "") }
 
     init(_ bytes: Data, name: String = "doc.md", highlighter: Highlighter = sharedHighlighter,
          documentByteLimit: Int = HighlightCache.maximumDocumentBytes, highlightTimeout: Duration = .seconds(30),
@@ -929,7 +930,7 @@ private let tasksText = """
         let harness = try Harness("# Title\n")
         defer { harness.cleanUp() }
         var available = true
-        harness.resolveTheme = { available ? $0 : AppSettings.defaultThemeID }
+        harness.resolveTheme = { (available ? $0 : AppSettings.defaultThemeID, "") }
         harness.settings.themeID = "user:night.css"
         harness.open()
         #expect(harness.page.events.contains(.theme("user:night.css")))
@@ -947,6 +948,26 @@ private let tasksText = """
         available = true
         harness.session.refreshTheme()
         #expect(harness.page.events[mark...] == [.theme("user:night.css")])
+    }
+
+    @Test func refreshThemeResendsWhenOnlyTheRevisionChanged() async throws {
+        let harness = try Harness("# Title\n")
+        defer { harness.cleanUp() }
+        var revision = "1000.0-34"
+        harness.resolveTheme = { ($0, revision) }
+        harness.settings.themeID = "user:night.css"
+        harness.open()
+        #expect(harness.page.events.contains(.theme("user:night.css", revision: "1000.0-34")))
+
+        // The theme's file is edited in another app: the same theme, a new revision.
+        let mark = harness.page.mark
+        revision = "1060.0-61"
+        harness.session.refreshTheme()
+        #expect(harness.page.events[mark...] == [.theme("user:night.css", revision: "1060.0-61")])
+        harness.session.refreshTheme()
+        #expect(harness.page.events.count == mark + 1, "nothing is sent while nothing changes")
+        let ids = harness.page.events.compactMap { if case .theme(let id, _) = $0 { id } else { nil } }
+        #expect(ids == ["user:night.css", "user:night.css"])
     }
 
     @Test func settingsOfAnotherInstanceAreIgnored() async throws {

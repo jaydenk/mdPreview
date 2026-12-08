@@ -76,7 +76,7 @@ import WebKit
         do {
             let h = try await WebHarness.make()
             try await h.render(Self.blocks(["# Title", "- [ ] t"]))
-            h.page.setTheme(id: "x")
+            h.page.setTheme(id: "x", revision: "")
             _ = try await h.js("return 1")
             released = h.page
             view = h.page.webView
@@ -691,6 +691,60 @@ import WebKit
         }
     }
 
+    @Test func aThemeLoadThatNeverSettlesStopsHoldingThePlaceAfterTwoSeconds() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.themeDocument)
+            let start = h.messages.count
+            // The harness never answers this stylesheet: no load or error event will come.
+            let began = try await h.jsDouble("mdp.setTheme('held forever', ''); return performance.now();")
+            // The page stops waiting by itself and reports where it stands. The test waits for that
+            // report, not for a fixed time.
+            try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
+            let waited = try await h.jsDouble("return performance.now()") - began
+            #expect(waited >= 1950, "stopped waiting after \(waited) ms")
+            // The reader scrolls and, in the same turn, the file changes: the reload keeps the
+            // reader's place, not the one held when the theme was chosen.
+            let apply = try h.applyStatement(Self.blocks(Self.paragraphs(600) + ["Appended"]), revision: 1)
+            try await h.js("""
+                const p = \(Self.paragraph("Paragraph 300"));
+                scrollTo(0, p.getBoundingClientRect().top + scrollY + 4);
+                \(apply)
+                """)
+            #expect(abs(try await topOfParagraph(h, 300) + 4) <= 1)
+        }
+    }
+
+    @Test func aScrollWhileTheThemeLoadsIsKept() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.themeDocument)
+            h.page.scroll(to: SavedPosition(line: 601, offset: 4))
+            #expect(abs(try await topOfParagraph(h, 300) + 4) <= 1)
+            // The stylesheet is held back until the test lets it through.
+            try await h.js("mdp.setTheme('held', '')")
+            // The reader scrolls on to paragraph 400 (line 801) while it is still on its way.
+            let start = h.messages.count
+            try await h.js("""
+                const p = \(Self.paragraph("Paragraph 400"));
+                scrollTo(0, p.getBoundingClientRect().top + scrollY + 4);
+                """)
+            try await h.nextMessage(from: start) {
+                if case .scroll(let position, _) = $0 { position.line == 801 } else { false }
+            }
+            try await h.js("""
+                \(WebHarness.themeSettled)
+                window.mdpTestSettled = settled;
+                """)
+            h.heldThemes.open()
+            let fontSize = try await h.jsString("""
+                await window.mdpTestSettled;
+                return getComputedStyle(\(Self.paragraph("Paragraph 400"))).fontSize;
+                """)
+            // The theme really did reflow the page, and the reader's paragraph is still at the top.
+            #expect(fontSize == "26px")
+            #expect(abs(try await topOfParagraph(h, 400) + 4) <= 1)
+        }
+    }
+
     // MARK: Hostile content
 
     /// Waits until every image under the document has loaded or failed, then two timer turns.
@@ -735,9 +789,9 @@ import WebKit
                 }
                 """)
             h.page.showNotice("Still works")
-            h.page.setTheme(id: "after")
+            h.page.setTheme(id: "after", revision: "")
             #expect(try await h.jsString("return document.querySelector('body > #mdp-notice').textContent") == "Still works")
-            #expect(try await h.jsString("return document.querySelector('head > #mdp-theme').getAttribute('href')") == "theme.css?id=after")
+            #expect(try await h.jsString("return document.querySelector('head > #mdp-theme').getAttribute('href')") == "theme.css?id=after&rev=")
             try await h.render(Self.blocks(["# Replaced"]))
             #expect(try await h.jsString("return document.querySelector('body > #doc').textContent") == "Replaced")
         }
@@ -881,9 +935,9 @@ import WebKit
 
     @Test func setThemeSwapsTheStylesheet() async throws {
         try await Self.withPage { h in
-            h.page.setTheme(id: "my theme&co")
+            h.page.setTheme(id: "my theme&co", revision: "1765.25-120")
             #expect(try await h.jsString("return document.getElementById('mdp-theme').getAttribute('href')")
-                == "theme.css?id=my%20theme%26co")
+                == "theme.css?id=my%20theme%26co&rev=1765.25-120")
             let value = try await h.jsString("""
                 const link = document.getElementById('mdp-theme');
                 if (!link.sheet) await new Promise(r => { link.addEventListener('load', r); link.addEventListener('error', r); });
@@ -912,7 +966,7 @@ import WebKit
             h.page.setRemoteImageNotice(count: 3)
             #expect(try await h.jsBool("return !document.getElementById('mdp-remote-images').hidden"))
             #expect(try await h.jsString("return document.querySelector('#mdp-remote-images span').textContent")
-                == "This document has 3 remote image(s). Loading them tells their hosts you opened it.")
+                == "This document has 3 remote images. Loading them tells their hosts you opened the document.")
             #expect(try await h.jsString("return document.querySelector('#mdp-remote-images button').textContent")
                 == "Load Remote Images")
             let start = h.messages.count
@@ -923,20 +977,58 @@ import WebKit
         }
     }
 
+    @Test func remoteImageNoticeWordsOneAndMany() async throws {
+        try await Self.withPage { h in
+            let text = "return document.querySelector('#mdp-remote-images span').textContent"
+            h.page.setRemoteImageNotice(count: 1)
+            let one = try await h.jsString(text)
+            #expect(one == "This document has 1 remote image. Loading it tells its host you opened the document.")
+            h.page.setRemoteImageNotice(count: 3)
+            let many = try await h.jsString(text)
+            #expect(many == "This document has 3 remote images. Loading them tells their hosts you opened the document.")
+            #expect(!one.contains("image(s)") && !many.contains("image(s)"))
+        }
+    }
+
+    /// The server answers no-store, so a new address is all an edited theme needs to be fetched again.
+    @Test func aNewRevisionOfTheSameThemeIsANewAddress() async throws {
+        try await Self.withPage { h in
+            // Sets the theme and returns the new address, waiting for the sheet only if the address
+            // changed (an unchanged one loads nothing, so nothing would settle).
+            func setTheme(_ revision: String) async throws -> String {
+                try await h.jsString("""
+                    \(WebHarness.themeSettled)
+                    const before = themeLink.getAttribute('href');
+                    mdp.setTheme('night', \(WebHarness.quoted(revision)));
+                    const after = themeLink.getAttribute('href');
+                    if (after !== before) await settled;
+                    return after;
+                    """)
+            }
+            let first = try await setTheme("1-10")
+            #expect(first == "theme.css?id=night&rev=1-10")
+            let second = try await setTheme("2-12")
+            #expect(second == "theme.css?id=night&rev=2-12")
+            let shown = try await h.jsString(
+                "return getComputedStyle(document.documentElement).getPropertyValue('--mdp-test-theme')")
+            #expect(shown.contains("night"))
+        }
+    }
+
     @Test func callsBeforeReadyAreDeliveredInOrder() async throws {
         let h = try await WebHarness.make(load: false)
         defer { h.close() }
         let document = MarkdownParser.parse(Data(Self.blocks(["# One", "- [ ] t"]).utf8))
         let chunks = HTMLRenderer.render(document, options: h.renderOptions()).chunks
-        h.page.setTheme(id: "first")
+        h.page.setTheme(id: "first", revision: "")
         h.page.apply(try #require(PagePatch.between([], chunks)))
         h.page.setChecked(task: 0, true)
         h.page.showNotice("first")
-        h.page.setTheme(id: "second")
+        h.page.setTheme(id: "second", revision: "")
         h.page.showNotice("second")
         h.page.load()
         try await h.nextMessage(from: 0) { $0 == .ready }
-        #expect(try await h.jsString("return document.getElementById('mdp-theme').getAttribute('href')") == "theme.css?id=second")
+        #expect(try await h.jsString("return document.getElementById('mdp-theme').getAttribute('href')") == "theme.css?id=second&rev=")
         #expect(try await h.jsString("return document.getElementById('mdp-notice').textContent") == "second")
         #expect(try await h.jsBool("return document.querySelector('#doc input').checked"))
         #expect(try await h.jsInt("return document.querySelectorAll('#doc > section').length") == 2)

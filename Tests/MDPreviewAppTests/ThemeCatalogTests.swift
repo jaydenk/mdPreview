@@ -601,4 +601,35 @@ private func bundledText(_ name: String, in folder: String) throws -> String {
         let theme = try #require(ThemeCatalog(userFolder: folder.url).themes().last)
         #expect(theme.name == "<b>Bold</b> & \"Co\"")
     }
+
+    // MARK: Revisions
+
+    @Test func editingTheChosenUserThemeChangesItsRevision() throws {
+        let folder = try TemporaryFolder()
+        let file = try folder.write("night.css", minimalTheme)
+        let catalog = ThemeCatalog(userFolder: folder.url)
+        let theme = catalog.resolve(id: "user:night.css").theme
+        let first = catalog.revision(of: theme)
+        #expect(!first.isEmpty)
+        #expect(catalog.revision(of: theme) == first, "unchanged while the file is unchanged")
+
+        // An edit that changes the size.
+        try folder.write("night.css", minimalTheme + ":root { --mdp-color-link: #00f; }\n")
+        let second = catalog.revision(of: theme)
+        #expect(second != first)
+
+        // An edit of the same size, saved later.
+        try folder.write("night.css", minimalTheme.replacingOccurrences(of: "#222", with: "#333")
+            + ":root { --mdp-color-link: #00f; }\n")
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSinceNow: 60)], ofItemAtPath: file.path)
+        #expect(catalog.revision(of: theme) != second)
+    }
+
+    @Test func builtInThemesHaveNoRevision() {
+        let catalog = ThemeCatalog(userFolder: URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)"))
+        for theme in catalog.themes() {
+            #expect(catalog.revision(of: theme) == "", "\(theme.id)")
+        }
+    }
 }

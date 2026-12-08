@@ -72,6 +72,21 @@ public struct ThemeCatalog: Sendable {
         return nil
     }
 
+    /// What changes when `theme`'s stylesheet is edited: "" for a built-in theme (it only changes
+    /// with the app), and the modification time and size of a user theme's file ("" if it cannot be
+    /// read). The page puts it in the stylesheet's address, so an edited theme is fetched again.
+    public func revision(of theme: Theme) -> String {
+        guard theme.id.hasPrefix(Self.userPrefix) else { return "" }
+        let fileName = String(theme.id.dropFirst(Self.userPrefix.count))
+        guard !fileName.isEmpty, !fileName.contains("/") else { return "" }
+        let path = userFolder.appending(path: fileName, directoryHint: .notDirectory).path
+        // stat follows a symbolic link, as reading the theme does, so an edit to its target counts.
+        var status = stat()
+        guard stat(path, &status) == 0 else { return "" }
+        let modified = status.st_mtimespec
+        return "\(modified.tv_sec).\(modified.tv_nsec)-\(status.st_size)"
+    }
+
     public func ensureUserFolderExists() throws {
         try FileManager.default.createDirectory(at: userFolder, withIntermediateDirectories: true)
     }

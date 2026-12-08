@@ -208,8 +208,8 @@ public final class DocumentPage: NSObject, PageSink {
         call("mdp.scrollToHeading(index)", ["index": index])
     }
 
-    public func setTheme(id: String) {
-        call("mdp.setTheme(id)", ["id": id])
+    public func setTheme(id: String, revision: String) {
+        call("mdp.setTheme(id, revision)", ["id": id, "revision": revision])
     }
 
     public func showNotice(_ text: String) {

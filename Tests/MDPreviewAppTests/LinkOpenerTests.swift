@@ -152,7 +152,7 @@ extension LinkOpenerTests {
     func setChecked(task: Int, _ isChecked: Bool) {}
     func scroll(to position: SavedPosition) {}
     func scrollToHeading(_ index: Int) { headings.append(index) }
-    func setTheme(id: String) {}
+    func setTheme(id: String, revision: String) {}
     func showNotice(_ text: String) {}
     func setRemoteImageNotice(count: Int) {}
 }

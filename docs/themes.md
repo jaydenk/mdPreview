@@ -21,7 +21,8 @@ A file is used when it:
 - sets at least one `--mdp-` variable.
 
 Any other `.css` file is left out of the theme menu and Settings. If the theme you chose stops loading (deleted,
-broken, too large), mdPreview shows the System theme instead and tells you.
+broken, too large), mdPreview shows the System theme instead and tells you. If you edit the theme you
+chose, the page shows the edit when you next switch to mdPreview's window.
 
 A variable your theme does not set keeps its built-in value, which is the System theme's light
 colour. That suits a light theme that changes a few things. A dark theme has to set every colour

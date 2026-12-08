@@ -214,7 +214,7 @@ A file that cannot be opened gets an alert saying why and what to try (a file ov
 
 ### Themes
 
-There are four built-in themes (System, GitHub, Reading and High Contrast). Switching theme keeps the paragraph at the top of the window where it was, and a document reopens at the place it was left (saved as you scroll and when the app quits), laid out in the current theme. Your own are CSS files in `~/Library/Application Support/mdPreview/Themes/`; View > Theme > Open Themes Folder opens it. `docs/themes.md` describes the file format and every variable.
+There are four built-in themes (System, GitHub, Reading and High Contrast). Switching theme keeps the paragraph at the top of the window where it was, and a document reopens at the place it was left (saved as you scroll and when the app quits), laid out in the current theme. Your own are CSS files in `~/Library/Application Support/mdPreview/Themes/`; View > Theme > Open Themes Folder opens it. Edit the theme you have chosen in another app and the page shows the edit when you switch back to mdPreview. `docs/themes.md` describes the file format and every variable.
 
 ### Ticking and Undo
 

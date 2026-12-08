@@ -125,12 +125,13 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Choose View > Theme > Open Themes Folder, then save a `.css` file there that starts with a `/* @name My Theme */` comment and sets `--mdp-color-background` and `--mdp-color-text` (see `docs/themes.md`), and open the Theme menu → the new theme is listed after the built-in ones, and choosing it applies it.
 - [ ] Put a broken theme in the folder (a `.css` file with no `--mdp-` variable) → it does not appear in the Theme menu or in Settings.
 - [ ] Choose your good user theme, then switch to Finder, delete its file there, and switch back to mdPreview → the page uses the System theme, and a notice says the theme could not be loaded. (The app looks for the theme again when its window becomes active or the setting changes, so the switch back is what shows it.)
+- [ ] Choose your good user theme, then change one of its colours in another app (TextEdit will do), save, and switch back to mdPreview → the page shows the edit, keeping the paragraph at the top where it was.
 - [ ] Open Settings > Theme → the same list is shown, and choosing one changes every open window.
 - [ ] Look at the title bar for a dark-only theme while the Mac is in Light → the title bar is dark to match.
 
 ## Remote images
 
-- [ ] Open `images.md` with remote images off (the default) → the image is not loaded, a bar says the document has 1 remote image, and no request is made.
+- [ ] Open `images.md` with remote images off (the default) → the image is not loaded, a bar says "This document has 1 remote image. Loading it tells its host you opened the document.", and no request is made.
 - [ ] Press Load Remote Images in the bar → the image loads (or a broken-image mark or its alternative text if the host has no such image or cannot be reached), and the bar disappears. Closing and reopening the document puts the bar back.
 - [ ] Turn on Settings > Always load remote images → `images.md` loads its image on opening, and there is no bar.
 - [ ] Choose View > Load Remote Images with the setting off → it loads them for the front document only.
