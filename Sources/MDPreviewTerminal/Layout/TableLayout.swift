@@ -64,12 +64,12 @@ enum TableLayout {
     ///
     /// `rows` are the table's `tableRow` blocks. Rows with fewer cells than the table has
     /// columns are padded with empty cells. Header rows are bold and separated from the body by
-    /// a rule; a table with no body rows has no rule. `marksStrikethrough` is
-    /// `LayoutOptions.marksStrikethrough`.
+    /// a rule; a table with no body rows has no rule. `options` is passed to the cells'
+    /// inline layout; its width is not used.
     static func layOut(
-        _ rows: [Block], alignments: [ColumnAlignment], available: Int, marksStrikethrough: Bool
+        _ rows: [Block], alignments: [ColumnAlignment], available: Int, options: LayoutOptions
     ) -> LaidOutTable {
-        let parsed = rows.compactMap { ParsedRow($0, marksStrikethrough: marksStrikethrough) }
+        let parsed = rows.compactMap { ParsedRow($0, options: options) }
         let columnCount = max(alignments.count, parsed.map(\.cells.count).max() ?? 0)
         guard columnCount > 0, let first = parsed.first, let last = parsed.last else {
             return LaidOutTable(lines: [], scrollsSideways: false)
@@ -113,14 +113,14 @@ enum TableLayout {
         var line: Int
         var cells: [[[StyledCharacter]]]
 
-        init?(_ block: Block, marksStrikethrough: Bool) {
+        init?(_ block: Block, options: LayoutOptions) {
             guard case .tableRow(let isHeader) = block.kind else { return nil }
             self.isHeader = isHeader
             line = block.line
             let style = isHeader ? Palette.tableHeader : .plain
             cells = block.children.compactMap { cell in
                 guard case .tableCell(let content) = cell.kind else { return nil }
-                return InlineLayout.rows(content, style: style, marksStrikethrough: marksStrikethrough)
+                return InlineLayout.rows(content, style: style, options: options)
             }
         }
     }

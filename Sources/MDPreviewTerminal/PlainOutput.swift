@@ -34,6 +34,21 @@ enum PlainOutput {
         return .complete
     }
 
+    /// The printed link list: `Links:`, then one `  [n] address` line per address, numbered
+    /// from 1. Control and bidirectional characters (`ControlCharacters`) become U+FFFD, although
+    /// `LinkResolver` lets none through.
+    static func linkList(_ destinations: [String]) -> String {
+        var output = "Links:\n"
+        for (index, destination) in destinations.enumerated() {
+            var scalars = String.UnicodeScalarView()
+            for scalar in destination.unicodeScalars {
+                scalars.append(ControlCharacters.contains(scalar) ? "\u{FFFD}" : scalar)
+            }
+            output += "  [\(index + 1)] \(String(scalars))\n"
+        }
+        return output
+    }
+
     private static func waitUntilWritable(_ descriptor: Int32) {
         var request = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
         while poll(&request, 1, -1) < 0 && errno == EINTR {}
@@ -56,7 +71,10 @@ private let defaultWidth = 80
 ///   when `environment` forces it (`CLICOLOR_FORCE`). With colour come attributes and
 ///   hyperlinks, and the function waits for the highlighting of each code block, in document
 ///   order; a block that cannot be highlighted is printed plain.
-/// - Without colour the text is plain, so struck-through text keeps its `~~` marks.
+/// - Without colour the text is plain, so struck-through text keeps its `~~` marks, and each link
+///   or image is followed by a number, `text[1]` (one number per address, in document order),
+///   with the addresses listed after a blank line and `Links:`, as `lynx -dump` does, so they are
+///   not lost. The numbers are part of the layout, so lines still fit the width.
 /// - A table too wide for the width is printed whole, so a line can exceed `width`.
 ///
 /// On failure the output is empty, the status is the failure's (66, or 64 for empty implied
@@ -66,14 +84,21 @@ func renderPlain(
     typedPath: String? = nil
 ) async -> (output: String, status: Int32, error: String?) {
     let document: Document
+    let file: URL?
     switch openInput(input, standardInput: standardInput, typedPath: typedPath) {
-    case .success(let opened): document = opened.document
+    case .success(let opened): (document, file) = (opened.document, opened.file)
     case .failure(let failure): return ("", failure.status, failure.message)
     }
 
     let usesColour = ColourPolicy.usesColour(colour, environment: environment, outputIsTerminal: false)
     let contentWidth = max(1, (width ?? defaultWidth) - LayoutOptions.gutterWidth)
-    let options = LayoutOptions(width: contentWidth, marksStrikethrough: !usesColour)
+    var options = LayoutOptions(width: contentWidth, marksStrikethrough: !usesColour, documentURL: file)
+    // Hyperlinks come with colour; without them each link is numbered and listed at the end.
+    let destinations = usesColour ? [] : LinkResolver.destinations(
+        in: document, documentURL: file, workingDirectory: options.workingDirectory)
+    if !usesColour {
+        options.linkNumbers = Dictionary(uniqueKeysWithValues: destinations.enumerated().map { ($1, $0 + 1) })
+    }
     var laidOut = DocumentLayout.layOut(document, options: options)
 
     if usesColour {
@@ -92,6 +117,9 @@ func renderPlain(
             ? encoder.encode(shown)
             : ANSIEncoder.neutralisingControls(shown.plainText)
         output += "\n"
+    }
+    if !destinations.isEmpty {
+        output += "\n" + PlainOutput.linkList(destinations)
     }
     return (output, 0, nil)
 }

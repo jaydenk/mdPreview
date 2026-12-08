@@ -2,7 +2,7 @@ import Foundation
 
 /// What a clicked link means. The app acts on this and nothing else, so
 /// anything that is not listed here is refused.
-enum LinkTarget: Equatable {
+public enum LinkTarget: Sendable, Equatable {
     /// "#x" in this document, percent-decoded.
     case anchor(String)
     /// http or https.
@@ -16,9 +16,18 @@ enum LinkTarget: Equatable {
     /// Any other scheme; the associated value is the lowercased scheme.
     case refused(String)
 
-    static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn", "mdwn"]
+    public static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn", "mdwn"]
 
-    static func classify(_ rawHref: String, relativeTo document: URL) -> LinkTarget {
+    /// What `rawHref` means in the document at `document`: relative paths are resolved against
+    /// the document's folder.
+    public static func classify(_ rawHref: String, relativeTo document: URL) -> LinkTarget {
+        classify(rawHref, inFolder: document.deletingLastPathComponent())
+    }
+
+    /// What `rawHref` means with relative paths resolved against `folder`, for text that has no
+    /// file of its own (standard input). An anchor still classifies as `.anchor`; the caller
+    /// decides whether it has anywhere to point.
+    public static func classify(_ rawHref: String, inFolder folder: URL) -> LinkTarget {
         let href = cleaned(rawHref)
         if href.isEmpty { return .refused("") }
         if href.hasPrefix("#") {
@@ -59,8 +68,7 @@ enum LinkTarget: Equatable {
             // "?x" or "#" with nothing before it still points at this document.
             return fragment.map(LinkTarget.anchor) ?? .refused("")
         }
-        let base = document.deletingLastPathComponent()
-        let url = URL(fileURLWithPath: path, relativeTo: base)
+        let url = URL(fileURLWithPath: path, relativeTo: folder)
         return localFile(path: url.path, fragment: fragment)
     }
 

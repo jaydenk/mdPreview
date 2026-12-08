@@ -319,7 +319,75 @@ struct LayoutTests {
     }
 
     @Test func imageShowsItsAltTextLinkedToItsSource() {
-        #expect(styledSnapshot("![a cat](cat.png)", width: 40) == "[u,blue,link=cat.png][image: a cat][/]")
+        #expect(linkedSnapshot("![a cat](cat.png)") == "[u,blue,link=file:///tmp/docs/cat.png][image: a cat][/]")
+    }
+
+    // MARK: Link addresses
+
+    private static let planDocument = URL(fileURLWithPath: "/tmp/docs/plan.md")
+
+    private func linkedSnapshot(_ markdown: String, documentURL: URL? = planDocument,
+                                linkNumbers: [String: Int]? = nil, width: Int = 60) -> String {
+        let options = LayoutOptions(width: width, documentURL: documentURL, linkNumbers: linkNumbers)
+        return DocumentLayout.layOut(MarkdownParser.parse(Data(markdown.utf8)), options: options)
+            .lines.map { styledText($0.content) }.joined(separator: "\n")
+    }
+
+    private func address(_ raw: String, documentURL: URL? = planDocument) -> String? {
+        LinkResolver.destination(raw, documentURL: documentURL, workingDirectory: URL(fileURLWithPath: "/work/"))
+    }
+
+    @Test func relativeLinkBecomesAFileURL() {
+        #expect(linkedSnapshot("[x](notes.md)") == "[u,blue,link=file:///tmp/docs/notes.md]x[/]")
+        #expect(address("sub/../my%20notes.md#Part%20Two") == "file:///tmp/docs/my%20notes.md#Part%20Two")
+        #expect(address("/etc/hosts") == "file:///etc/hosts")
+    }
+
+    @Test func anchorBecomesTheDocumentsURLWithAFragment() {
+        #expect(linkedSnapshot("[x](#top)") == "[u,blue,link=file:///tmp/docs/plan.md#top]x[/]")
+        #expect(address("#Top%20Bit") == "file:///tmp/docs/plan.md#Top%20Bit")
+    }
+
+    @Test func standardInputResolvesAgainstTheWorkingDirectoryAndDropsAnchors() {
+        #expect(address("notes.md", documentURL: nil) == "file:///work/notes.md")
+        #expect(address("#top", documentURL: nil) == nil)
+        #expect(linkedSnapshot("[x](#top)", documentURL: nil) == "[u,blue]x[/]")
+    }
+
+    @Test func webAndMailLinksStayAsWritten() {
+        #expect(address("https://example.com/a?b=c#d") == "https://example.com/a?b=c#d")
+        #expect(address("http://example.com") == "http://example.com")
+        #expect(address("mailto:someone@example.com") == "mailto:someone@example.com")
+    }
+
+    @Test func javascriptLinkGetsNoHyperlink() {
+        #expect(address("javascript:alert(1)") == nil)
+        #expect(address("data:text/html,x") == nil)
+        #expect(address("") == nil)
+        #expect(linkedSnapshot("[x](javascript:alert(1))") == "[u,blue]x[/]")
+    }
+
+    @Test func linkWithControlOrBidiCharactersGetsNoHyperlink() {
+        #expect(address("https://a.example/\u{1B}]8;;x") == nil)
+        #expect(address("https://a.example/\u{202E}") == nil)
+        let line = StyledLine(spans: [Span(text: "x", style: Style(link: address("https://a.example/\u{1B}]8;;x")))])
+        let encoded = ANSIEncoder(usesColour: true, usesHyperlinks: true).encode(line)
+        let ownOnly = ANSIEncoder(usesColour: true, usesHyperlinks: true).encode(StyledLine(spans: [Span(text: "x", style: .plain)]))
+        #expect(encoded.unicodeScalars.filter { $0 == "\u{1B}" }.count == ownOnly.unicodeScalars.filter { $0 == "\u{1B}" }.count)
+    }
+
+    @Test func numberedLinksAreMarkedBeforeWrapping() {
+        let numbers = ["https://example.com/": 1, "file:///tmp/docs/a.png": 2]
+        #expect(linkedSnapshot("[one](https://example.com/) ![p](a.png) [*two*](https://example.com/)",
+                               linkNumbers: numbers)
+            == "[u,blue,link=https://example.com/]one[/][1] [u,blue,link=file:///tmp/docs/a.png][image: p][/][2] "
+            + "[i,u,blue,link=https://example.com/]two[/][1]")
+        // The marker counts towards the width, and a wrapped link gets one marker, at its end.
+        #expect(linkedSnapshot("aaaa [bb cc](https://example.com/)", linkNumbers: numbers, width: 8)
+            == "aaaa [u,blue,link=https://example.com/]bb[/]\n[u,blue,link=https://example.com/]cc[/][1]")
+        // A link not in the numbers gets no marker.
+        #expect(linkedSnapshot("[x](https://other.example/)", linkNumbers: numbers)
+            == "[u,blue,link=https://other.example/]x[/]")
     }
 
     // MARK: Sanitising

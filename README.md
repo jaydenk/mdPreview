@@ -93,7 +93,7 @@ swift run mdpreview --color=always README.md | less -R
 - Ticking changes exactly one byte of the file, and only when the file still holds the task as shown. If the file changed in the meantime nothing is written and the status bar says `File changed — try again` after showing the new version. A read-only file, a file that is not valid UTF-8 and standard input cannot be ticked; the status bar says why, and shows `read-only` when ticking is not possible.
 - The file is watched: when another program changes or replaces it, the new version is shown, keeping the place by source line and the focus on the same heading or checkbox where it still exists. If the file is deleted the document stays on screen with `File removed`, and the new file is shown if it comes back. Notices clear on the next key or after 4 seconds.
 - The place in each file (top line and focus) is remembered between runs, in `~/Library/Application Support/mdPreview/terminal-positions.json`, or in `terminal-positions.json` inside `MDPREVIEW_STATE_DIR` when that is set. Nothing is remembered for standard input.
-- Colour: see [Colour](#colour) below. Without colour, the viewer still uses bold, dim, italic, underline, strikethrough and reverse. Links are terminal hyperlinks unless `TERM` is `dumb`.
+- Colour: see [Colour](#colour) below. Without colour, the viewer still uses bold, dim, italic, underline, strikethrough and reverse. Links are terminal hyperlinks unless `TERM` is `dumb`. A hyperlink points at an absolute address: a relative path or image becomes a `file://` URL in the document's folder (the working directory for standard input), and `#section` becomes the document's own `file://` URL with that fragment (nothing, for standard input). `http`, `https` and `mailto` links are kept as written; links with any other scheme, or with control or bidirectional characters in them, are shown as text with no hyperlink.
 - Text wraps to the window, or to `--width` columns if that is narrower, and never wider than 100 columns of text. A table too wide to fit keeps its shape and scrolls sideways.
 - In iTerm2 and kitty the window title is the file's name while the viewer is open (control and bidirectional characters removed, at most 200 characters), and the title from before comes back when it closes, is suspended or crashes. Other terminals, tmux, `TERM=dumb` and standard input leave the title alone: the title is set only where the terminal can put the old one back (xterm's title stack, `CSI 22 t` and `CSI 23 t`), which Ghostty and WezTerm ignore and Terminal.app is not known to support.
 - A stop from outside (`kill -TSTP`) is handled like Ctrl-Z: the viewer puts the terminal back before it stops, and takes it again when continued with `fg`.
@@ -115,6 +115,7 @@ Rules, table borders, the bars beside quotes and code, list markers, and code co
 - Text wraps to `--width` columns (80 by default); a table too wide for that is printed whole.
 - Piped output has no colour, attributes or hyperlinks unless the colour rules above give it colour (`--color=always`, or `CLICOLOR_FORCE`); then code blocks are coloured too.
 - Without colour, struck-through text keeps its `~~` marks, since there is no attribute to show it.
+- Without colour there are no hyperlinks either, so each link and image is followed by a number, as in `the guide[1]`, and the addresses are listed at the end, after a blank line and `Links:`, one `  [1] address` line per number (as `lynx -dump` does). A link to the same address keeps its number. The addresses are the same absolute ones the hyperlinks use, and the numbers count towards `--width`.
 
 ### Errors and exit status
 
@@ -132,7 +133,7 @@ Rules, table borders, the bars beside quotes and code, list markers, and code co
 - Mouse support is off by default, because capturing the mouse stops the terminal's own text selection.
 - Highlighting covers the languages of the bundled highlight.js; code in other languages, or longer than 100,000 bytes, is shown plain.
 - A task nested deeper than the core's 256-level cap cannot be focused or ticked.
-- Link destinations are not shown where terminal hyperlinks are unavailable, for example when the printed output goes through `less`: only the link text appears.
+- In the viewer, link destinations are not shown where terminal hyperlinks are unavailable (`TERM=dumb`): only the link text appears. Printed output lists them instead (see [Printed output](#printed-output)).
 - How wide an emoji is drawn depends on the terminal; one that draws it at a different width from the viewer's count can misalign that line.
 - Very large documents (several MB) are slow, because every tick, reload and resize lays the whole document out again.
 - Pasted text is ignored outside search: the viewer turns on bracketed paste, so a paste is never read as keys. In search, the first line of the paste is added to the search text.

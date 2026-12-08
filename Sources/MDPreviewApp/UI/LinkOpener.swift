@@ -1,4 +1,5 @@
 import AppKit
+import MDPreviewCore
 
 /// Acts on a clicked link: the real `DocumentSession.Environment.open`.
 ///

@@ -1,3 +1,4 @@
+import Foundation
 import MDPreviewCore
 
 /// One laid-out line of the document and what the viewer needs to know about it.
@@ -26,6 +27,16 @@ struct LayoutOptions: Sendable, Equatable {
     /// Draws struck-through text between `~~` marks as well as in its style, for output that
     /// writes no attributes (printed output without colour), where the style alone would be lost.
     var marksStrikethrough = false
+    /// The file the document came from; nil for standard input. Relative links and images
+    /// resolve against its folder, and `#x` against the file itself (see `LinkResolver`).
+    var documentURL: URL?
+    /// Where relative links resolve when there is no `documentURL`. Read when the options are
+    /// made, so laying out stays free of input and output.
+    var workingDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+    /// When set, each link and image whose address is listed is followed by its number, as
+    /// `text[1]`, before wrapping: for output that writes no hyperlinks, where the address would
+    /// otherwise be lost. Numbers come from `LinkResolver.destinations(in:documentURL:workingDirectory:)`.
+    var linkNumbers: [String: Int]?
     static let gutterWidth = 2
     static let maximumContentWidth = 100
 }

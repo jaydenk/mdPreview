@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import MDPreviewApp
+import MDPreviewCore
 
 @Suite struct LinkTargetTests {
     let document = URL(fileURLWithPath: "/Users/u/docs/plan.md")

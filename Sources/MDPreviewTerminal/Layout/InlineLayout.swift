@@ -19,12 +19,21 @@ enum InlineLayout {
     // MARK: Building rows
 
     /// The rows of an inline sequence: one per hard break, plus one. A soft break reads as a
-    /// space, as does any newline left in text. With `marksStrikethrough`, struck-through text
-    /// is also put between `~~` marks, drawn in the surrounding style.
+    /// space, as does any newline left in text. With `options.marksStrikethrough`, struck-through
+    /// text is also put between `~~` marks, drawn in the surrounding style. Link and image
+    /// destinations become absolute addresses through `LinkResolver`; with `options.linkNumbers`,
+    /// each one listed there is followed by its number, `[n]`, also in the surrounding style.
     ///
     /// The walk keeps its own stack of open inline sequences rather than recursing, so nesting as
     /// deep as the core allows cannot exhaust the thread's stack.
-    static func rows(_ inlines: [Inline], style: Style, marksStrikethrough: Bool) -> [[StyledCharacter]] {
+    static func rows(_ inlines: [Inline], style: Style, options: LayoutOptions) -> [[StyledCharacter]] {
+        func resolved(_ destination: String) -> String? {
+            LinkResolver.destination(destination, documentURL: options.documentURL,
+                                     workingDirectory: options.workingDirectory)
+        }
+        func marker(for address: String?) -> String? {
+            address.flatMap { options.linkNumbers?[$0] }.map { "[\($0)]" }
+        }
         var rows: [[(text: String, style: Style)]] = [[]]
         func append(_ text: String, _ style: Style) {
             let cleaned = Sanitiser.clean(text).replacing("\n", with: " ")
@@ -54,7 +63,7 @@ enum InlineLayout {
             case .strong(let content):
                 open.append((content[...], style.adding(Palette.strong)))
             case .strikethrough(let content):
-                if marksStrikethrough {
+                if options.marksStrikethrough {
                     // The closing mark waits beneath the content, so it comes after it.
                     append("~~", style)
                     open.append(([Inline.text("~~")][...], style))
@@ -62,12 +71,17 @@ enum InlineLayout {
                 open.append((content[...], style.adding(Palette.strikethrough)))
             case .link(let destination, _, let content):
                 var linkStyle = style.adding(Palette.link)
-                linkStyle.link = Sanitiser.cleanLinkDestination(destination)
+                linkStyle.link = resolved(destination)
+                if let marker = marker(for: linkStyle.link) {
+                    // As with `~~`, the number waits beneath the content, so it comes after it.
+                    open.append(([Inline.text(marker)][...], style))
+                }
                 open.append((content[...], linkStyle))
             case .image(let source, _, let alt):
                 var imageStyle = style.adding(Palette.link)
-                imageStyle.link = Sanitiser.cleanLinkDestination(source)
+                imageStyle.link = resolved(source)
                 append("[image: \(alt)]", imageStyle)
+                if let marker = marker(for: imageStyle.link) { append(marker, style) }
             }
         }
         return rows.map(characters)

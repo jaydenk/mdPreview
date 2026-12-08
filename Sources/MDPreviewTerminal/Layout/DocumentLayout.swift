@@ -10,7 +10,7 @@ enum DocumentLayout {
     ) -> LaidOutDocument {
         let width = max(1, min(options.width, LayoutOptions.maximumContentWidth))
         var builder = LayoutBuilder(document: document, width: width, highlights: highlights,
-                                    marksStrikethrough: options.marksStrikethrough)
+                                    options: options)
         builder.layOut(document.blocks, separatedByBlankLines: true)
         return LaidOutDocument(lines: builder.lines, codeBlocks: builder.codeBlocks,
                                widestTableOverflow: builder.widestTableOverflow)
@@ -126,8 +126,8 @@ private struct LayoutBuilder {
     let width: Int
     /// Tokens by code block index.
     let highlights: [Int: [HighlightToken]]
-    /// `LayoutOptions.marksStrikethrough`.
-    let marksStrikethrough: Bool
+    /// The options as given; the inline layout uses them, and `width` above replaces theirs.
+    let options: LayoutOptions
     private(set) var lines: [RenderedLine] = []
     private(set) var codeBlocks: [CodeBlock] = []
     /// Cells the widest sideways-scrolling table, with its containers' prefix, exceeds the width by.
@@ -160,11 +160,11 @@ private struct LayoutBuilder {
     let maximumPrefixWidth: Int
     static let contentWidthInWidePanes = 20
 
-    init(document: Document, width: Int, highlights: [Int: [HighlightToken]], marksStrikethrough: Bool) {
+    init(document: Document, width: Int, highlights: [Int: [HighlightToken]], options: LayoutOptions) {
         self.document = document
         self.width = width
         self.highlights = highlights
-        self.marksStrikethrough = marksStrikethrough
+        self.options = options
         maximumPrefixWidth = max(width - Self.contentWidthInWidePanes, width / 2)
     }
 
@@ -246,7 +246,7 @@ private struct LayoutBuilder {
         case .heading(let level, let content, let headingIndex):
             layOutHeading(level: level, content: content, stop: .heading(headingIndex), line: line)
         case .paragraph(let content):
-            for row in InlineLayout.rows(content, style: .plain, marksStrikethrough: marksStrikethrough) {
+            for row in InlineLayout.rows(content, style: .plain, options: options) {
                 for wrapped in InlineLayout.wrap(row, width: availableWidth) {
                     emit(wrapped, line: line)
                 }
@@ -278,7 +278,7 @@ private struct LayoutBuilder {
     private mutating func layOutHeading(level: Int, content: [Inline], stop: Stop, line: Int) {
         let style = Palette.heading(level: level)
         var wrapped: [StyledLine] = []
-        for row in InlineLayout.rows(content, style: style, marksStrikethrough: marksStrikethrough) {
+        for row in InlineLayout.rows(content, style: style, options: options) {
             wrapped += InlineLayout.wrap(row, width: availableWidth)
         }
         for (index, text) in wrapped.enumerated() {
@@ -360,7 +360,7 @@ private struct LayoutBuilder {
         let index = tableCount
         tableCount += 1
         let table = TableLayout.layOut(rows, alignments: alignments, available: availableWidth,
-                                       marksStrikethrough: marksStrikethrough)
+                                       options: options)
         for tableLine in table.lines {
             let line = max(tableLine.sourceLine, lines.last?.sourceLine ?? tableLine.sourceLine)
             emit(tableLine.content, line: line, table: index, scrollsSideways: table.scrollsSideways)

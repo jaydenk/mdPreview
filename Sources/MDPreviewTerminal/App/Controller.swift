@@ -255,7 +255,7 @@ final class Controller {
 
     private var contentWidth: Int { Self.contentWidth(columns: state.size.columns, width: width) }
 
-    private var layoutOptions: LayoutOptions { LayoutOptions(width: contentWidth) }
+    private var layoutOptions: LayoutOptions { LayoutOptions(width: contentWidth, documentURL: file) }
 
     /// A layout of a document just loaded, using whatever highlighting is already known for its code.
     private func layOutNewDocument() -> LaidOutDocument {
