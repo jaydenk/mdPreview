@@ -45,9 +45,9 @@ This Mac can, so the check is made here, on the very file the draft holds.
 
 ## The app opens a file and ticks a box
 
-- [ ] With the app open, choose File ▸ Open and pick `~/Desktop/release-check/release-checklist.md` (the copy made above) → it opens in a window, the headings show in the sidebar, and the toolbar shows task progress (`0 / N ✓`, where N is the number of boxes in this checklist). Carry on from here in that window.
-- [ ] In `~/Desktop/release-check`, run `printf '# Release check\n\n- [ ] one\n- [ ] two\n' > tick.md && cp tick.md tick-before.md` → both files exist. Then open `tick.md` in the app (File ▸ Open, or `open -a mdPreview tick.md`) → a window titled `tick.md` shows the heading and two unticked boxes, and the toolbar shows `0 / 2 ✓`.
-- [ ] Click the first box → it ticks at once and the toolbar shows `1 / 2 ✓`.
+- [ ] With the app open, choose File ▸ Open and pick `~/Desktop/release-check/release-checklist.md` (the copy made above) → it opens in a window, the headings show in the sidebar, and the toolbar shows task progress (`0 / N`, where N is the number of boxes in this checklist). Carry on from here in that window.
+- [ ] In `~/Desktop/release-check`, run `printf '# Release check\n\n- [ ] one\n- [ ] two\n' > tick.md && cp tick.md tick-before.md` → both files exist. Then open `tick.md` in the app (File ▸ Open, or `open -a mdPreview tick.md`) → a window titled `tick.md` shows the heading and two unticked boxes, and the toolbar shows `0 / 2`.
+- [ ] Click the first box → it ticks at once and the toolbar shows `1 / 2`.
 - [ ] Run `cat tick.md`, then `cmp -l tick-before.md tick.md | wc -l` in `~/Desktop/release-check` → the first line reads `- [x] one`, the second is still `- [ ] two`, and the count is `1` (exactly one byte of the file differs).
 - [ ] Choose Edit ▸ Undo Tick → the box unticks, and `cmp tick-before.md tick.md` prints nothing.
 - [ ] Quit the app with Command-Q → it quits, with no request to save anything.

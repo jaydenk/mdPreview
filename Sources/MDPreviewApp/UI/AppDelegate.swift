@@ -58,8 +58,8 @@ import os
     // MARK: - Launching
 
     /// The menu bar is installed before launching finishes, so the system adds its own items to it
-    /// once: Open Recent and Close All, AutoFill, dictation and emoji, the tab bar, the window
-    /// list and tiling items, and Help search.
+    /// once: Open Recent and Close All, AutoFill, dictation and emoji (taken out again when launching
+    /// has finished), the tab bar, the window list and tiling items, and Help search.
     func applicationWillFinishLaunching(_ notification: Notification) {
         let menu = makeMainMenu()
         NSApp.mainMenu = menu
@@ -67,6 +67,15 @@ import os
         NSApp.servicesMenu = submenus.first { $0.identifier == MainMenu.servicesMenu }
         NSApp.windowsMenu = submenus.first { $0.identifier == MainMenu.windowMenu }
         NSApp.helpMenu = submenus.first { $0.identifier == MainMenu.helpMenu }
+    }
+
+    /// By now the system has added its items to the menu bar. Start Dictation and Emoji & Symbols
+    /// come out of Edit again (`MainMenu.removeTextInputItems(from:)`): this is the hook that runs
+    /// after the system adds them, as Apple's Developer Forums advise (thread 768960).
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard let edit = NSApp.mainMenu.map(Self.submenus(of:))?.first(where: { $0.identifier == MainMenu.editMenu })
+        else { return }
+        MainMenu.removeTextInputItems(from: edit)
     }
 
     /// The menu bar with its delegates attached. File ▸ Share is the document controller's own item

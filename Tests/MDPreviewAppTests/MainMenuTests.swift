@@ -49,13 +49,13 @@ import Testing
                               "Hide Others", "Show All", "Quit mdPreview"])
         #expect(titles(1) == ["Open…", "Close", "Reveal in Finder", "Copy Path", "Open in BBEdit", "Share",
                               "Export as PDF…", "Page Setup…", "Print…"])
-        #expect(titles(2) == ["Undo Tick", "Redo Tick", "Cut", "Copy", "Paste", "Select All", "Find"])
-        #expect(titles(3) == ["Show Sidebar", "Theme", "Actual Size", "Zoom In", "Zoom Out", "Load Remote Images",
+        #expect(titles(2) == ["Undo Tick", "Redo Tick", "Cut", "Copy", "Paste", "Select All", "Find", "Speech"])
+        #expect(titles(3) == ["Show Toolbar", "Customise Toolbar…", "Show Sidebar", "Theme", "Actual Size", "Zoom In", "Zoom Out", "Load Remote Images",
                               "Enter Full Screen"])
         #expect(titles(4) == ["Next Heading", "Previous Heading", "Top", "Bottom"])
         #expect(titles(5) == ["Minimise", "Zoom", "Bring All to Front"])
         #expect(titles(6) == ["mdPreview Help"])
-        let find = menu.items[2].submenu?.items.last?.submenu
+        let find = menu.items[2].submenu?.items.first { $0.title == "Find" }?.submenu
         #expect(find?.items.map(\.title) == ["Find…", "Find Next", "Find Previous", "Use Selection for Find",
                                              "Jump to Selection"])
     }
@@ -97,6 +97,7 @@ import Testing
         #expect(shortcut(#selector(DocumentWindowController.useSelectionForFind(_:))) == "⌘e")
         #expect(shortcut(#selector(NSResponder.centerSelectionInVisibleArea(_:))) == "⌘j")
         #expect(shortcut(#selector(DocumentWindowController.toggleSidebar(_:))) == "⌃⌘s")
+        #expect(shortcut(#selector(NSWindow.toggleToolbarShown(_:))) == "⌥⌘t")
         #expect(shortcut(#selector(AppDelegate.actualSize(_:))) == "⌘0")
         #expect(shortcut(#selector(AppDelegate.zoomIn(_:))) == "⌘+")
         #expect(shortcut(#selector(AppDelegate.zoomOut(_:))) == "⌘-")
@@ -116,6 +117,76 @@ import Testing
         #expect(jump.keyEquivalent == "j")
         #expect(jump.keyEquivalentModifierMask == .command)
         #expect(jump.menu?.title == "Find")
+    }
+
+    /// View ▸ Show Toolbar and Customise Toolbar… are the window's own actions (`NSWindow.h`). AppKit
+    /// titles Show Toolbar itself, Show or Hide in the system's words, once the item carries one of
+    /// its own titles; it leaves Customise Toolbar… as the app titles it.
+    @Test func viewMenuHasShowToolbarAndCustomise() throws {
+        let menu = build()
+        let view = try #require(menu.items[3].submenu)
+        let show = try #require(item(menu, action: #selector(NSWindow.toggleToolbarShown(_:))))
+        let customise = try #require(item(menu, action: #selector(NSWindow.runToolbarCustomizationPalette(_:))))
+        #expect(show.menu === view)
+        #expect(customise.menu === view)
+        #expect(show.title == "Show Toolbar")
+        #expect(show.keyEquivalent == "t")
+        #expect(show.keyEquivalentModifierMask == [.command, .option])
+        #expect(customise.title == "Customise Toolbar…")
+        #expect(customise.keyEquivalent.isEmpty)
+
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let window = try #require(controller.window)
+        #expect(window.validateMenuItem(show))
+        #expect(show.title == "Hide Toolbar", "AppKit's own title while the toolbar shows")
+        #expect(window.validateMenuItem(customise))
+        #expect(customise.title == "Customise Toolbar…")
+    }
+
+    /// Edit ▸ Speech has the standard Start Speaking and Stop Speaking (`NSTextView.h`), last.
+    @Test func editMenuHasSpeech() throws {
+        let edit = try #require(build().items[2].submenu)
+        let speech = try #require(edit.items.last?.submenu)
+        #expect(edit.items.last?.title == "Speech")
+        #expect(speech.items.map(\.title) == ["Start Speaking", "Stop Speaking"])
+        #expect(speech.items.map(\.action) == [#selector(NSTextView.startSpeaking(_:)),
+                                                #selector(NSTextView.stopSpeaking(_:))])
+        #expect(speech.items.allSatisfy { $0.keyEquivalent.isEmpty })
+    }
+
+    /// The system adds Start Dictation and Emoji & Symbols to Edit as launching finishes; they are
+    /// taken out again by their actions (`startDictation:`, which no header declares, and
+    /// `orderFrontCharacterPalette:`, `NSApplication.h`), with any separator left dangling. Every other
+    /// item stays, in its submenu too.
+    @Test func textInputItemsAreRemoved() throws {
+        let edit = try #require(build().items[2].submenu)
+        let before = edit.items.map(\.title)
+        edit.addItem(.separator())
+        edit.addItem(NSMenuItem(title: "AutoFill", action: nil, keyEquivalent: ""))
+        edit.addItem(NSMenuItem(title: "Start Dictation…", action: Selector(("startDictation:")), keyEquivalent: ""))
+        edit.addItem(NSMenuItem(title: "Emoji & Symbols",
+                                action: #selector(NSApplication.orderFrontCharacterPalette(_:)), keyEquivalent: " "))
+        let find = try #require(edit.items.first { $0.title == "Find" }?.submenu)
+        find.addItem(NSMenuItem(title: "Emoji & Symbols",
+                                action: #selector(NSApplication.orderFrontCharacterPalette(_:)), keyEquivalent: ""))
+        MainMenu.removeTextInputItems(from: edit)
+        #expect(edit.items.map(\.title) == before + ["", "AutoFill"])
+        #expect(!find.items.contains { $0.title == "Emoji & Symbols" })
+
+        let only = NSMenu(title: "Edit")
+        only.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        only.addItem(.separator())
+        only.addItem(NSMenuItem(title: "Start Dictation…", action: Selector(("startDictation:")), keyEquivalent: ""))
+        MainMenu.removeTextInputItems(from: only)
+        #expect(only.items.map(\.title) == ["Copy"], "no separator is left at the end")
+    }
+
+    /// The app finds its Edit menu by identifier once launching has finished.
+    @Test func theEditMenuIsMarked() {
+        #expect(build().items[2].submenu?.identifier == MainMenu.editMenu)
     }
 
     /// Command-+ and Command-= both zoom in; Command-- zooms out.
@@ -374,6 +445,23 @@ import Testing
         for action in Self.windowActions {
             for view in views {
                 #expect(!view.responds(to: action), "\(type(of: view)) answers \(action)")
+            }
+        }
+    }
+
+    /// Start Speaking and Stop Speaking reach something that answers them from the page: the web view
+    /// itself (WebKit's `WKWebView` speaks the selection, or the whole page without one, through
+    /// `NSApplication`'s speech; `WebViewImpl::startSpeaking`), and from the Find field's editor too.
+    @Test func pagesAnswerSpeech() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        for action in [#selector(NSTextView.startSpeaking(_:)), #selector(NSTextView.stopSpeaking(_:))] {
+            for start in [controller.page.webView as NSResponder, NSTextView()] {
+                var responder: NSResponder? = start
+                while let current = responder, !current.responds(to: action) { responder = current.nextResponder }
+                #expect(responder != nil, "nothing answers \(action) from \(type(of: start))")
             }
         }
     }

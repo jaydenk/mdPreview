@@ -3,12 +3,25 @@ import MDPreviewCore
 
 /// One heading in the sidebar.
 struct SidebarRow: Equatable {
-    var headingIndex: Int
-    var title: String
+    let headingIndex: Int
+    /// The heading's text as shown, read by VoiceOver and matched by type-select: always cleaned
+    /// (see `init`), however the row was made.
+    let title: String
     /// The heading's level less the shallowest level in the document, so the outline starts at 0.
-    var depth: Int
+    let depth: Int
     /// "done/total" of the tasks under the heading and its subheadings; nil when there are none.
-    var progress: String?
+    let progress: String?
+
+    /// `title` is the document's text, so it is cleaned here, where every row is made: its control
+    /// and bidirectional characters out (`ControlCharacters.neutralised`, a tab becoming a space),
+    /// spaces trimmed, and "Untitled" if nothing is left.
+    init(headingIndex: Int, title: String, depth: Int, progress: String?) {
+        self.headingIndex = headingIndex
+        let cleaned = ControlCharacters.neutralised(title).trimmingCharacters(in: .whitespacesAndNewlines)
+        self.title = cleaned.isEmpty ? SidebarModel.untitled : cleaned
+        self.depth = depth
+        self.progress = progress
+    }
 
     /// What VoiceOver reads: "TITLE, 2 of 5 done", or the title alone.
     var accessibilityLabel: String {
@@ -24,31 +37,13 @@ enum SidebarModel {
     static func rows(for document: Document) -> [SidebarRow] {
         let shallowest = document.headings.map(\.level).min() ?? 1
         return document.headings.map { heading in
-            let trimmed = neutralised(heading.text).trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = trimmed.isEmpty ? untitled : trimmed
             let (done, total) = document.progress(in: heading.rolledUpTasks)
             return SidebarRow(
                 headingIndex: heading.index,
-                title: title,
+                title: heading.text,
                 depth: heading.level - shallowest,
                 progress: progressLabel(done: done, total: total))
         }
-    }
-
-    /// Heading text is the document's: its control and bidirectional characters
-    /// (`ControlCharacters`) would otherwise reach the row, what VoiceOver reads and what
-    /// type-select matches. Those that separate words (a tab, a line separator) become a space;
-    /// the rest are dropped.
-    private static func neutralised(_ text: String) -> String {
-        var scalars = String.UnicodeScalarView()
-        for scalar in text.unicodeScalars {
-            if !ControlCharacters.contains(scalar) {
-                scalars.append(scalar)
-            } else if scalar.properties.isWhitespace {
-                scalars.append(" ")
-            }
-        }
-        return String(scalars)
     }
 
     /// "2/5"; nil when there are no tasks.
@@ -64,40 +59,18 @@ enum SidebarModel {
     }
 
     /// What typing a heading's first letters is matched against: the heading text alone, without
-    /// its indent or task count.
+    /// its indent or task count. AppKit does the matching itself, from this string: its first
+    /// characters against what was typed, ignoring case and accents (`NSTableView.h`; Task 15 found
+    /// the rule by experiment, and a copy of it here gave exactly AppKit's results).
     static func typeSelectString(for row: SidebarRow) -> String {
         row.title
     }
 
-    /// The first row from `start` that `search` picks, wrapping past the last row; nil for none.
-    /// The range is AppKit's (`tableView(_:nextTypeSelectMatchFromRow:toRow:for:)` in
-    /// `NSTableView.h`): `start` is included and `end` is not, `end` is below `start` when the
-    /// search wraps, and `start == end` (as AppKit asks with nothing selected) means every row.
-    ///
-    /// A row matches as AppKit matches when this is not implemented: its first characters, as many
-    /// UTF-16 units as `search` has, compare equal ignoring case and accents. "resu" and "RÉS"
-    /// both find "Résumé"; "strass" does not find "Straße", as in AppKit.
-    static func nextTypeSelectMatch(_ search: String, in rows: [SidebarRow], from start: Int, to end: Int) -> Int? {
-        guard rows.indices.contains(start), !search.isEmpty else { return nil }
-        let searchLength = (search as NSString).length
-        var row = start
-        repeat {
-            let text = typeSelectString(for: rows[row]) as NSString
-            if text.length >= searchLength,
-               text.compare(search, options: [.caseInsensitive, .diacriticInsensitive],
-                            range: NSRange(location: 0, length: searchLength)) == .orderedSame
-            {
-                return row
-            }
-            row = (row + 1) % rows.count
-        } while row != end && row != start
-        return nil
-    }
-
-    /// "3 / 12 ✓"; nil when the document has no tasks.
+    /// "3 / 12": the toolbar's counter, whose item label ("Progress") says what it counts; nil when
+    /// the document has no tasks.
     static func toolbarProgress(for document: Document) -> String? {
         let (done, total) = document.progress
-        return total == 0 ? nil : "\(done) / \(total) ✓"
+        return total == 0 ? nil : "\(done) / \(total)"
     }
 }
 
@@ -213,12 +186,6 @@ enum SidebarModel {
 
     func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
         rows.indices.contains(row) ? SidebarModel.typeSelectString(for: rows[row]) : nil
-    }
-
-    func tableView(_ tableView: NSTableView, nextTypeSelectMatchFromRow startRow: Int, toRow endRow: Int,
-                   for searchString: String) -> Int
-    {
-        SidebarModel.nextTypeSelectMatch(searchString, in: rows, from: startRow, to: endRow) ?? -1
     }
 }
 

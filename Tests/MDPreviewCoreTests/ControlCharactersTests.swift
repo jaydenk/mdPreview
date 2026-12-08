@@ -17,4 +17,14 @@ import MDPreviewCore
     func ordinaryCharactersAreNot(_ text: String) {
         #expect(!ControlCharacters.contains(text.unicodeScalars.first!))
     }
+
+    /// Text for the app's own chrome (a sidebar row, a print title): the characters out, those that
+    /// separate words (a tab, a line separator) becoming a space; everything else as it was.
+    @Test(arguments: [
+        ("plain", "plain"), ("tab\there", "tab here"), ("bell\u{07}ring", "bellring"), ("rtl\u{202E}gpj", "rtlgpj"),
+        ("line\u{2028}break", "line break"), ("new\nline", "new line"), ("é 界 😀", "é 界 😀"), ("\u{07}\u{1B}", ""),
+    ])
+    func neutralisedTakesTheCharactersOut(_ text: String, _ expected: String) {
+        #expect(ControlCharacters.neutralised(text) == expected)
+    }
 }

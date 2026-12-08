@@ -160,8 +160,143 @@ import WebKit
             DocumentWindowController.progressItem, DocumentWindowController.findStatusItem,
             DocumentWindowController.searchItem,
         ])
-        #expect(!toolbar.allowsUserCustomization)
-        #expect(controller.progressText == "1 / 2 ✓")
+        #expect(controller.progressText == "1 / 2")
+        let progress = try #require(toolbar.items.first { $0.itemIdentifier == DocumentWindowController.progressItem })
+        #expect(progress.label == "Progress")
+        #expect(progress.paletteLabel == "Task Progress")
+        #expect(progress.toolTip == "Tasks done")
+        #expect(progress.view?.accessibilityLabel() == "1 of 2 tasks done")
+    }
+
+    /// The reader may customise the toolbar: the defaults, plus Share, Open in Editor and Reveal in
+    /// Finder, and spaces. Its configuration is saved only when the window autosaves (never in a
+    /// test, which must not write the runner's defaults).
+    @Test func toolbarIsCustomisableAndOffersShareEditorAndReveal() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let toolbar = try #require(controller.window?.toolbar)
+        let delegate = try #require(toolbar.delegate)
+        #expect(toolbar.allowsUserCustomization)
+        #expect(!toolbar.autosavesConfiguration)
+        #expect(toolbar.displayMode == .iconOnly)
+        let defaults = delegate.toolbarDefaultItemIdentifiers?(toolbar) ?? []
+        let allowed = Set(delegate.toolbarAllowedItemIdentifiers?(toolbar) ?? [])
+        let optional: [NSToolbarItem.Identifier] = [
+            DocumentWindowController.shareItem, DocumentWindowController.editorItem, DocumentWindowController.revealItem,
+        ]
+        #expect(allowed.isSuperset(of: defaults + optional + [.space, .flexibleSpace]))
+        #expect(!defaults.contains { optional.contains($0) }, "the three are offered, not shown at first")
+        #expect(delegate.toolbarImmovableItemIdentifiers?(toolbar) == [.sidebarTrackingSeparator])
+
+        func make(_ identifier: NSToolbarItem.Identifier) throws -> NSToolbarItem {
+            try #require(delegate.toolbar?(toolbar, itemForItemIdentifier: identifier, willBeInsertedIntoToolbar: true))
+        }
+        #expect(try make(DocumentWindowController.shareItem) is NSSharingServicePickerToolbarItem)
+        // Open in Editor and Reveal in Finder send the menu items' own actions up the responder
+        // chain, so they act on this window's document exactly as File's items do.
+        let editor = try make(DocumentWindowController.editorItem)
+        let reveal = try make(DocumentWindowController.revealItem)
+        #expect(editor.action == #selector(DocumentWindowController.openInEditor(_:)))
+        #expect(reveal.action == #selector(DocumentWindowController.revealInFinder(_:)))
+        for item in [editor, reveal] {
+            #expect(item.target == nil)
+            var responder: NSResponder? = controller.page.webView
+            while let current = responder, !current.responds(to: item.action!) { responder = current.nextResponder }
+            #expect(responder === controller)
+        }
+        for item in try optional.map(make) {
+            #expect(!item.label.isEmpty)
+            #expect(!item.paletteLabel.isEmpty)
+            #expect(!(item.toolTip ?? "").isEmpty)
+            #expect(item.image != nil)
+        }
+        #expect(editor.paletteLabel == "Open in Editor")
+        #expect(reveal.paletteLabel == "Reveal in Finder")
+        #expect(editor.image?.accessibilityDescription == "Open in Editor")
+        #expect(reveal.image?.accessibilityDescription == "Reveal in Finder")
+    }
+
+    /// The toolbar's items are enabled as File's items are: not while the file is missing.
+    @Test func toolbarEditorAndRevealFollowTheMenuItems() async throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        let reveal = NSToolbarItem(itemIdentifier: DocumentWindowController.revealItem)
+        reveal.action = #selector(DocumentWindowController.revealInFinder(_:))
+        #expect(controller.validateToolbarItem(reveal))
+        try FileManager.default.removeItem(at: fixture.file)
+        #expect(await eventually { controller.session.isFileMissing })
+        #expect(!controller.validateToolbarItem(reveal))
+        let editor = NSToolbarItem(itemIdentifier: DocumentWindowController.editorItem)
+        editor.action = #selector(DocumentWindowController.openInEditor(_:))
+        #expect(!controller.validateToolbarItem(editor))
+    }
+
+    /// The toolbar's Share hands AppKit the window's document, which then shares through its own
+    /// `share(with:)` (`NSDocument.h`: with an NSDocument the only item, the picker calls it instead of
+    /// performing the service itself): the file, never the page or an internal address. Without a
+    /// document there is nothing to share.
+    @Test func toolbarShareSharesTheDocument() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let toolbar = try #require(controller.window?.toolbar)
+        let item = try #require(toolbar.delegate?.toolbar?(
+            toolbar, itemForItemIdentifier: DocumentWindowController.shareItem, willBeInsertedIntoToolbar: true)
+            as? NSSharingServicePickerToolbarItem)
+        let picker = try #require(item.delegate)
+        #expect(picker.items(for: item).isEmpty)
+
+        let document = MarkdownDocument()
+        try document.read(from: fixture.file, ofType: WindowFixture.markdownType)
+        document.fileURL = fixture.file
+        document.addWindowController(controller)
+        defer { document.removeWindowController(controller) }
+        let items = picker.items(for: item)
+        #expect(items.count == 1)
+        let shared = try #require(items.first as? MarkdownDocument)
+        #expect(shared === document)
+        let service = RecordingSharingService()
+        shared.share(with: service)
+        #expect((service.shared.first?.first as? URL) == fixture.file)
+    }
+
+    /// The customisation palette asks for items of its own: they take nothing from the toolbar's
+    /// (its Find field, counter and count stay the ones in the window).
+    @Test func thePalettesItemsLeaveTheToolbarsAlone() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let toolbar = try #require(controller.window?.toolbar)
+        let field = try #require(controller.searchField)
+        field.stringValue = "kept"
+        let liveProgress = toolbar.items.first { $0.itemIdentifier == DocumentWindowController.progressItem }?.view
+        for identifier in toolbar.delegate?.toolbarAllowedItemIdentifiers?(toolbar) ?? [] {
+            _ = toolbar.delegate?.toolbar?(toolbar, itemForItemIdentifier: identifier, willBeInsertedIntoToolbar: false)
+        }
+        #expect(controller.searchField === field)
+        #expect(controller.searchText == "kept")
+        #expect(controller.progressText == "1 / 2")
+        let progress = toolbar.items.first { $0.itemIdentifier == DocumentWindowController.progressItem }
+        #expect(progress?.view === liveProgress)
+        #expect(liveProgress?.superview != nil || controller.window?.isVisible == false)
+    }
+
+    /// The Find field is a `FindField`, so Command-Up and Command-Down move its caret.
+    @Test func theSearchFieldIsAFindField() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        #expect(controller.searchField is FindField)
+        #expect(controller.searchField?.delegate === controller)
+        #expect(controller.searchField?.accessibilityLabel() == "Find in document")
     }
 
     @Test func splitViewHasACollapsibleSidebar() throws {
@@ -1366,5 +1501,74 @@ private let longDocument = (0..<6).map { section in
     @Test func reduceMotionDefaultsToOffOutsideTheApp() {
         let environment = DocumentSession.Environment(writeClipboard: { _ in }, open: { _ in })
         #expect(environment.reducesMotion() == false)
+    }
+}
+
+// MARK: - The Find field's caret keys
+
+@MainActor @Suite struct DocumentWindowFindFieldTests {
+    static func key(_ arrow: Int, _ flags: NSEvent.ModifierFlags) -> NSEvent {
+        let text = String(UnicodeScalar(arrow)!)
+        return NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags.union([.numericPad, .function]), timestamp: 0,
+            windowNumber: 0, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false,
+            keyCode: arrow == NSUpArrowFunctionKey ? 126 : 125)!
+    }
+
+    /// A `FindField` being edited in a borderless window off screen (never key, never on a display).
+    static func editingField(_ text: String) throws -> (FindField, NSWindow, NSTextView) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 60), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let field = FindField(frame: NSRect(x: 10, y: 10, width: 200, height: 22))
+        field.stringValue = text
+        window.contentView?.addSubview(field)
+        orderInOffScreen(window)
+        #expect(window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        return (field, window, editor)
+    }
+
+    /// Command-Up and Command-Down move the caret to the start and end of the field, as in any text
+    /// field, instead of reaching Go ▸ Top and Bottom: the window's views see a key equivalent before
+    /// the menu bar does (Apple's "Handling Key Events": "If no object in the view hierarchy handles
+    /// the key equivalent, NSApp then sends performKeyEquivalent: to the menus in the menu bar").
+    @Test func commandUpInTheFindFieldMovesTheCaret() throws {
+        let (field, window, editor) = try Self.editingField("hello world")
+        defer { window.orderOut(nil) }
+        editor.setSelectedRange(NSRange(location: 5, length: 0))
+        #expect(field.performKeyEquivalent(with: Self.key(NSUpArrowFunctionKey, .command)))
+        #expect(editor.selectedRange() == NSRange(location: 0, length: 0))
+        #expect(field.performKeyEquivalent(with: Self.key(NSDownArrowFunctionKey, .command)))
+        #expect(editor.selectedRange() == NSRange(location: 11, length: 0))
+        // Other keys are not the field's to take: Option-Command-Up (Previous Heading) and a plain Up.
+        #expect(!field.performKeyEquivalent(with: Self.key(NSUpArrowFunctionKey, [.command, .option])))
+        #expect(!field.performKeyEquivalent(with: Self.key(NSUpArrowFunctionKey, [])))
+        #expect(editor.selectedRange() == NSRange(location: 11, length: 0))
+    }
+
+    /// Not being edited, the field leaves the keys to the menu, so Command-Up still goes to the top.
+    @Test func aFindFieldNotBeingEditedLeavesCommandUpToTheMenu() {
+        let field = FindField(frame: NSRect(x: 0, y: 0, width: 200, height: 22))
+        field.stringValue = "hello"
+        #expect(!field.performKeyEquivalent(with: Self.key(NSUpArrowFunctionKey, .command)))
+    }
+
+    /// In the document window, Command-Up given to the window (as the application gives it, before
+    /// the menu bar) reaches the toolbar's Find field while it is being edited.
+    @Test func commandUpReachesTheToolbarsFindFieldThroughTheWindow() async throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        let window = try #require(controller.window)
+        let field = try #require(controller.searchField)
+        field.stringValue = "hello world"
+        #expect(window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.setSelectedRange(NSRange(location: 11, length: 0))
+        #expect(window.performKeyEquivalent(with: Self.key(NSUpArrowFunctionKey, .command)))
+        #expect(editor.selectedRange() == NSRange(location: 0, length: 0))
     }
 }

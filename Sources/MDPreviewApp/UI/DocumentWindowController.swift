@@ -22,8 +22,8 @@ final class PageInputs: Sendable {
 ///
 /// It owns the window's undo manager, which the session registers ticks with; it is not the
 /// document's, so a tick never touches the document's change count.
-@MainActor final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate,
-    NSSearchFieldDelegate, NSMenuItemValidation
+@MainActor final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSSearchFieldDelegate,
+    NSMenuItemValidation, NSToolbarItemValidation
 {
     static let frameAutosaveName = "MarkdownDocument"
     static let sidebarAutosaveName = "MarkdownDocument.sidebar"
@@ -47,7 +47,7 @@ final class PageInputs: Sendable {
     private(set) var session: DocumentSession
     private(set) var page: DocumentPage
     /// The text the toolbar's progress item shows; empty when the document has no tasks.
-    var progressText: String { progressLabel.stringValue }
+    var progressText: String { documentToolbar.progress?.text ?? "" }
 
     fileprivate let services: AppServices
     private let environment: DocumentSession.Environment
@@ -94,9 +94,8 @@ final class PageInputs: Sendable {
     fileprivate let splitViewController = NSSplitViewController()
     let sidebar = SidebarViewController()
     private let content = PageContainerViewController()
-    private let progressLabel = NSTextField(labelWithString: "")
-    private let findStatusLabel = NSTextField(labelWithString: "")
-    private var searchToolbarItem: NSSearchToolbarItem?
+    /// The toolbar and the views of its items (`DocumentToolbar.swift`).
+    private let documentToolbar: DocumentToolbar
     private var settingsObserver: (any NSObjectProtocol)?
     private var rebuilds: [ContinuousClock.Instant] = []
     /// Whether the reader allowed remote images for this document only (not everywhere, as the
@@ -141,6 +140,8 @@ final class PageInputs: Sendable {
             highlights: services.highlights, undoManager: ticksUndoManager, environment: environment,
             resolveTheme: Self.themeResolver(services.themes))
 
+        documentToolbar = DocumentToolbar(autosaves: autosaves)
+
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: Self.defaultContentSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -156,7 +157,12 @@ final class PageInputs: Sendable {
         buildSplitView(autosaves: autosaves)
         window.contentViewController = splitViewController
         window.setContentSize(Self.defaultContentSize)
-        window.toolbar = makeToolbar()
+        documentToolbar.searchDelegate = self
+        documentToolbar.shareItems = { [weak self] in
+            guard let document = self?.document as? NSDocument, document.fileURL != nil else { return [] }
+            return [document]
+        }
+        window.toolbar = documentToolbar.toolbar
         if !(autosaves && Self.hasSavedSidebarWidth) {
             window.layoutIfNeeded()
             splitViewController.splitView.setPosition(Self.initialSidebarWidth, ofDividerAt: 0)
@@ -398,14 +404,9 @@ final class PageInputs: Sendable {
 
     private func refresh() {
         sidebar.update(rows: SidebarModel.rows(for: session.document), selectedHeading: session.currentHeading)
-        let progress = SidebarModel.toolbarProgress(for: session.document)
-        progressLabel.stringValue = progress ?? ""
-        // Hidden, not just empty, so VoiceOver finds no blank element.
-        progressLabel.isHidden = progress == nil
-        progressLabel.setAccessibilityLabel(progress.map { _ in
-            let (done, total) = session.document.progress
-            return "\(done) of \(total) tasks done"
-        })
+        let (done, total) = session.document.progress
+        documentToolbar.showProgress(SidebarModel.toolbarProgress(for: session.document),
+                                     accessibilityLabel: "\(done) of \(total) tasks done")
         window?.subtitle = WindowSubtitle.text(
             isMissing: session.isFileMissing, isReadOnly: session.isReadOnly,
             isValidUTF8: session.document.isValidUTF8, isInsideAppBundle: environment.isInsideAppBundle(session.url))
@@ -553,75 +554,20 @@ final class PageInputs: Sendable {
 
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { ticksUndoManager }
 
-    // MARK: - Toolbar
-
-    private func makeToolbar() -> NSToolbar {
-        let toolbar = NSToolbar(identifier: Self.toolbarIdentifier)
-        toolbar.delegate = self
-        toolbar.displayMode = .iconOnly
-        toolbar.allowsUserCustomization = false
-        return toolbar
-    }
-
-    private var toolbarItems: [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, Self.progressItem, Self.findStatusItem,
-         Self.searchItem]
-    }
-
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarItems }
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarItems }
-
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
-                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem?
-    {
-        switch itemIdentifier {
-        case Self.progressItem:
-            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-            progressLabel.textColor = .secondaryLabelColor
-            progressLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-            progressLabel.isSelectable = false
-            progressLabel.alignment = .right
-            item.view = progressLabel
-            item.label = "Progress"
-            item.toolTip = "Tasks done"
-            return item
-        case Self.findStatusItem:
-            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-            findStatusLabel.textColor = .secondaryLabelColor
-            findStatusLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-            findStatusLabel.isSelectable = false
-            findStatusLabel.alignment = .right
-            findStatusLabel.isHidden = true
-            item.view = findStatusLabel
-            item.label = "Matches"
-            item.toolTip = "Matches for the search"
-            return item
-        case Self.searchItem:
-            let item = NSSearchToolbarItem(itemIdentifier: itemIdentifier)
-            item.searchField.placeholderString = "Find"
-            item.searchField.sendsWholeSearchString = true
-            item.searchField.delegate = self
-            item.searchField.setAccessibilityLabel("Find in document")
-            item.label = "Find"
-            searchToolbarItem = item
-            return item
-        default:
-            return nil
-        }
-    }
-
     // MARK: - Search
 
-    var searchField: NSSearchField? { searchToolbarItem?.searchField }
+    var searchField: NSSearchField? { documentToolbar.searchItem?.searchField }
     /// What the search field holds: what Find Next and Find Previous look for.
     var searchText: String { searchField?.stringValue ?? "" }
     /// The words beside the search field: how many matches, or "Not found"; empty with no search.
-    var findStatusText: String { findStatusLabel.stringValue }
+    var findStatusText: String { documentToolbar.findStatus }
 
-    /// Find… also offers a search made elsewhere since this window last looked.
+    /// Find… also offers a search made elsewhere since this window last looked. A hidden toolbar
+    /// (View ▸ Hide Toolbar) is shown, so the field can take the keyboard.
     @objc func focusSearch(_ sender: Any?) {
         takeFindPasteboard()
-        searchToolbarItem?.beginSearchInteraction()
+        if let toolbar = window?.toolbar, !toolbar.isVisible { toolbar.isVisible = true }
+        documentToolbar.searchItem?.beginSearchInteraction()
     }
 
     /// Return finds the next match, Shift-Return the previous one.
@@ -731,9 +677,7 @@ final class PageInputs: Sendable {
 
     private func showFindStatus(_ text: String, for query: String) {
         statusQuery = query
-        findStatusLabel.stringValue = text
-        // Hidden, not just empty, so VoiceOver finds no blank element.
-        findStatusLabel.isHidden = text.isEmpty
+        documentToolbar.showFindStatus(text)
     }
 }
 
@@ -881,19 +825,11 @@ extension DocumentWindowController {
     }
 
     /// The title a printed page carries: the file's name without its extension. It comes from a
-    /// file name, so its control and bidirectional characters (`ControlCharacters`) are taken out,
+    /// file name, so its control and bidirectional characters are taken out (`ControlCharacters.neutralised`),
     /// those that separate words becoming a space. It is only ever handed over as plain text (the
     /// job title), never read as markup or a format string. A name with nothing left is "Untitled".
     static func printTitle(for url: URL) -> String {
-        var scalars = String.UnicodeScalarView()
-        for scalar in url.deletingPathExtension().lastPathComponent.unicodeScalars {
-            if !ControlCharacters.contains(scalar) {
-                scalars.append(scalar)
-            } else if scalar.properties.isWhitespace {
-                scalars.append(" ")
-            }
-        }
-        let title = String(scalars)
+        let title = ControlCharacters.neutralised(url.deletingPathExtension().lastPathComponent)
         return title.trimmingCharacters(in: .whitespaces).isEmpty ? "Untitled" : title
     }
 
@@ -1000,6 +936,24 @@ extension DocumentWindowController {
 
     // MARK: Validation
 
+    private var canRevealInFinder: Bool { !session.isFileMissing }
+    private func canOpen(in editor: URL?) -> Bool { editor != nil && !session.isFileMissing }
+
+    /// The toolbar's Open in Editor and Reveal in Finder are enabled as File's items are; the
+    /// editor's tool tip names it, as the menu item's title does.
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        switch item.action {
+        case #selector(revealInFinder(_:)):
+            return canRevealInFinder
+        case #selector(openInEditor(_:)):
+            let editor = Editor.current(chosen: services.settings.editorURL)
+            item.toolTip = MainMenu.editorTitle(editor.map(Editor.displayName(of:)))
+            return canOpen(in: editor)
+        default:
+            return true
+        }
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(undoTick(_:)):
@@ -1009,11 +963,11 @@ extension DocumentWindowController {
             menuItem.title = ticksUndoManager.redoMenuItemTitle
             return ticksUndoManager.canRedo
         case #selector(revealInFinder(_:)):
-            return !session.isFileMissing
+            return canRevealInFinder
         case #selector(openInEditor(_:)):
             let editor = Editor.current(chosen: services.settings.editorURL)
             menuItem.title = MainMenu.editorTitle(editor.map(Editor.displayName(of:)))
-            return editor != nil && !session.isFileMissing
+            return canOpen(in: editor)
         case #selector(toggleSidebar(_:)):
             let collapsed = splitViewController.splitViewItems.first?.isCollapsed ?? false
             menuItem.title = collapsed ? "Show Sidebar" : "Hide Sidebar"

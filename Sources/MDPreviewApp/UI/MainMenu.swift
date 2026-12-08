@@ -17,6 +17,14 @@ import UniformTypeIdentifiers
     static let helpMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.help")
     static let servicesMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.services")
     static let themeMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.theme")
+    static let editMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.edit")
+
+    /// What the system adds to Edit as launching finishes and a viewer has no use for: Start
+    /// Dictation (`startDictation:`, an action no header declares, answered by `NSApplication`) and
+    /// Emoji & Symbols (`orderFrontCharacterPalette:`, `NSApplication.h`).
+    static let textInputActions: Set<Selector> = [
+        Selector(("startDictation:")), #selector(NSApplication.orderFrontCharacterPalette(_:)),
+    ]
 
     /// `shareItem` is the document controller's Share item (`NSDocumentController.standardShareMenuItem()`),
     /// placed in File; nil leaves File without one.
@@ -25,7 +33,7 @@ import UniformTypeIdentifiers
     {
         let main = NSMenu(title: "Main Menu")
         for menu in [
-            applicationMenu(), fileMenu(editorName: editorName, shareItem: shareItem), editMenu(),
+            applicationMenu(), fileMenu(editorName: editorName, shareItem: shareItem), editMenuItems(),
             viewMenu(themes: themes, selectedThemeID: selectedThemeID), goMenu(), windowMenuItems(), helpMenuItems(),
         ] {
             let item = NSMenuItem(title: menu.title, action: nil, keyEquivalent: "")
@@ -33,6 +41,29 @@ import UniformTypeIdentifiers
             main.addItem(item)
         }
         return main
+    }
+
+    /// Takes the text-input items (`textInputActions`) out of `menu` and its submenus, found by their
+    /// actions rather than titles, which follow the system language; then any separator they leave
+    /// at an end of a menu or beside another separator. Called once launching has finished, after
+    /// the system has added them. (Defaults keys said to stop it adding them,
+    /// `NSDisabledDictationMenuItem` and `NSDisabledCharacterPaletteMenuItem`, are undocumented, so
+    /// they are not used.)
+    static func removeTextInputItems(from menu: NSMenu) {
+        for item in menu.items {
+            if let action = item.action, textInputActions.contains(action) {
+                menu.removeItem(item)
+            } else if let submenu = item.submenu {
+                removeTextInputItems(from: submenu)
+            }
+        }
+        var previousIsSeparator = true
+        for item in menu.items {
+            if item.isSeparatorItem && previousIsSeparator { menu.removeItem(item) } else {
+                previousIsSeparator = item.isSeparatorItem
+            }
+        }
+        if let last = menu.items.last, last.isSeparatorItem { menu.removeItem(last) }
     }
 
     /// The title of the File menu's editor item.
@@ -99,8 +130,10 @@ import UniformTypeIdentifiers
         return menu
     }
 
-    private static func editMenu() -> NSMenu {
+    private static func editMenuItems() -> NSMenu {
+        // AppKit recognises the Edit menu by this title when it adds its own items to it.
         let menu = NSMenu(title: "Edit")
+        menu.identifier = editMenu
         menu.addItem(item("Undo Tick", #selector(DocumentWindowController.undoTick(_:)), "z"))
         menu.addItem(item("Redo Tick", #selector(DocumentWindowController.redoTick(_:)), "z", [.command, .shift]))
         menu.addItem(.separator())
@@ -120,11 +153,24 @@ import UniformTypeIdentifiers
         let findItem = NSMenuItem(title: "Find", action: nil, keyEquivalent: "")
         findItem.submenu = find
         menu.addItem(findItem)
+        // The standard actions (`NSTextView.h`). The page's web view answers them, speaking its
+        // selection, or the whole page with nothing selected; the Find field's editor speaks its own.
+        let speech = NSMenu(title: "Speech")
+        speech.addItem(item("Start Speaking", #selector(NSTextView.startSpeaking(_:))))
+        speech.addItem(item("Stop Speaking", #selector(NSTextView.stopSpeaking(_:))))
+        let speechItem = NSMenuItem(title: "Speech", action: nil, keyEquivalent: "")
+        speechItem.submenu = speech
+        menu.addItem(speechItem)
         return menu
     }
 
     private static func viewMenu(themes: [Theme], selectedThemeID: String) -> NSMenu {
         let menu = NSMenu(title: "View")
+        // The window's own actions (`NSWindow.h`). AppKit retitles Show Toolbar to Show or Hide
+        // Toolbar in its own words, because the item starts with one of its titles; it gives
+        // Customise Toolbar… no title of its own, so the app's spelling stays.
+        menu.addItem(item("Show Toolbar", #selector(NSWindow.toggleToolbarShown(_:)), "t", [.command, .option]))
+        menu.addItem(item("Customise Toolbar…", #selector(NSWindow.runToolbarCustomizationPalette(_:))))
         menu.addItem(item("Show Sidebar", #selector(DocumentWindowController.toggleSidebar(_:)), "s", [.command, .control]))
         menu.addItem(.separator())
         let theme = NSMenu(title: "Theme")

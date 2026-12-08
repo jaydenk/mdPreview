@@ -12,4 +12,20 @@ public enum ControlCharacters {
         default: false
         }
     }
+
+    /// `text` fit to show in the app's own chrome (a sidebar row, a print job's title): the
+    /// characters above are taken out, and those that separate words (a tab, a line break, a line
+    /// or paragraph separator) become a space so the words on either side stay apart. Nothing else
+    /// changes; trimming and any placeholder for an empty result are the caller's.
+    public static func neutralised(_ text: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if !contains(scalar) {
+                scalars.append(scalar)
+            } else if scalar.properties.isWhitespace {
+                scalars.append(" ")
+            }
+        }
+        return String(scalars)
+    }
 }
