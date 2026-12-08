@@ -708,6 +708,9 @@ private let longDocument = (0..<6).map { section in
         #expect(FindStatus.text(count: 1, query: "x") == "1 match")
         #expect(FindStatus.text(count: 2, query: "x") == "2 matches")
         #expect(FindStatus.text(count: 12, query: "x") == "12 matches")
+        #expect(FindStatus.text(count: 1_000, query: "x") == "1,000 matches")
+        #expect(FindStatus.text(count: 1_001, query: "x") == "1,000+ matches", "past the limit counting stops")
+        #expect(FindStatus.text(count: nil, query: "x") == "", "a count that could not be made shows nothing")
     }
 
     @Test func useSelectionForFindWritesTheFindPasteboard() async throws {
@@ -814,6 +817,89 @@ private let longDocument = (0..<6).map { section in
         field.stringValue = ""
         controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
         #expect(controller.findStatusText == "")
+    }
+
+    /// Typing counts once, after the last keystroke, not once per keystroke. The wait is injected,
+    /// so the test uses no real time.
+    @Test func countingWaitsForTheLastKeystroke() async throws {
+        let fixture = try WindowFixture("# List\n\nalpha beta\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        var waiting: [CheckedContinuation<Void, Never>] = []
+        controller.waitBeforeCount = { delay in
+            #expect(delay == DocumentWindowController.countDelay)
+            await withCheckedContinuation { waiting.append($0) }
+        }
+        var counted: [String] = []
+        controller.countInPage = { _, text in
+            counted.append(text)
+            return 1
+        }
+        let field = try #require(controller.searchField)
+        for text in ["b", "be", "bet"] {
+            field.stringValue = text
+            controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        }
+        #expect(await eventually { waiting.count == 3 })
+        for continuation in waiting { continuation.resume() }
+        #expect(await eventually { controller.findStatusText == "1 match" })
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(counted == ["bet"])
+
+        // A committed search counts at once, without the wait.
+        waiting = []
+        #expect(controller.searchCommand(#selector(NSResponder.insertNewline(_:)), text: "bet", modifiers: []))
+        #expect(await eventually { counted.count == 2 })
+        #expect(waiting.isEmpty)
+    }
+
+    /// A search taken before the page has loaded (say from Safari, as the window opens) shows no
+    /// count, not "Not found", and the right count once the page has its content.
+    @Test func aCountBeforeThePageIsReadyShowsNothingThenTheRightNumber() async throws {
+        let fixture = try WindowFixture("# List\n\nbeta and beta\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        let field = try #require(controller.searchField)
+        field.stringValue = "beta"
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        #expect(controller.findStatusText == "")
+        #expect(!controller.page.isReady)
+        #expect(await showOffScreen(controller))
+        #expect(await eventually { controller.findStatusText == "2 matches" })
+    }
+
+    /// A reload from disk that adds a match updates the count, as does a rebuilt page.
+    @Test func theCountFollowsTheDocument() async throws {
+        let fixture = try WindowFixture("# List\n\nbeta and beta\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        let field = try #require(controller.searchField)
+        field.stringValue = "beta"
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        #expect(await eventually { controller.findStatusText == "2 matches" })
+        try Data("# List\n\nbeta and beta\n\nand beta again\n".utf8).write(to: fixture.file)
+        #expect(await eventually { controller.findStatusText == "3 matches" })
+    }
+
+    @Test func aFailedCountShowsNothing() async throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        controller.findInPage = { _, _, _ in true }
+        controller.countInPage = { _, _ in 2 }
+        controller.searchField?.stringValue = "task"
+        #expect(controller.searchCommand(#selector(NSResponder.insertNewline(_:)), text: "task", modifiers: []))
+        #expect(await eventually { controller.findStatusText == "2 matches" })
+        controller.countInPage = { _, _ in nil }
+        #expect(controller.searchCommand(#selector(NSResponder.insertNewline(_:)), text: "task", modifiers: []))
+        #expect(await eventually { controller.findStatusText == "" })
     }
 
     /// Jump to Selection reaches the window controller from the page: the web view's own version

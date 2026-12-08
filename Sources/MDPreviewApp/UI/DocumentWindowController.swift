@@ -58,17 +58,27 @@ final class PageInputs: Sendable {
     var findInPage: @MainActor (DocumentPage, String, Bool) async -> Bool = { page, text, backwards in
         await page.find(text, backwards: backwards)
     }
-    /// Counts the matches in the page for the count beside the Find field; tests replace it.
-    var countInPage: @MainActor (DocumentPage, String) async -> Int = { page, text in
+    /// Counts the matches in the page for the count beside the Find field (nil when that is not
+    /// known); tests replace it.
+    var countInPage: @MainActor (DocumentPage, String) async -> Int? = { page, text in
         await page.countMatches(text)
     }
+    /// How long typing must pause before the count is taken.
+    static let countDelay: Duration = .milliseconds(200)
+    /// Waits `countDelay` before a count; tests replace it, so they need no real time.
+    var waitBeforeCount: @MainActor (Duration) async -> Void = { delay in try? await Task.sleep(for: delay) }
     /// The find pasteboard every app shares (`liveFindPasteboard`); a named one of their own in tests.
     let findPasteboard: NSPasteboard
     /// The find pasteboard's `changeCount` when this window last took its search or wrote one, so
     /// the same search is not put back over what the reader has typed since.
     private var seenFindPasteboardChange: Int?
-    /// Bumped for each count asked for, so a late answer for an older search is dropped.
-    private var countGeneration = 0
+    /// The count waiting or running for the field's search; cancelled by the next one.
+    private var countTask: Task<Void, Never>?
+    /// The search the status beside the field is about.
+    private var statusQuery = ""
+    /// The find pasteboard's search as of its `changeCount`, so validating a menu does not copy the
+    /// pasteboard's whole string each time.
+    private var findPasteboardSearchCache: (change: Int, search: String?)?
     /// How many times this window has shown the theme fallback notice.
     private(set) var themeFallbackNotices = 0
     /// The chosen theme that could not be loaded and has been reported, while that lasts.
@@ -222,6 +232,12 @@ final class PageInputs: Sendable {
             guard let self, let page, page === self.page else { return }
             self.pageEnded()
         }
+        // New content (the first render, a reload from disk, a rebuilt page's render) changes
+        // what the search matches.
+        page.onApply = { [weak self, weak page] in
+            guard let self, let page, page === self.page else { return }
+            self.updateMatchCount()
+        }
         session.onChange = { [weak self, weak session] in
             guard let self, let session, session === self.session else { return }
             self.refresh()
@@ -280,6 +296,7 @@ final class PageInputs: Sendable {
         page.onLink = nil
         page.onCopyLink = nil
         page.onTerminate = nil
+        page.onApply = nil
     }
 
     /// Builds a page and session for the file the retired session last showed.
@@ -330,6 +347,7 @@ final class PageInputs: Sendable {
         page.onLink = nil
         page.onCopyLink = nil
         page.onTerminate = nil
+        page.onApply = nil
         if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
         settingsObserver = nil
     }
@@ -593,11 +611,11 @@ final class PageInputs: Sendable {
     }
 
     /// Finds `text`, shares it on the find pasteboard (a committed search, as other apps do), and
-    /// counts again, as the document may have changed since the last count.
+    /// counts again at once.
     fileprivate func find(_ text: String, backwards: Bool) {
         guard !text.isEmpty else { return }
         shareSearch(text)
-        updateMatchCount()
+        updateMatchCount(immediately: true)
         let page = page
         let findInPage = findInPage
         Task { @MainActor in
@@ -612,40 +630,60 @@ final class PageInputs: Sendable {
         let change = findPasteboard.changeCount
         guard let searchField, evenIfSeen || change != seenFindPasteboardChange else { return false }
         seenFindPasteboardChange = change
-        guard let text = FindPasteboard.searchString(from: findPasteboard) else { return false }
+        guard let text = findPasteboardSearch else { return false }
         if searchField.stringValue != text {
             searchField.stringValue = text
-            updateMatchCount()
+            updateMatchCount(immediately: true)
         }
         return true
     }
 
+    /// The find pasteboard's search (`FindPasteboard.searchString(from:)`), read again only when
+    /// the pasteboard has changed.
+    var findPasteboardSearch: String? {
+        let change = findPasteboard.changeCount
+        if let cache = findPasteboardSearchCache, cache.change == change { return cache.search }
+        let search = FindPasteboard.searchString(from: findPasteboard)
+        findPasteboardSearchCache = (change, search)
+        return search
+    }
+
     /// Writes `text` to the find pasteboard unless it already holds that search.
     fileprivate func shareSearch(_ text: String) {
-        if FindPasteboard.searchString(from: findPasteboard) != text { FindPasteboard.write(text, to: findPasteboard) }
+        if findPasteboardSearch != text { FindPasteboard.write(text, to: findPasteboard) }
         seenFindPasteboardChange = findPasteboard.changeCount
     }
 
-    /// Counts the field's search in the page and shows the result beside the field. Only the
-    /// answer for the latest search is shown.
-    fileprivate func updateMatchCount() {
-        countGeneration += 1
+    /// Counts the field's search in the page and shows the result beside the field: after
+    /// `countDelay` without another change (typing), or `immediately` (a committed search). A newer
+    /// count cancels this one, and the page stops a superseded count of its own. Until the page is
+    /// ready nothing is shown; its first render counts again. While a new search waits, the old
+    /// search's count is not left beside it.
+    fileprivate func updateMatchCount(immediately: Bool = false) {
+        countTask?.cancel()
+        countTask = nil
         let query = searchText
-        guard !query.isEmpty else {
-            showFindStatus("")
+        if query != statusQuery { showFindStatus("", for: query) }
+        guard !query.isEmpty, page.isReady else {
+            showFindStatus("", for: query)
             return
         }
-        let generation = countGeneration
         let page = page
         let countInPage = countInPage
-        Task { @MainActor [weak self] in
+        let wait = waitBeforeCount
+        countTask = Task { @MainActor [weak self] in
+            if !immediately {
+                await wait(Self.countDelay)
+                guard !Task.isCancelled else { return }
+            }
             let count = await countInPage(page, query)
-            guard let self, generation == self.countGeneration else { return }
-            self.showFindStatus(FindStatus.text(count: count, query: query))
+            guard !Task.isCancelled, let self, page === self.page, self.searchText == query else { return }
+            self.showFindStatus(FindStatus.text(count: count, query: query), for: query)
         }
     }
 
-    private func showFindStatus(_ text: String) {
+    private func showFindStatus(_ text: String, for query: String) {
+        statusQuery = query
         findStatusLabel.stringValue = text
         // Hidden, not just empty, so VoiceOver finds no blank element.
         findStatusLabel.isHidden = text.isEmpty
@@ -712,11 +750,12 @@ extension DocumentWindowController {
             }
             self.searchField?.stringValue = text
             self.shareSearch(text)
-            self.updateMatchCount()
+            self.updateMatchCount(immediately: true)
         }
     }
 
-    /// Jump to Selection: scrolls the page so its selection is in view, in the middle.
+    /// Jump to Selection: scrolls the page so its selection is in view, in the middle. With nothing
+    /// selected (a caret included) it beeps and does nothing.
     @objc override func centerSelectionInVisibleArea(_ sender: Any?) {
         let page = page
         Task { @MainActor in
@@ -818,7 +857,7 @@ extension DocumentWindowController {
         case #selector(loadRemoteImages(_:)):
             return session.blockedRemoteImages > 0 && !session.allowsRemoteImages
         case #selector(findNextMatch(_:)), #selector(findPreviousMatch(_:)):
-            return !searchText.isEmpty || FindPasteboard.searchString(from: findPasteboard) != nil
+            return !searchText.isEmpty || findPasteboardSearch != nil
         case #selector(nextHeading(_:)):
             return session.adjacentHeading(forward: true) != nil
         case #selector(previousHeading(_:)):

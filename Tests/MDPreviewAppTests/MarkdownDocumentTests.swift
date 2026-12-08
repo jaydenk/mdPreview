@@ -46,11 +46,14 @@ import WebKit
         throws -> DocumentWindowController
     {
         let url = url ?? file
-        return DocumentWindowController(
+        let controller = DocumentWindowController(
             url: url, loaded: try DocumentLoader.load(url), services: services, environment: environment,
             findPasteboard: findPasteboard,
             // No frame or sidebar autosave: they would write to the test runner's defaults.
             autosaves: false, otherWindows: otherWindows, documentWindows: documentWindows)
+        // Counting follows the Find field at once: no test waits in real time for typing to pause.
+        controller.waitBeforeCount = { _ in }
+        return controller
     }
 
     func cleanUp() {

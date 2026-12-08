@@ -72,6 +72,8 @@ public final class DocumentPage: NSObject, PageSink {
     private(set) var contextLink: String?
     /// Called when the web content process ends; the page is blank and must be recreated.
     var onTerminate: (() -> Void)?
+    /// Called after new content is sent to the page (`apply(_:)`), once it is ready.
+    var onApply: (() -> Void)?
 
     static let openLinkItem = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierOpenLink")
     static let copyLinkItem = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierCopyLink")
@@ -97,7 +99,8 @@ public final class DocumentPage: NSObject, PageSink {
     private static let messageHandlerName = "mdp"
 
     private let schemeHandler: SchemeHandler
-    private var isReady = false
+    /// Whether the page script has reported ready; calls made before are queued.
+    private(set) var isReady = false
     private var loadRequested = false
     private var hasStartedLoading = false
     private var queued: [(body: String, arguments: [String: Any])] = []
@@ -141,11 +144,47 @@ public final class DocumentPage: NSObject, PageSink {
         return result.matchFound
     }
 
+    /// What one count did in the page, for the status beside the Find field and for tests.
+    struct MatchCountReport: Equatable {
+        /// The number of matches, at most `FindStatus.countLimit + 1` (counting stops there); nil
+        /// when the count was abandoned or ran out of its work budget, which is not "none".
+        var count: Int?
+        /// Steps taken: characters folded, characters scanned and letters compared.
+        var work: Int
+        /// A newer count started, so this one stopped at its next pause.
+        var abandoned = false
+        /// The count stopped at `countBudget(forLength:)` steps.
+        var exceededBudget = false
+        /// The page's text was folded afresh for this count (it had changed, or was never folded).
+        var foldedText = false
+    }
+
+    /// The most steps a count may take over `length` characters of folded text: a few passes over
+    /// the text and a million steps for checking the hits, whatever the search.
+    nonisolated static func countBudget(forLength length: Int) -> Int {
+        budgetPerCharacter * length + budgetBase
+    }
+
+    private nonisolated static let budgetPerCharacter = 8
+    private nonisolated static let budgetBase = 1_000_000
+
+    /// How often (in characters folded, or hits checked) a count pauses, letting a newer count stop it.
+    static let countChunk = 65_536
+
     /// How many times `text` appears in the page, counted as WebKit's find (`find(_:backwards:)`)
-    /// matches. WebKit's find reports only whether there is a match (`WKFindResult.matchFound`), so
-    /// the page's rendered text is searched here by a script of the app's own, in the app's content
-    /// world, apart from the page's script. `text` is handed over as an argument (data), never
-    /// written into the script.
+    /// matches; at most `FindStatus.countLimit + 1`. Nil when it is not known: the page is not
+    /// ready, the script failed, a newer count replaced this one, or it ran out of its budget.
+    func countMatches(_ text: String) async -> Int? {
+        await countReport(text)?.count
+    }
+
+    /// Counts `text` in the page and says what that took; nil when the page is not ready or the
+    /// script failed.
+    ///
+    /// WebKit's find reports only whether there is a match (`WKFindResult.matchFound`), so the
+    /// page's rendered text is searched by a script of the app's own, in the app's content world,
+    /// apart from the page's script. `text` is handed over as an argument (data), never written into
+    /// the script.
     ///
     /// The matching folds what WebKit's case-insensitive find was seen to fold (pinned by
     /// `countMatchesFollowsWebKitsMatching`): compatibility forms (ligatures, full-width letters),
@@ -153,15 +192,48 @@ public final class DocumentPage: NSObject, PageSink {
     /// follow WebKit's rule: a search letter without one matches the letter with any; a search
     /// letter with one matches only that. ß, æ and œ are treated the same way, as "ss", "ae" and
     /// "oe" carrying a mark (the combining grapheme joiner, U+034F), so "strasse" finds "Straße"
-    /// but "straße" does not find "strasse", as in WebKit. Matches do not overlap.
-    func countMatches(_ text: String) async -> Int {
-        guard !text.isEmpty else { return 0 }
+    /// but "straße" does not find "strasse", as in WebKit. Matches do not overlap. The text is the
+    /// page's `innerText` (one block or table cell never runs into the next, as in WebKit's find)
+    /// and the text of collapsed `<details>`, which WebKit's find searches and opens.
+    ///
+    /// Cost. The folded text is kept in the page and folded again only after the page's content
+    /// changes (a mutation observer marks it stale): one pass over the document, in chunks. Each
+    /// count then searches the accent-free text with `indexOf` and checks the accent rule only at
+    /// the hits. It stops one match past `FindStatus.countLimit`, and gives up (unknown) after
+    /// `countBudget(forLength:)` steps, so the worst case, a 1,000-letter accented search whose bare
+    /// letters match everywhere, costs about eight passes over the document rather than its length
+    /// times the search's. Every `countChunk` characters or hits it pauses, and stops if a newer
+    /// count has started.
+    func countReport(_ text: String) async -> MatchCountReport? {
+        guard isReady else { return nil }
+        guard !text.isEmpty else { return MatchCountReport(count: 0, work: 0) }
+        countGeneration += 1
         let result = try? await webView.callAsyncJavaScript(
-            Self.countScript, arguments: ["query": text], in: nil, contentWorld: .defaultClient)
-        return (result as? NSNumber)?.intValue ?? 0
+            Self.countScript,
+            arguments: ["query": text, "generation": countGeneration, "limit": FindStatus.countLimit,
+                        "chunk": Self.countChunk, "budgetPerCharacter": Self.budgetPerCharacter,
+                        "budgetBase": Self.budgetBase],
+            in: nil, contentWorld: .defaultClient)
+        guard let fields = result as? [String: Any], let work = (fields["work"] as? NSNumber)?.intValue else { return nil }
+        let abandoned = (fields["abandoned"] as? Bool) ?? false
+        let exceeded = (fields["exceeded"] as? Bool) ?? false
+        return MatchCountReport(
+            count: abandoned || exceeded ? nil : (fields["count"] as? NSNumber)?.intValue, work: work,
+            abandoned: abandoned, exceededBudget: exceeded, foldedText: (fields["folded"] as? Bool) ?? false)
     }
 
+    private var countGeneration = 0
+
     private static let countScript = """
+        const state = globalThis.mdpFindState || (globalThis.mdpFindState = { latest: 0, text: null, stale: true });
+        if (!state.observer) {
+            state.observer = new MutationObserver(() => { state.stale = true; });
+            state.observer.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+        }
+        state.latest = generation;
+        const superseded = () => state.latest !== generation;
+        const pause = () => new Promise((resolve) => setTimeout(resolve, 0));
+        const isMark = (c) => /\\p{M}/u.test(c);
         const fold = (s) => s.replace(/\\u00AD/g, '')
             .replace(/[\\u2018\\u2019\\u201A\\u201B]/g, "'")
             .replace(/[\\u201C\\u201D\\u201E\\u201F]/g, '"')
@@ -171,42 +243,108 @@ public final class DocumentPage: NSObject, PageSink {
             .replace(/ø/g, 'o\\u0338').replace(/ł/g, 'l\\u0337').replace(/đ/g, 'd\\u0335').replace(/ħ/g, 'h\\u0335')
             .replace(/[\\u3041-\\u30FF][\\u3099\\u309A]/g, (pair) => pair.normalize('NFC'))
             .replace(/[\\u30A1-\\u30F6]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
-        const marks = /\\p{M}/gu;
-        const isMark = (c) => /\\p{M}/u.test(c);
-        const target = fold(String(query));
-        const source = fold(document.body ? document.body.innerText : '');
-        if (!target) return 0;
-        let count = 0;
-        if (![...target].some(isMark)) {
-            const bare = source.replace(marks, '');
-            for (let at = bare.indexOf(target); at !== -1; at = bare.indexOf(target, at + target.length)) count++;
-            return count;
-        }
-        // Letters, each with the accents after it.
-        const split = (s) => {
-            const letters = [];
-            for (const c of s) {
-                if (isMark(c) && letters.length) letters[letters.length - 1].marks += c;
-                else letters.push({ base: c, marks: '' });
+        // A folded line without its accents, and the accents by the position of their letter.
+        const strip = (folded, offset, marks) => {
+            if (!/\\p{M}/u.test(folded)) return folded;
+            let bare = '';
+            let base = -1;
+            for (const c of folded) {
+                if (isMark(c)) {
+                    if (base >= 0) marks.set(offset + base, (marks.get(offset + base) || '') + c);
+                } else {
+                    base = bare.length;
+                    bare += c;
+                }
             }
-            return letters;
+            return bare;
         };
-        const text = split(source);
-        const wanted = split(target);
-        for (let i = 0; i + wanted.length <= text.length;) {
-            const matches = wanted.every((w, j) =>
-                w.base === text[i + j].base && (!w.marks || w.marks === text[i + j].marks));
-            if (matches) { count++; i += wanted.length; } else { i++; }
+        // Text of a collapsed <details>, which innerText leaves out: blocks and cells kept apart.
+        const blocks = new Set(['P', 'DIV', 'LI', 'UL', 'OL', 'DL', 'DT', 'DD', 'PRE', 'BLOCKQUOTE', 'TABLE',
+            'THEAD', 'TBODY', 'TFOOT', 'TR', 'DETAILS', 'SUMMARY', 'HR', 'SECTION', 'FIGURE',
+            'H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
+        const plain = (node, pre) => {
+            if (node.nodeType === Node.TEXT_NODE) return pre ? node.data : node.data.replace(/\\s+/g, ' ');
+            if (node.nodeType !== Node.ELEMENT_NODE || node.hasAttribute('hidden')) return '';
+            if (node.nodeName === 'BR') return '\\n';
+            const inner = Array.from(node.childNodes, (child) => plain(child, pre || node.nodeName === 'PRE')).join('');
+            if (node.nodeName === 'TD' || node.nodeName === 'TH') return inner + '\\t';
+            return blocks.has(node.nodeName) ? '\\n' + inner + '\\n' : inner;
+        };
+        const pageText = () => {
+            const closed = Array.from(document.querySelectorAll('details:not([open])'))
+                .filter((d) => !(d.parentElement && d.parentElement.closest('details:not([open])')));
+            const hidden = closed.map((d) => Array.from(d.childNodes)
+                .filter((n) => n.nodeName !== 'SUMMARY').map((n) => plain(n, false)).join(''));
+            return [document.body ? document.body.innerText : ''].concat(hidden).join('\\n');
+        };
+        let work = 0;
+        let folded = false;
+        const build = async () => {
+            state.stale = false;
+            const lines = pageText().split('\\n');
+            const parts = [];
+            const marks = new Map();
+            let offset = 0;
+            let since = 0;
+            for (const line of lines) {
+                const bare = strip(fold(line), offset, marks);
+                parts.push(bare);
+                offset += bare.length + 1;
+                work += line.length;
+                since += line.length;
+                if (since >= chunk) { since = 0; await pause(); }
+            }
+            state.text = { bare: parts.join('\\n'), marks };
+        };
+        if (state.stale || !state.text) {
+            if (!state.building) {
+                folded = true;
+                state.building = build().finally(() => { state.building = null; });
+            }
+            await state.building;
         }
-        return count;
+        if (superseded()) return { abandoned: true, work };
+        const { bare, marks } = state.text;
+        const wantedMarks = new Map();
+        const wanted = strip(fold(String(query)), 0, wantedMarks);
+        if (!wanted) return { count: 0, work, folded };
+        const checks = Array.from(wantedMarks.entries());
+        const budget = budgetPerCharacter * bare.length + budgetBase;
+        let count = 0;
+        let from = 0;
+        let hits = 0;
+        for (;;) {
+            const at = bare.indexOf(wanted, from);
+            if (at === -1) break;
+            work += (at - from) + wanted.length;
+            let accepted = true;
+            for (const [index, accents] of checks) {
+                work += 1;
+                if (marks.get(at + index) !== accents) { accepted = false; break; }
+            }
+            if (accepted) {
+                count += 1;
+                if (count > limit) break;
+                from = at + wanted.length;
+            } else {
+                from = at + 1;
+            }
+            if (work > budget) return { exceeded: true, work, folded };
+            hits += 1;
+            if (hits % chunk === 0) {
+                await pause();
+                if (superseded()) return { abandoned: true, work, folded };
+            }
+        }
+        return { count, work, folded };
         """
 
     /// Scrolls the page so the selection is in the middle of the view (Jump to Selection). False
-    /// when nothing is selected.
+    /// when nothing is selected, a caret included.
     func revealSelection() async -> Bool {
         let script = """
             const selection = window.getSelection();
-            if (!selection || selection.rangeCount === 0) return false;
+            if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return false;
             const rect = selection.getRangeAt(0).getBoundingClientRect();
             window.scrollTo({ left: window.scrollX,
                 top: window.scrollY + (rect.top + rect.bottom) / 2 - window.innerHeight / 2, behavior: 'instant' });
@@ -268,6 +406,7 @@ public final class DocumentPage: NSObject, PageSink {
             "firstHeadings": patch.firstHeadings,
             "revision": patch.revision,
         ] as [String: Any]])
+        if isReady { onApply?() }
     }
 
     public func setChecked(task: Int, _ isChecked: Bool) {

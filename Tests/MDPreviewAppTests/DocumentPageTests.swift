@@ -1158,10 +1158,13 @@ import WebKit
     }
 
     /// Pairs of document text and a search, chosen where WebKit's case-insensitive find folds more
-    /// than case. Observed on macOS 27 (WebKit's own find, `caseSensitive = false`): a search without
-    /// accents matches accented text ("resume" finds "résumé") but not the reverse; a search letter
-    /// with an accent must match that accent; ß matches "ss", ligatures and full-width letters their
-    /// plain forms, katakana hiragana, curly quotes straight ones.
+    /// than case, or where the page's structure decides what can match. Observed on macOS 27 (WebKit's
+    /// own find, `caseSensitive = false`): a search without accents matches accented text ("resume"
+    /// finds "résumé") but not the reverse; a search letter with an accent must match that accent;
+    /// "ss" finds ß but not the reverse, and so for æ and œ; ligatures and full-width letters match
+    /// their plain forms, katakana hiragana, curly quotes straight ones. No match crosses from one
+    /// block or table cell into the next; text inside a collapsed `<details>` is found (Find opens it),
+    /// and so is text in a code block.
     static let findCorpus: [(text: String, query: String)] = [
         ("résumé here", "resume"), ("resume here", "résumé"), ("résumé here", "resumé"), ("résume here", "resumé"),
         ("Straße here", "strasse"), ("strasse here", "straße"), ("ﬁsh here", "fish"), ("ÅNGSTRÖM", "angstrom"),
@@ -1172,9 +1175,21 @@ import WebKit
         ("aeble", "æble"), ("œuvre", "oeuvre"), ("oeuvre", "œuvre"), ("fish here", "ﬁsh"), ("full", "ｆｕｌｌ"),
         ("かたかな", "カタカナ"), ("STRASSE", "straße"), ("STRAẞE", "straße"), ("soft\u{AD}ware", "software"),
         ("nothing here", "absent"),
+        // Structure: blocks, cells, inline formatting, line breaks, collapsed and open details, code.
+        ("first part ends\n\nsecond starts", "ends second"), ("first part ends\n\nsecond starts", "endssecond"),
+        ("| a | b |\n|---|---|\n| cellone | celltwo |", "cellone celltwo"),
+        ("| a | b |\n|---|---|\n| cellone | celltwo |", "celltwo"),
+        ("an *emphasised* word", "an emphasised word"), ("line one  \nline two", "one line"),
+        ("<details><summary>Sum</summary>\n\nhiddenword here\n\n</details>", "hiddenword"),
+        ("<details><summary>Sum</summary>\n\nhidden ends\n\nnext starts\n\n</details>", "ends next"),
+        ("<details><summary>Sum</summary>\n\n<details><summary>Inner</summary>\n\ndeepword\n\n</details>\n\n</details>",
+         "deepword"),
+        ("<details open><summary>Sum</summary>\n\nshownword here\n\n</details>", "shownword"),
+        ("```swift\nlet codeword = 1\n```", "codeword = 1"),
     ]
 
-    /// The count beside the Find field agrees with WebKit's find on what matches.
+    /// The count beside the Find field agrees with WebKit's find on what matches. Each count is
+    /// taken before the find, which opens a collapsed `<details>` it finds text in.
     @Test func countMatchesFollowsWebKitsMatching() async throws {
         try await Self.withPage { h in
             // Step 1 of the plan: a search without accents finds accented text.
@@ -1183,9 +1198,9 @@ import WebKit
 
             for (text, query) in Self.findCorpus {
                 try await h.render(text + "\n")
-                let found = await h.page.find(query, backwards: false)
                 let count = await h.page.countMatches(query)
-                #expect((count > 0) == found, "\(query) in \(text): WebKit \(found), counted \(count)")
+                let found = await h.page.find(query, backwards: false)
+                #expect(count.map { $0 > 0 } == found, "\(query) in \(text): WebKit \(found), counted \(String(describing: count))")
             }
 
             try await h.render(Self.blocks(["alpha beta gamma", "beta again, Beta", "BETA"]))
@@ -1195,6 +1210,9 @@ import WebKit
             #expect(await h.page.countMatches("") == 0)
             try await h.render("aaaa\n")
             #expect(await h.page.countMatches("aa") == 2, "matches do not overlap")
+            // Nested collapsed details are counted once.
+            try await h.render("<details><summary>S</summary>\n\n<details><summary>T</summary>\n\nonce\n\n</details>\n\n</details>\n")
+            #expect(await h.page.countMatches("once") == 1)
         }
     }
 
@@ -1206,6 +1224,87 @@ import WebKit
             #expect(await h.page.countMatches("\\\" + (window.hacked = 2) + \\\"") == 1)
             #expect(await h.page.countMatches("${window.hacked = 3}") == 0)
             #expect(try await h.jsString("return typeof window.hacked") == "undefined")
+        }
+    }
+
+    /// Before the page is ready there is nothing to count, which is not the same as no match.
+    @Test func countMatchesIsUnknownBeforeThePageIsReady() async throws {
+        let h = try await WebHarness.make(load: false)
+        defer { h.close() }
+        #expect(await h.page.countMatches("anything") == nil)
+    }
+
+    /// Counting stops one past `FindStatus.countLimit`, which the status shows as "1,000+ matches".
+    @Test func countMatchesStopsPastTheLimit() async throws {
+        try await Self.withPage { h in
+            try await h.render(String(repeating: "x ", count: 1_500) + "\n")
+            #expect(await h.page.countMatches("x") == FindStatus.countLimit + 1)
+            try await h.render(String(repeating: "x ", count: 1_000) + "\n")
+            #expect(await h.page.countMatches("x") == FindStatus.countLimit)
+        }
+    }
+
+    /// The worst case another app can leave on the find pasteboard, 1,000 accented letters, against
+    /// a document that matches its bare letters everywhere: the count gives up within its work
+    /// budget (measured in steps, not time) and is unknown rather than wrong.
+    @Test func aLongAccentedSearchIsBoundedInWork() async throws {
+        try await Self.withPage { h in
+            let length = 300_000
+            try await h.render(String(repeating: "a", count: length) + "\n")
+            let report = try #require(await h.page.countReport(String(repeating: "á", count: 1_000)))
+            #expect(report.count == nil)
+            #expect(report.exceededBudget)
+            #expect(report.work <= DocumentPage.countBudget(forLength: length) + 2_000,
+                    "\(report.work) steps for \(length) characters")
+            // An ordinary search over the same text finishes well inside the budget.
+            let plain = try #require(await h.page.countReport(String(repeating: "a", count: 1_000)))
+            #expect(plain.count == length / 1_000)
+            #expect(!plain.exceededBudget)
+        }
+    }
+
+    /// A newer count supersedes an older one still running in the page, which stops at its next pause.
+    @Test func aSupersededCountIsAbandoned() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks((0..<4_000).map { "Paragraph \($0) with several words in it" }))
+            let first = Task { @MainActor in await h.page.countReport("words") }
+            let second = Task { @MainActor in await h.page.countReport("paragraph 3999 ") }
+            let older = try #require(await first.value)
+            let newer = try #require(await second.value)
+            #expect(older.abandoned)
+            #expect(older.count == nil)
+            #expect(newer.count == 1)
+        }
+    }
+
+    /// The text is folded once per change of the page, not once per keystroke.
+    @Test func countingAgainReusesTheFoldedText() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["alpha beta", "gamma"]))
+            let first = try #require(await h.page.countReport("beta"))
+            let second = try #require(await h.page.countReport("gamma"))
+            #expect(first.foldedText)
+            #expect(!second.foldedText)
+            try await h.render(Self.blocks(["alpha beta", "gamma", "beta"]))
+            let third = try #require(await h.page.countReport("beta"))
+            #expect(third.foldedText, "a patch changes the text")
+            #expect(third.count == 2)
+        }
+    }
+
+    /// Jump to Selection with only a caret has nothing to bring into view.
+    @Test func revealSelectionNeedsASelection() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(Self.paragraphs(80)))
+            try await h.js("""
+                const p = document.querySelectorAll('#doc p')[60];
+                getSelection().collapse(p.firstChild, 3);
+                scrollTo(0, 0);
+                """)
+            #expect(await !h.page.revealSelection())
+            #expect(try await h.jsDouble("return scrollY") == 0)
+            try await h.js("getSelection().removeAllRanges()")
+            #expect(await !h.page.revealSelection())
         }
     }
 

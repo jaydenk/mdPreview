@@ -46,12 +46,24 @@ enum FindPasteboard {
 /// (`WKFindResult.matchFound`), not which one is selected, so this gives the number of matches
 /// and no "3 of 12".
 enum FindStatus {
-    static func text(count: Int, query: String) -> String {
-        guard !query.isEmpty else { return "" }
+    /// Counting stops one match past this; the status then reads "1,000+ matches".
+    static let countLimit = 1_000
+
+    /// Nothing without a search or without a count (one that failed, or a page not yet loaded),
+    /// so the field never says "Not found" when that is not known.
+    static func text(count: Int?, query: String) -> String {
+        guard !query.isEmpty, let count else { return "" }
         return switch count {
         case 0: "Not found"
         case 1: "1 match"
-        default: "\(count) matches"
+        case ...countLimit: "\(grouped(count)) matches"
+        default: "\(grouped(countLimit))+ matches"
         }
+    }
+
+    /// The number with Australian digit grouping ("1,000"), as the rest of the app's text is
+    /// Australian English.
+    private static func grouped(_ number: Int) -> String {
+        number.formatted(.number.locale(Locale(identifier: "en_AU")))
     }
 }
