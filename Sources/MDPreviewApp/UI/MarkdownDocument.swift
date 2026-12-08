@@ -110,7 +110,9 @@ public final class MarkdownDocument: MDPDocumentBase {
             Self.log.fault("A document window was asked for without the app's services or a loaded file")
             return
         }
-        addWindowController(DocumentWindowController(url: url, loaded: loadedDocument, services: services))
+        addWindowController(DocumentWindowController(
+            url: url, loaded: loadedDocument, services: services,
+            findPasteboard: DocumentWindowController.liveFindPasteboard))
     }
 
     /// `NSDocument` sets this when the file is moved or renamed while open (possibly off the main

@@ -201,7 +201,9 @@ The script generates `App/mdPreview.xcodeproj` (git-ignored), builds with `xcode
 The app opens Markdown files in document windows: a headings sidebar, a toolbar with task progress and Find, and the rendered page, where boxes can be ticked. With nothing to open it shows the Open panel. It has the usual Mac menu bar:
 
 - **File:** Open, Open Recent (supplied by macOS, which lists the files you have opened), Close, Reveal in Finder, Open in your editor (chosen in Settings, otherwise the default app for plain text), Export as PDF, Page Setup and Print. There is no Save: the only change mdPreview makes to a file is a tick.
-- **Edit:** Undo and Redo for ticks, Cut, Copy, Paste (for the Find field), Select All, and Find (⌘F, ⌘G, ⇧⌘G, ⌘E).
+- **Edit:** Undo and Redo for ticks, Cut, Copy, Paste (for the Find field), Select All, and Find (⌘F, ⌘G, ⇧⌘G, ⌘E, ⌘J).
+
+Find shares its search with other apps through the macOS find pasteboard, as Safari and TextEdit do: a search made in another app is offered in the Find field when you come back to an mdPreview window or press ⌘F, Find Next (⌘G) with an empty field looks for it, and a search committed here (Return, ⌘G, or Use Selection for Find, ⌘E) is offered by other apps in turn. Only the first line of what another app shared is taken, at most 1,000 characters, without control characters. Beside the Find field, a count reads `1 match`, `12 matches` or `Not found` (WebKit's find says only whether there is a match, so there is no "3 of 12"); it counts matches the way the find does, ignoring case and, for letters typed without accents, accents (`resume` finds `résumé`). Jump to Selection (⌘J) scrolls the page back to the selected text.
 - **View:** the sidebar, the theme, zoom (⌘0, ⌘+, ⌘−), Load Remote Images for the front document, and full screen.
 - **Go:** next and previous heading (⌥⌘↓, ⌥⌘↑), top and bottom (⌘↑, ⌘↓).
 - **mdPreview ▸ Settings** (⌘,): theme, whether remote images always load, and the editor. **Acknowledgements** shows `THIRD-PARTY-NOTICES.md`, which the Xcode target copies into the app.

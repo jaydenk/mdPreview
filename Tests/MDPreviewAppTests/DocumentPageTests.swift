@@ -1157,6 +1157,58 @@ import WebKit
         }
     }
 
+    /// Pairs of document text and a search, chosen where WebKit's case-insensitive find folds more
+    /// than case. Observed on macOS 27 (WebKit's own find, `caseSensitive = false`): a search without
+    /// accents matches accented text ("resume" finds "résumé") but not the reverse; a search letter
+    /// with an accent must match that accent; ß matches "ss", ligatures and full-width letters their
+    /// plain forms, katakana hiragana, curly quotes straight ones.
+    static let findCorpus: [(text: String, query: String)] = [
+        ("résumé here", "resume"), ("resume here", "résumé"), ("résumé here", "resumé"), ("résume here", "resumé"),
+        ("Straße here", "strasse"), ("strasse here", "straße"), ("ﬁsh here", "fish"), ("ÅNGSTRÖM", "angstrom"),
+        ("naïve", "NAIVE"), ("cafe\u{301}", "café"), ("café", "cafe\u{301}"), ("ΣΊΣΥΦΟΣ", "σίσυφος"),
+        ("ｆｕｌｌ", "full"), ("カタカナ", "かたかな"), ("ガラス", "からす"), ("からす", "ガラス"), ("æble", "aeble"),
+        ("øre", "ore"), ("ore", "øre"), ("Łódź", "lodz"), ("lodz", "łódź"), ("don’t", "don't"),
+        ("don't", "don’t"), ("“quoted”", "\"quoted\""), ("İstanbul", "istanbul"), ("plain text", "TEXT"),
+        ("aeble", "æble"), ("œuvre", "oeuvre"), ("oeuvre", "œuvre"), ("fish here", "ﬁsh"), ("full", "ｆｕｌｌ"),
+        ("かたかな", "カタカナ"), ("STRASSE", "straße"), ("STRAẞE", "straße"), ("soft\u{AD}ware", "software"),
+        ("nothing here", "absent"),
+    ]
+
+    /// The count beside the Find field agrees with WebKit's find on what matches.
+    @Test func countMatchesFollowsWebKitsMatching() async throws {
+        try await Self.withPage { h in
+            // Step 1 of the plan: a search without accents finds accented text.
+            try await h.render("résumé\n")
+            #expect(await h.page.find("resume", backwards: false))
+
+            for (text, query) in Self.findCorpus {
+                try await h.render(text + "\n")
+                let found = await h.page.find(query, backwards: false)
+                let count = await h.page.countMatches(query)
+                #expect((count > 0) == found, "\(query) in \(text): WebKit \(found), counted \(count)")
+            }
+
+            try await h.render(Self.blocks(["alpha beta gamma", "beta again, Beta", "BETA"]))
+            #expect(await h.page.countMatches("beta") == 4)
+            #expect(await h.page.countMatches("a b") == 1, "across words")
+            #expect(await h.page.countMatches("aa") == 0)
+            #expect(await h.page.countMatches("") == 0)
+            try await h.render("aaaa\n")
+            #expect(await h.page.countMatches("aa") == 2, "matches do not overlap")
+        }
+    }
+
+    /// The search is handed to the page as data: script-like text is only text to look for.
+    @Test func countMatchesTreatsTheSearchAsText() async throws {
+        try await Self.withPage { h in
+            try await h.render("Say `'); window.hacked = 1; ('` and `\\\" + (window.hacked = 2) + \\\"`\n")
+            #expect(await h.page.countMatches("'); window.hacked = 1; ('") == 1)
+            #expect(await h.page.countMatches("\\\" + (window.hacked = 2) + \\\"") == 1)
+            #expect(await h.page.countMatches("${window.hacked = 3}") == 0)
+            #expect(try await h.jsString("return typeof window.hacked") == "undefined")
+        }
+    }
+
     /// A menu of WebKit-style items: each short name becomes `WKMenuItemIdentifier<name>`, as title
     /// and identifier, aimed at `target`; "" is a separator.
     static func webKitMenu(_ names: [String], target: AnyObject? = nil) -> NSMenu {

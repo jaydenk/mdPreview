@@ -16,6 +16,8 @@ import WebKit
     let suiteName = "mdpreview.tests.window.\(UUID().uuidString)"
     let defaults: UserDefaults
     let services: AppServices
+    /// A find pasteboard of the test's own, never the shared one; released by `cleanUp`.
+    let findPasteboard = NSPasteboard(name: .init("mdPreview.test.\(UUID().uuidString)"))
     private(set) var opened: [LinkTarget] = []
     private(set) var clipboard: [String] = []
 
@@ -46,11 +48,13 @@ import WebKit
         let url = url ?? file
         return DocumentWindowController(
             url: url, loaded: try DocumentLoader.load(url), services: services, environment: environment,
+            findPasteboard: findPasteboard,
             // No frame or sidebar autosave: they would write to the test runner's defaults.
             autosaves: false, otherWindows: otherWindows, documentWindows: documentWindows)
     }
 
     func cleanUp() {
+        findPasteboard.releaseGlobally()
         UserDefaults().removePersistentDomain(forName: suiteName)
         try? FileManager.default.removeItem(at: folder)
     }

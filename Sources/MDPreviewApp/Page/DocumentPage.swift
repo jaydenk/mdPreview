@@ -141,6 +141,81 @@ public final class DocumentPage: NSObject, PageSink {
         return result.matchFound
     }
 
+    /// How many times `text` appears in the page, counted as WebKit's find (`find(_:backwards:)`)
+    /// matches. WebKit's find reports only whether there is a match (`WKFindResult.matchFound`), so
+    /// the page's rendered text is searched here by a script of the app's own, in the app's content
+    /// world, apart from the page's script. `text` is handed over as an argument (data), never
+    /// written into the script.
+    ///
+    /// The matching folds what WebKit's case-insensitive find was seen to fold (pinned by
+    /// `countMatchesFollowsWebKitsMatching`): compatibility forms (ligatures, full-width letters),
+    /// case, katakana as hiragana, curly quotes as straight ones and the soft hyphen away. Accents
+    /// follow WebKit's rule: a search letter without one matches the letter with any; a search
+    /// letter with one matches only that. ß, æ and œ are treated the same way, as "ss", "ae" and
+    /// "oe" carrying a mark (the combining grapheme joiner, U+034F), so "strasse" finds "Straße"
+    /// but "straße" does not find "strasse", as in WebKit. Matches do not overlap.
+    func countMatches(_ text: String) async -> Int {
+        guard !text.isEmpty else { return 0 }
+        let result = try? await webView.callAsyncJavaScript(
+            Self.countScript, arguments: ["query": text], in: nil, contentWorld: .defaultClient)
+        return (result as? NSNumber)?.intValue ?? 0
+    }
+
+    private static let countScript = """
+        const fold = (s) => s.replace(/\\u00AD/g, '')
+            .replace(/[\\u2018\\u2019\\u201A\\u201B]/g, "'")
+            .replace(/[\\u201C\\u201D\\u201E\\u201F]/g, '"')
+            .normalize('NFKD').toLowerCase().normalize('NFKD')
+            .replace(/ß/g, 's\\u034Fs\\u034F').replace(/æ/g, 'a\\u034Fe\\u034F').replace(/œ/g, 'o\\u034Fe\\u034F')
+            .replace(/ς/g, 'σ')
+            .replace(/ø/g, 'o\\u0338').replace(/ł/g, 'l\\u0337').replace(/đ/g, 'd\\u0335').replace(/ħ/g, 'h\\u0335')
+            .replace(/[\\u3041-\\u30FF][\\u3099\\u309A]/g, (pair) => pair.normalize('NFC'))
+            .replace(/[\\u30A1-\\u30F6]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+        const marks = /\\p{M}/gu;
+        const isMark = (c) => /\\p{M}/u.test(c);
+        const target = fold(String(query));
+        const source = fold(document.body ? document.body.innerText : '');
+        if (!target) return 0;
+        let count = 0;
+        if (![...target].some(isMark)) {
+            const bare = source.replace(marks, '');
+            for (let at = bare.indexOf(target); at !== -1; at = bare.indexOf(target, at + target.length)) count++;
+            return count;
+        }
+        // Letters, each with the accents after it.
+        const split = (s) => {
+            const letters = [];
+            for (const c of s) {
+                if (isMark(c) && letters.length) letters[letters.length - 1].marks += c;
+                else letters.push({ base: c, marks: '' });
+            }
+            return letters;
+        };
+        const text = split(source);
+        const wanted = split(target);
+        for (let i = 0; i + wanted.length <= text.length;) {
+            const matches = wanted.every((w, j) =>
+                w.base === text[i + j].base && (!w.marks || w.marks === text[i + j].marks));
+            if (matches) { count++; i += wanted.length; } else { i++; }
+        }
+        return count;
+        """
+
+    /// Scrolls the page so the selection is in the middle of the view (Jump to Selection). False
+    /// when nothing is selected.
+    func revealSelection() async -> Bool {
+        let script = """
+            const selection = window.getSelection();
+            if (!selection || selection.rangeCount === 0) return false;
+            const rect = selection.getRangeAt(0).getBoundingClientRect();
+            window.scrollTo({ left: window.scrollX,
+                top: window.scrollY + (rect.top + rect.bottom) / 2 - window.innerHeight / 2, behavior: 'instant' });
+            return true;
+            """
+        let result = try? await webView.callAsyncJavaScript(script, contentWorld: .defaultClient)
+        return result as? Bool ?? false
+    }
+
     /// The text selected in the page, or "" when nothing is. WebKit offers no public way to read
     /// the selection, so it is read in the app's own content world, apart from the page's script.
     func selectedText() async -> String {
@@ -369,9 +444,18 @@ private final class MessageRelay: NSObject, WKScriptMessageHandler {
     }
 }
 
-/// Prepares the context menu WebKit builds before it opens.
+/// Prepares the context menu WebKit builds before it opens, and leaves Jump to Selection to the
+/// window controller.
 private final class PageWebView: WKWebView {
     weak var page: DocumentPage?
+
+    /// WKWebView answers `centerSelectionInVisibleArea:` itself, but validates it through its web
+    /// content process, so the item is disabled until that answer arrives and a first Command-J
+    /// can be lost. Not answering it here lets the action travel on to the window controller,
+    /// which reveals the selection with a script of its own.
+    override func responds(to selector: Selector!) -> Bool {
+        selector == #selector(NSResponder.centerSelectionInVisibleArea(_:)) ? false : super.responds(to: selector)
+    }
 
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)

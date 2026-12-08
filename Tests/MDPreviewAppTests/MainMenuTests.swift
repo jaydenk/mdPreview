@@ -47,7 +47,8 @@ import Testing
         #expect(titles(5) == ["Minimise", "Zoom", "Bring All to Front"])
         #expect(titles(6) == ["mdPreview Help"])
         let find = menu.items[2].submenu?.items.last?.submenu
-        #expect(find?.items.map(\.title) == ["Find…", "Find Next", "Find Previous", "Use Selection for Find"])
+        #expect(find?.items.map(\.title) == ["Find…", "Find Next", "Find Previous", "Use Selection for Find",
+                                             "Jump to Selection"])
     }
 
     @Test func keyEquivalentsAreTheStandardOnes() {
@@ -84,6 +85,7 @@ import Testing
         #expect(shortcut(#selector(DocumentWindowController.findNextMatch(_:))) == "⌘g")
         #expect(shortcut(#selector(DocumentWindowController.findPreviousMatch(_:))) == "⇧⌘g")
         #expect(shortcut(#selector(DocumentWindowController.useSelectionForFind(_:))) == "⌘e")
+        #expect(shortcut(#selector(NSResponder.centerSelectionInVisibleArea(_:))) == "⌘j")
         #expect(shortcut(#selector(DocumentWindowController.toggleSidebar(_:))) == "⌃⌘s")
         #expect(shortcut(#selector(AppDelegate.actualSize(_:))) == "⌘0")
         #expect(shortcut(#selector(AppDelegate.zoomIn(_:))) == "⌘+")
@@ -94,6 +96,16 @@ import Testing
         #expect(shortcut(#selector(DocumentWindowController.scrollToTop(_:))) == "⌘" + up)
         #expect(shortcut(#selector(DocumentWindowController.scrollToBottom(_:))) == "⌘" + down)
         #expect(shortcut(#selector(NSWindow.performMiniaturize(_:))) == "⌘m")
+    }
+
+    /// Jump to Selection is the standard action (`NSResponder.h`) on Command-J, in Edit ▸ Find.
+    @Test func jumpToSelectionIsCommandJ() throws {
+        let menu = build()
+        let jump = try #require(item(menu, action: #selector(NSResponder.centerSelectionInVisibleArea(_:))))
+        #expect(jump.title == "Jump to Selection")
+        #expect(jump.keyEquivalent == "j")
+        #expect(jump.keyEquivalentModifierMask == .command)
+        #expect(jump.menu?.title == "Find")
     }
 
     /// Command-+ and Command-= both zoom in; Command-- zooms out.

@@ -105,6 +105,8 @@ import UniformTypeIdentifiers
         find.addItem(item("Find Next", #selector(DocumentWindowController.findNextMatch(_:)), "g"))
         find.addItem(item("Find Previous", #selector(DocumentWindowController.findPreviousMatch(_:)), "g", [.command, .shift]))
         find.addItem(item("Use Selection for Find", #selector(DocumentWindowController.useSelectionForFind(_:)), "e"))
+        // The standard action (`NSResponder.h`); the page's web view leaves it to the window.
+        find.addItem(item("Jump to Selection", #selector(NSResponder.centerSelectionInVisibleArea(_:)), "j"))
         let findItem = NSMenuItem(title: "Find", action: nil, keyEquivalent: "")
         findItem.submenu = find
         menu.addItem(findItem)

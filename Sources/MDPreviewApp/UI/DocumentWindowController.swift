@@ -32,6 +32,7 @@ final class PageInputs: Sendable {
     static let toolbarIdentifier = "mdPreview.document"
     static let progressItem = NSToolbarItem.Identifier("mdPreview.progress")
     static let searchItem = NSToolbarItem.Identifier("mdPreview.search")
+    static let findStatusItem = NSToolbarItem.Identifier("mdPreview.findStatus")
     static let defaultContentSize = NSSize(width: 900, height: 700)
     static let minimumContentSize = NSSize(width: 480, height: 320)
     static let themeFallbackNotice = "That theme could not be loaded, so the default is in use."
@@ -57,6 +58,17 @@ final class PageInputs: Sendable {
     var findInPage: @MainActor (DocumentPage, String, Bool) async -> Bool = { page, text, backwards in
         await page.find(text, backwards: backwards)
     }
+    /// Counts the matches in the page for the count beside the Find field; tests replace it.
+    var countInPage: @MainActor (DocumentPage, String) async -> Int = { page, text in
+        await page.countMatches(text)
+    }
+    /// The find pasteboard every app shares (`liveFindPasteboard`); a named one of their own in tests.
+    let findPasteboard: NSPasteboard
+    /// The find pasteboard's `changeCount` when this window last took its search or wrote one, so
+    /// the same search is not put back over what the reader has typed since.
+    private var seenFindPasteboardChange: Int?
+    /// Bumped for each count asked for, so a late answer for an older search is dropped.
+    private var countGeneration = 0
     /// How many times this window has shown the theme fallback notice.
     private(set) var themeFallbackNotices = 0
     /// The chosen theme that could not be loaded and has been reported, while that lasts.
@@ -68,6 +80,7 @@ final class PageInputs: Sendable {
     let sidebar = SidebarViewController()
     private let content = PageContainerViewController()
     private let progressLabel = NSTextField(labelWithString: "")
+    private let findStatusLabel = NSTextField(labelWithString: "")
     private var searchToolbarItem: NSSearchToolbarItem?
     private var settingsObserver: (any NSObjectProtocol)?
     private var rebuilds: [ContinuousClock.Instant] = []
@@ -83,14 +96,19 @@ final class PageInputs: Sendable {
     /// width to any defaults. `otherWindows` gives the document windows on screen, front to back,
     /// which the new window cascades from; `documentWindows` gives every open document window,
     /// whatever its state, which decides whether it takes the saved frame.
+    ///
+    /// `findPasteboard` is `liveFindPasteboard` in the app and has no default, so nothing (a test
+    /// least of all) reaches the find pasteboard every app shares without saying so.
     init(url: URL, loaded: LoadedDocument, services: AppServices,
          environment: DocumentSession.Environment = DocumentWindowController.liveEnvironment,
+         findPasteboard: NSPasteboard,
          autosaves: Bool = true,
          otherWindows: @MainActor () -> [NSWindow] = AppDelegate.visibleDocumentWindows,
          documentWindows: @MainActor () -> [DocumentWindowController] = AppDelegate.openDocumentWindows)
     {
         self.services = services
         self.environment = environment
+        self.findPasteboard = findPasteboard
         let inputs = PageInputs(documentFolder: url.deletingLastPathComponent())
         self.inputs = inputs
         let server = Self.makeServer(inputs: inputs, themes: services.themes)
@@ -148,6 +166,9 @@ final class PageInputs: Sendable {
             },
             open: { target in opener.open(target) })
     }
+
+    /// The find pasteboard shared by every app (`NSPasteboardNameFind`, `NSPasteboard.h`).
+    static var liveFindPasteboard: NSPasteboard { NSPasteboard(name: .find) }
 
     override var undoManager: UndoManager? { ticksUndoManager }
 
@@ -366,9 +387,12 @@ final class PageInputs: Sendable {
         session.refreshTheme()
     }
 
-    /// A theme file may have gone or come back while the window was in the background.
+    /// A theme file may have gone or come back while the window was in the background, and
+    /// another app (or window) may have made a search since, which this window then offers. The
+    /// window becomes key again when the app is activated, so this covers switching apps too.
     func windowDidBecomeKey(_ notification: Notification) {
         applyAppearance()
+        takeFindPasteboard()
     }
 
     func headingPicked(_ index: Int, byClick: Bool) {
@@ -490,7 +514,8 @@ final class PageInputs: Sendable {
     }
 
     private var toolbarItems: [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, Self.progressItem, Self.searchItem]
+        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, Self.progressItem, Self.findStatusItem,
+         Self.searchItem]
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarItems }
@@ -509,6 +534,17 @@ final class PageInputs: Sendable {
             item.view = progressLabel
             item.label = "Progress"
             item.toolTip = "Tasks done"
+            return item
+        case Self.findStatusItem:
+            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+            findStatusLabel.textColor = .secondaryLabelColor
+            findStatusLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+            findStatusLabel.isSelectable = false
+            findStatusLabel.alignment = .right
+            findStatusLabel.isHidden = true
+            item.view = findStatusLabel
+            item.label = "Matches"
+            item.toolTip = "Matches for the search"
             return item
         case Self.searchItem:
             let item = NSSearchToolbarItem(itemIdentifier: itemIdentifier)
@@ -529,14 +565,23 @@ final class PageInputs: Sendable {
     var searchField: NSSearchField? { searchToolbarItem?.searchField }
     /// What the search field holds: what Find Next and Find Previous look for.
     var searchText: String { searchField?.stringValue ?? "" }
+    /// The words beside the search field: how many matches, or "Not found"; empty with no search.
+    var findStatusText: String { findStatusLabel.stringValue }
 
+    /// Find… also offers a search made elsewhere since this window last looked.
     @objc func focusSearch(_ sender: Any?) {
+        takeFindPasteboard()
         searchToolbarItem?.beginSearchInteraction()
     }
 
     /// Return finds the next match, Shift-Return the previous one.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         searchCommand(commandSelector, text: control.stringValue, modifiers: NSApp.currentEvent?.modifierFlags ?? [])
+    }
+
+    /// The count follows the field as the reader types.
+    func controlTextDidChange(_ notification: Notification) {
+        updateMatchCount()
     }
 
     /// Handles a command from the search field: Return finds forwards, Shift-Return backwards.
@@ -547,13 +592,63 @@ final class PageInputs: Sendable {
         return true
     }
 
+    /// Finds `text`, shares it on the find pasteboard (a committed search, as other apps do), and
+    /// counts again, as the document may have changed since the last count.
     fileprivate func find(_ text: String, backwards: Bool) {
         guard !text.isEmpty else { return }
+        shareSearch(text)
+        updateMatchCount()
         let page = page
         let findInPage = findInPage
         Task { @MainActor in
             if await !findInPage(page, text, backwards) { NSSound.beep() }
         }
+    }
+
+    /// Puts the find pasteboard's search in the field, if it has one this window has not taken
+    /// (or written) yet; with `evenIfSeen`, whenever it has one.
+    @discardableResult
+    fileprivate func takeFindPasteboard(evenIfSeen: Bool = false) -> Bool {
+        let change = findPasteboard.changeCount
+        guard let searchField, evenIfSeen || change != seenFindPasteboardChange else { return false }
+        seenFindPasteboardChange = change
+        guard let text = FindPasteboard.searchString(from: findPasteboard) else { return false }
+        if searchField.stringValue != text {
+            searchField.stringValue = text
+            updateMatchCount()
+        }
+        return true
+    }
+
+    /// Writes `text` to the find pasteboard unless it already holds that search.
+    fileprivate func shareSearch(_ text: String) {
+        if FindPasteboard.searchString(from: findPasteboard) != text { FindPasteboard.write(text, to: findPasteboard) }
+        seenFindPasteboardChange = findPasteboard.changeCount
+    }
+
+    /// Counts the field's search in the page and shows the result beside the field. Only the
+    /// answer for the latest search is shown.
+    fileprivate func updateMatchCount() {
+        countGeneration += 1
+        let query = searchText
+        guard !query.isEmpty else {
+            showFindStatus("")
+            return
+        }
+        let generation = countGeneration
+        let page = page
+        let countInPage = countInPage
+        Task { @MainActor [weak self] in
+            let count = await countInPage(page, query)
+            guard let self, generation == self.countGeneration else { return }
+            self.showFindStatus(FindStatus.text(count: count, query: query))
+        }
+    }
+
+    private func showFindStatus(_ text: String) {
+        findStatusLabel.stringValue = text
+        // Hidden, not just empty, so VoiceOver finds no blank element.
+        findStatusLabel.isHidden = text.isEmpty
     }
 }
 
@@ -594,19 +689,38 @@ extension DocumentWindowController {
         syncInputs()
     }
 
-    @objc func findNextMatch(_ sender: Any?) { find(searchText, backwards: false) }
-    @objc func findPreviousMatch(_ sender: Any?) { find(searchText, backwards: true) }
+    /// With an empty field, Find Next and Find Previous look for the find pasteboard's search.
+    @objc func findNextMatch(_ sender: Any?) {
+        if searchText.isEmpty { takeFindPasteboard(evenIfSeen: true) }
+        find(searchText, backwards: false)
+    }
 
-    /// Puts the page's selected text in the search field.
+    @objc func findPreviousMatch(_ sender: Any?) {
+        if searchText.isEmpty { takeFindPasteboard(evenIfSeen: true) }
+        find(searchText, backwards: true)
+    }
+
+    /// Puts the page's selected text (its first line, as for any search) in the search field and
+    /// on the find pasteboard, so other apps offer it too.
     @objc func useSelectionForFind(_ sender: Any?) {
         let page = page
         Task { @MainActor [weak self] in
-            let text = await page.selectedText()
-            guard let self, !text.isEmpty else {
+            let selected = await page.selectedText()
+            guard let self, let text = FindPasteboard.searchString(in: selected) else {
                 NSSound.beep()
                 return
             }
             self.searchField?.stringValue = text
+            self.shareSearch(text)
+            self.updateMatchCount()
+        }
+    }
+
+    /// Jump to Selection: scrolls the page so its selection is in view, in the middle.
+    @objc override func centerSelectionInVisibleArea(_ sender: Any?) {
+        let page = page
+        Task { @MainActor in
+            if await !page.revealSelection() { NSSound.beep() }
         }
     }
 
@@ -704,7 +818,7 @@ extension DocumentWindowController {
         case #selector(loadRemoteImages(_:)):
             return session.blockedRemoteImages > 0 && !session.allowsRemoteImages
         case #selector(findNextMatch(_:)), #selector(findPreviousMatch(_:)):
-            return !searchText.isEmpty
+            return !searchText.isEmpty || FindPasteboard.searchString(from: findPasteboard) != nil
         case #selector(nextHeading(_:)):
             return session.adjacentHeading(forward: true) != nil
         case #selector(previousHeading(_:)):

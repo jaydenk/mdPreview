@@ -115,12 +115,17 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Press Command-F, type a word that appears several times, and press Return → the first match is highlighted and scrolled into view; the page does not reload.
 - [ ] Press Command-G and Shift-Command-G → the next and previous matches are selected; at the last match Next wraps to the first.
 - [ ] Select a word in the page and press Command-E, then Command-G → the Find field shows the word, and Command-G finds the next one.
+- [ ] Select a word in Safari (or TextEdit) and press Command-E there; switch to mdPreview, press Command-G → the Find field shows that word and it is found in the page. Switching back to the mdPreview window (or pressing Command-F) offers it too.
+- [ ] The reverse: in mdPreview, type a word in the Find field and press Return (or select a word and press Command-E); switch to TextEdit or Safari and press Command-G → that app finds the same word.
+- [ ] In TextEdit, type two lines, select both and press Command-E; switch to mdPreview and press Command-F → the Find field shows only the first line.
+- [ ] Type a word that appears several times in the Find field → the count beside the field reads, for example, `3 matches` as you type; a word that is not there reads `Not found`; `1 match` for a single one; clearing the field clears the count. Search for `resume` in a document containing `résumé` → it is found and counted.
+- [ ] Select some text, scroll far away, and press Command-J (Edit > Find > Jump to Selection) → the selection comes back into view, in the middle of the window.
 - [ ] Copy a word in another app, click in the Find field, and choose Edit > Paste → the word is pasted into the field. Edit > Cut also works in the field.
 - [ ] Press Command-Plus, Command-Plus, then Command-Minus → the text grows, then shrinks, in every open window. Command-0 returns to the normal size, and is greyed out when it already is.
 
 ## Menus and their enabled state
 
-- [ ] With a document in front and nothing yet ticked, open every menu → Reveal in Finder, Open in the editor, Export as PDF and Print are enabled; Undo Tick is greyed out until you tick something, then enabled; Find Next and Find Previous are greyed out while the Find field is empty; Load Remote Images is greyed out unless the document has blocked images; Next Heading is greyed out on the last heading and Previous Heading on the first; Save, Save As, Revert and Duplicate are absent or greyed out.
+- [ ] With a document in front and nothing yet ticked, open every menu → Reveal in Finder, Open in the editor, Export as PDF and Print are enabled; Undo Tick is greyed out until you tick something, then enabled; Find Next and Find Previous are greyed out while the Find field is empty and no app has shared a search (the find pasteboard is shared by every app, so after searching in Safari or TextEdit they are enabled); Load Remote Images is greyed out unless the document has blocked images; Next Heading is greyed out on the last heading and Previous Heading on the first; Save, Save As, Revert and Duplicate are absent or greyed out.
 - [ ] Click a row in the sidebar so it has focus, then open the menus → the same items are enabled as in the previous check, and the View menu item reads "Hide Sidebar".
 - [ ] Choose View > Hide Sidebar → the sidebar closes and the menu item now reads "Show Sidebar". Choose it again → the sidebar returns and the title is "Hide Sidebar" again.
 - [ ] Click into the Find field, then open the menus → Cut, Copy, Paste and Select All are enabled and act on the text in the field; Find Next is enabled once the field has text.

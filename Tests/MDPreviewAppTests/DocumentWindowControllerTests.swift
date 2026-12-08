@@ -51,7 +51,8 @@ import WebKit
         let toolbar = try #require(controller.window?.toolbar)
         #expect(toolbar.items.map(\.itemIdentifier) == [
             .toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace,
-            DocumentWindowController.progressItem, DocumentWindowController.searchItem,
+            DocumentWindowController.progressItem, DocumentWindowController.findStatusItem,
+            DocumentWindowController.searchItem,
         ])
         #expect(!toolbar.allowsUserCustomization)
         #expect(controller.progressText == "1 / 2 ✓")
@@ -624,5 +625,240 @@ private let longDocument = (0..<6).map { section in
         #expect(await showOffScreen(reopened))
         let scrolled = try await reopened.page.evaluateForTesting("return scrollY") as? Double
         #expect(scrolled == 0)
+    }
+}
+
+// MARK: - Find: the shared find pasteboard, the match count and Jump to Selection
+
+/// Every pasteboard here is a named one of the test's own, released afterwards: the real find
+/// pasteboard is shared with every app on the Mac and is never read or written by a test.
+@MainActor @Suite struct DocumentWindowFindTests {
+    static func withPasteboard(_ body: (NSPasteboard) throws -> Void) rethrows {
+        let pasteboard = NSPasteboard(name: .init("mdPreview.test.\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        try body(pasteboard)
+    }
+
+    static func put(_ text: String, on pasteboard: NSPasteboard) {
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+    }
+
+    @Test func findPasteboardTakesTheFirstLineOnly() {
+        Self.withPasteboard { pasteboard in
+            for text in ["alpha\nbeta", "alpha\r\nbeta", "alpha\rbeta", "alpha\u{2028}beta", "alpha\u{2029}beta",
+                         "alpha\u{85}beta"]
+            {
+                Self.put(text, on: pasteboard)
+                #expect(FindPasteboard.searchString(from: pasteboard) == "alpha", "\(text.debugDescription)")
+            }
+            Self.put("\nbeta", on: pasteboard)
+            #expect(FindPasteboard.searchString(from: pasteboard) == nil, "an empty first line is nothing to find")
+        }
+    }
+
+    @Test func findPasteboardCapsAtOneThousandCharacters() {
+        Self.withPasteboard { pasteboard in
+            let megabyte = String(repeating: "abcdefgh", count: 131_072)
+            Self.put(megabyte, on: pasteboard)
+            let taken = FindPasteboard.searchString(from: pasteboard)
+            #expect(taken?.count == 1_000)
+            #expect(taken.map { megabyte.hasPrefix($0) } == true)
+            // Characters, not bytes or code units: an accented letter or an emoji is one.
+            Self.put(String(repeating: "é👍🏽", count: 1_000), on: pasteboard)
+            #expect(FindPasteboard.searchString(from: pasteboard)?.count == 1_000)
+        }
+    }
+
+    @Test func findPasteboardWithNoStringGivesNothing() {
+        Self.withPasteboard { pasteboard in
+            #expect(FindPasteboard.searchString(from: pasteboard) == nil, "an empty pasteboard")
+            pasteboard.clearContents()
+            pasteboard.setData(HarnessNetwork.png, forType: .png)
+            #expect(FindPasteboard.searchString(from: pasteboard) == nil, "only an image")
+            Self.put("", on: pasteboard)
+            #expect(FindPasteboard.searchString(from: pasteboard) == nil, "an empty string")
+        }
+    }
+
+    /// Text another app put there is outside text: control and bidirectional characters go before it
+    /// reaches the search field.
+    @Test func findPasteboardTextIsNeutralised() {
+        Self.withPasteboard { pasteboard in
+            Self.put("a\u{202E}b\u{7}c\u{1B}[31md\u{200F}", on: pasteboard)
+            #expect(FindPasteboard.searchString(from: pasteboard) == "abc[31md")
+            Self.put("\u{202E}\u{7}", on: pasteboard)
+            #expect(FindPasteboard.searchString(from: pasteboard) == nil)
+        }
+    }
+
+    @Test func writingTheFindPasteboardLeavesOnlyTheString() {
+        Self.withPasteboard { pasteboard in
+            pasteboard.clearContents()
+            pasteboard.setData(HarnessNetwork.png, forType: .png)
+            FindPasteboard.write("needle", to: pasteboard)
+            #expect(pasteboard.string(forType: .string) == "needle")
+            #expect(pasteboard.data(forType: .png) == nil)
+        }
+    }
+
+    @Test func findStatusWording() {
+        #expect(FindStatus.text(count: 0, query: "") == "")
+        #expect(FindStatus.text(count: 3, query: "") == "")
+        #expect(FindStatus.text(count: 0, query: "x") == "Not found")
+        #expect(FindStatus.text(count: 1, query: "x") == "1 match")
+        #expect(FindStatus.text(count: 2, query: "x") == "2 matches")
+        #expect(FindStatus.text(count: 12, query: "x") == "12 matches")
+    }
+
+    @Test func useSelectionForFindWritesTheFindPasteboard() async throws {
+        let fixture = try WindowFixture("# Title\n\nSome selectable words here.\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        _ = try await controller.page.evaluateForTesting("""
+            const p = document.querySelector('#doc p');
+            const range = document.createRange();
+            range.setStart(p.firstChild, 5);
+            range.setEnd(p.firstChild, 15);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+            """)
+        controller.useSelectionForFind(nil)
+        #expect(await eventually { fixture.findPasteboard.string(forType: .string) == "selectable" })
+        #expect(controller.searchText == "selectable")
+        #expect(await eventually { controller.findStatusText == "1 match" })
+    }
+
+    /// A search made in another app (or another window) is offered when the window becomes key, but
+    /// only when the find pasteboard has changed: text typed in the field is not overwritten by
+    /// the same old search each time the window comes forward.
+    @Test func theWindowTakesANewSearchWhenItBecomesKey() async throws {
+        let fixture = try WindowFixture("# Title\n\nalpha beta beta\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        let becameKey = Notification(name: NSWindow.didBecomeKeyNotification)
+
+        Self.put("beta\nsecond line", on: fixture.findPasteboard)
+        controller.windowDidBecomeKey(becameKey)
+        #expect(controller.searchText == "beta")
+        #expect(await eventually { controller.findStatusText == "2 matches" })
+
+        controller.searchField?.stringValue = "typed"
+        controller.windowDidBecomeKey(becameKey)
+        #expect(controller.searchText == "typed", "the same search is not taken twice")
+
+        Self.put("alpha", on: fixture.findPasteboard)
+        controller.focusSearch(nil)
+        #expect(controller.searchText == "alpha", "Find… takes a new search too")
+    }
+
+    @Test func findNextWithAnEmptyFieldUsesTheFindPasteboard() async throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        var calls: [(String, Bool)] = []
+        controller.findInPage = { _, text, backwards in
+            calls.append((text, backwards))
+            return true
+        }
+        let findNext = NSMenuItem(title: "Find Next", action: #selector(DocumentWindowController.findNextMatch(_:)),
+                                  keyEquivalent: "g")
+        #expect(!controller.validateMenuItem(findNext), "nothing to find anywhere")
+
+        Self.put("task", on: fixture.findPasteboard)
+        // Seen already (say the window was key when the other app wrote it), then emptied by the reader.
+        controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+        controller.searchField?.stringValue = ""
+        #expect(controller.validateMenuItem(findNext))
+        controller.findNextMatch(nil)
+        #expect(controller.searchText == "task")
+        #expect(await eventually { calls.count == 1 })
+        #expect(calls.first?.0 == "task")
+        #expect(calls.first?.1 == false)
+    }
+
+    /// Committing a search shares it with other apps, as Safari and TextEdit do.
+    @Test func committingASearchWritesTheFindPasteboard() async throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        controller.findInPage = { _, _, _ in true }
+        controller.countInPage = { _, _ in 1 }
+        #expect(controller.searchCommand(#selector(NSResponder.insertNewline(_:)), text: "task", modifiers: []))
+        #expect(fixture.findPasteboard.string(forType: .string) == "task")
+        let change = fixture.findPasteboard.changeCount
+        #expect(controller.searchCommand(#selector(NSResponder.insertNewline(_:)), text: "task", modifiers: [.shift]))
+        #expect(fixture.findPasteboard.changeCount == change, "the same search is not written again")
+    }
+
+    /// The count beside the field follows the field; it is empty when the field is.
+    @Test func theMatchCountShowsBesideTheField() async throws {
+        let fixture = try WindowFixture("# List\n\n- [ ] one task\n- [x] another Task\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        let field = try #require(controller.searchField)
+        field.stringValue = "task"
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        #expect(await eventually { controller.findStatusText == "2 matches" })
+        field.stringValue = "nowhere"
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        #expect(await eventually { controller.findStatusText == "Not found" })
+        field.stringValue = ""
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        #expect(controller.findStatusText == "")
+    }
+
+    /// Jump to Selection reaches the window controller from the page: the web view's own version
+    /// is hidden, so the menu item and Command-J are the controller's (the Find field's editor still
+    /// answers for its own text while it has the focus).
+    @Test func jumpToSelectionReachesTheWindowControllerFromThePage() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let action = #selector(NSResponder.centerSelectionInVisibleArea(_:))
+        #expect(!controller.page.webView.responds(to: action))
+        #expect(controller.responds(to: action))
+        // The first responder from the page up that answers it, as when the page has the focus.
+        var responder: NSResponder? = controller.page.webView
+        while let current = responder, !current.responds(to: action) { responder = current.nextResponder }
+        #expect(responder === controller)
+    }
+
+    @Test func jumpToSelectionBringsTheSelectionBackIntoView() async throws {
+        let text = (0..<200).map { "Paragraph \($0) with enough words to fill a line or so." }.joined(separator: "\n\n")
+        let fixture = try WindowFixture(text + "\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        _ = try await controller.page.evaluateForTesting("""
+            const p = Array.from(document.querySelectorAll('#doc p')).find(p => p.textContent.startsWith('Paragraph 100 '));
+            const range = document.createRange();
+            range.selectNodeContents(p);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+            scrollTo(0, 0);
+            """)
+        controller.centerSelectionInVisibleArea(nil)
+        let middle = """
+            const rect = getSelection().getRangeAt(0).getBoundingClientRect();
+            return Math.abs((rect.top + rect.bottom) / 2 - innerHeight / 2) < 2;
+            """
+        var centred = false
+        for _ in 0..<250 where !centred {
+            centred = try await controller.page.evaluateForTesting(middle) as? Bool ?? false
+            if !centred { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        #expect(centred)
     }
 }
