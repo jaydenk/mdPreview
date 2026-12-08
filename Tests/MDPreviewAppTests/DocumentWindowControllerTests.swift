@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import UniformTypeIdentifiers
 import WebKit
 
 @testable import MDPreviewApp
@@ -998,5 +999,111 @@ private let longDocument = (0..<6).map { section in
             if !centred { try await Task.sleep(for: .milliseconds(20)) }
         }
         #expect(centred)
+    }
+}
+
+// MARK: - Printing, export and Reduce Motion
+
+/// None of these shows a panel or prints: they build the panel, print info or operation and look
+/// at it.
+@MainActor @Suite struct DocumentWindowPrintingTests {
+    @Test func exportStartsInTheDocumentsFolder() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let panel = controller.makeExportPanel()
+        let folder = try #require(panel.directoryURL)
+        #expect(folder.resolvingSymlinksInPath().standardizedFileURL.path
+            == fixture.folder.resolvingSymlinksInPath().standardizedFileURL.path)
+        #expect(panel.nameFieldStringValue == "doc.pdf")
+        #expect(panel.allowedContentTypes == [.pdf])
+    }
+
+    /// A document whose folder has gone (moved or deleted while open) leaves the panel where the
+    /// system would start it, rather than pointing it at a folder that is not there.
+    @Test func exportWithoutTheDocumentsFolderStartsWhereTheSystemWould() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let inner = fixture.folder.appending(path: "inner", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        let file = inner.appending(path: "gone.md")
+        try Data("# Gone\n".utf8).write(to: file)
+        let controller = try fixture.makeController(for: file)
+        defer { controller.stop() }
+        try FileManager.default.removeItem(at: inner)
+        let panel = controller.makeExportPanel()
+        #expect(panel.directoryURL?.resolvingSymlinksInPath().standardizedFileURL.path
+            != inner.resolvingSymlinksInPath().standardizedFileURL.path)
+        #expect(panel.nameFieldStringValue == "gone.pdf")
+    }
+
+    @Test func printInfoAsksForHeaderAndFooter() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let sharedBefore = NSPrintInfo.shared.dictionary()[NSPrintInfo.AttributeKey.headerAndFooter] as? Bool
+        let info = controller.makePrintInfo()
+        #expect(info.dictionary()[NSPrintInfo.AttributeKey.headerAndFooter] as? Bool == true)
+        // A copy: the app-wide print info is not changed behind Page Setup's back.
+        #expect(info !== NSPrintInfo.shared)
+        #expect(NSPrintInfo.shared.dictionary()[NSPrintInfo.AttributeKey.headerAndFooter] as? Bool == sharedBefore)
+    }
+
+    /// The job title (which the standard header prints) is the document's name, without its
+    /// extension, and without panels when exporting.
+    @Test func printOperationIsTitledWithTheDocument() throws {
+        let fixture = try WindowFixture(name: "Weekly notes.md")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let operation = controller.makePrintOperation(with: controller.makePrintInfo(), showPanels: false)
+        #expect(operation.jobTitle == "Weekly notes")
+        #expect(!operation.showsPrintPanel)
+        #expect(!operation.showsProgressPanel)
+        #expect(operation.printInfo.dictionary()[NSPrintInfo.AttributeKey.headerAndFooter] as? Bool == true)
+    }
+
+    /// The title comes from a file name: its control and bidirectional characters are taken out
+    /// (a tab or line separator becomes a space), and markup or format characters stay plain text.
+    @Test(arguments: [
+        ("plain.md", "plain"),
+        ("tab\there.md", "tab here"),
+        ("bell\u{07}ring.md", "bellring"),
+        ("rtl\u{202E}gpj.md", "rtlgpj"),
+        ("mark\u{200F}ed.md", "marked"),
+        ("line\u{2028}break.md", "line break"),
+        ("%@ %n <b>bold<\\b>.md", "%@ %n <b>bold<\\b>"),
+        ("\u{07}\u{1B}.md", "Untitled"),
+    ])
+    func printTitleIsNeutralised(name: String, title: String) {
+        let url = URL(fileURLWithPath: "/tmp").appending(path: name)
+        #expect(DocumentWindowController.printTitle(for: url) == title)
+    }
+
+    @Test func revealDurationRespectsReduceMotion() throws {
+        #expect(DocumentWindowController.revealDuration(reduceMotion: true) == 0)
+        #expect(DocumentWindowController.revealDuration(reduceMotion: false) == 0.12)
+
+        // The window asks the injected setting, never the real one.
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        for reduces in [true, false] {
+            let controller = DocumentWindowController(
+                url: fixture.file, loaded: try DocumentLoader.load(fixture.file), services: fixture.services,
+                environment: DocumentSession.Environment(
+                    writeClipboard: { _ in }, open: { _ in }, reducesMotion: { reduces }),
+                findPasteboard: fixture.findPasteboard, autosaves: false,
+                otherWindows: { [] }, documentWindows: { [] })
+            #expect(controller.revealDuration == (reduces ? 0 : 0.12))
+            controller.stop()
+        }
+    }
+
+    /// The default environment never reads the real Reduce Motion setting; only the live one does.
+    @Test func reduceMotionDefaultsToOffOutsideTheApp() {
+        let environment = DocumentSession.Environment(writeClipboard: { _ in }, open: { _ in })
+        #expect(environment.reducesMotion() == false)
     }
 }

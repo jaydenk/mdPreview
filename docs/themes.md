@@ -59,6 +59,32 @@ checkboxes and scroll bars match. A light-only or dark-only theme sets `color-sc
 
 Printing always uses a light palette, whatever the theme.
 
+## Increase Contrast
+
+When the Mac's Increase Contrast setting is on (System Settings › Accessibility › Display), the
+page matches `@media (prefers-contrast: more)`. The System theme uses it to take the High Contrast
+theme's text colours (`--mdp-color-text`, `--mdp-color-text-secondary`, `--mdp-color-heading`,
+`--mdp-color-notice-text`, `--mdp-code-text`) and its border colour (`--mdp-color-border`, which
+also draws rules), light and dark. The High Contrast theme is the same either way.
+
+Your own theme is unaffected unless it opts in the same way. Put the contrast blocks after the dark
+block, so they win over it:
+
+```css
+@media (prefers-contrast: more) {
+    :root {
+        --mdp-color-text: #000000;
+        --mdp-color-border: #595959;
+    }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+    :root {
+        --mdp-color-text: #ffffff;
+        --mdp-color-border: #a6a6a6;
+    }
+}
+```
+
 ## The variables
 
 Set them on `:root`. Any you leave out get a light default. A dark theme, or the dark variant

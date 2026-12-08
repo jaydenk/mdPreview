@@ -21,6 +21,10 @@ import os
         /// Whether a file lies inside the app's own bundle (the bundled notices). Such a file is
         /// shown with its boxes disabled and never written, so nothing inside a signed bundle changes.
         var isInsideAppBundle: (URL) -> Bool
+        /// Whether the reader has asked for less motion (System Settings › Accessibility › Display ›
+        /// Reduce Motion). Off unless given, so nothing (a test least of all) reads the real setting
+        /// without saying so; the app's live environment reads it.
+        var reducesMotion: () -> Bool
 
         /// The clipboard and opening links have no defaults, so nothing (a test least of all)
         /// reaches the real ones without saying so.
@@ -34,7 +38,8 @@ import os
             },
             writeClipboard: @escaping (String) -> Void,
             open: @escaping (LinkTarget) -> Void,
-            isInsideAppBundle: @escaping (URL) -> Bool = Environment.isInsideAppBundle
+            isInsideAppBundle: @escaping (URL) -> Bool = Environment.isInsideAppBundle,
+            reducesMotion: @escaping () -> Bool = { false }
         ) {
             self.load = load
             self.toggle = toggle
@@ -42,6 +47,7 @@ import os
             self.writeClipboard = writeClipboard
             self.open = open
             self.isInsideAppBundle = isInsideAppBundle
+            self.reducesMotion = reducesMotion
         }
 
         /// Whether `url`, symbolic links resolved, is inside `Bundle.main`'s bundle.

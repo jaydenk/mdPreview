@@ -508,11 +508,21 @@
         reportScroll();
     };
 
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    /**
+     * Goes to a heading (a sidebar pick, a heading command or a link to an anchor): smoothly,
+     * unless the reader has asked for less motion (Reduce Motion), which WebKit reports as
+     * `prefers-reduced-motion: reduce`. While a theme loads the jump is instant, so the place kept
+     * for the new sheet is the heading, not a point part-way through the scroll. Restoring a
+     * position (`scrollTo`) is always instant.
+     */
     const scrollToHeading = (index) => {
         if (!Number.isSafeInteger(index)) return;
         const heading = findInChunks(firstHeadings, 'data-h', index);
         if (heading) {
-            heading.scrollIntoView({ block: 'start', behavior: 'instant' });
+            const smooth = !reducedMotion.matches && !themeLoading;
+            heading.scrollIntoView({ block: 'start', behavior: smooth ? 'smooth' : 'instant' });
             notePlaced();
             rememberWhileThemeLoads({ heading, index });
         }

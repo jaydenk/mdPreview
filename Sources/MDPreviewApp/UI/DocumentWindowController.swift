@@ -1,6 +1,7 @@
 import AppKit
 import MDPreviewCore
 import Synchronization
+import UniformTypeIdentifiers
 import WebKit
 import os
 
@@ -165,7 +166,8 @@ final class PageInputs: Sendable {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// Writes to the real clipboard and opens links through `LinkOpener`.
+    /// Writes to the real clipboard, opens links through `LinkOpener` and follows the system's
+    /// Reduce Motion setting (`NSWorkspace.accessibilityDisplayShouldReduceMotion`, `NSAccessibility.h`).
     static var liveEnvironment: DocumentSession.Environment {
         let opener = LinkOpener.live
         return DocumentSession.Environment(
@@ -174,7 +176,8 @@ final class PageInputs: Sendable {
                 pasteboard.clearContents()
                 pasteboard.setString(text, forType: .string)
             },
-            open: { target in opener.open(target) })
+            open: { target in opener.open(target) },
+            reducesMotion: { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion })
     }
 
     /// The find pasteboard shared by every app (`NSPasteboardNameFind`, `NSPasteboard.h`).
@@ -263,12 +266,23 @@ final class PageInputs: Sendable {
                 self.services.onFirstDraw = nil
                 report(self)
             }
+            let duration = self.revealDuration
+            guard duration > 0 else {
+                page.webView.alphaValue = 1
+                return
+            }
             NSAnimationContext.runAnimationGroup({ context in
-                context.duration = 0.12
+                context.duration = duration
                 page.webView.animator().alphaValue = 1
             }, completionHandler: nil)
         }
     }
+
+    /// How long the page takes to fade in once drawn: no fade at all with Reduce Motion on.
+    static func revealDuration(reduceMotion: Bool) -> TimeInterval { reduceMotion ? 0 : 0.12 }
+
+    /// The fade for this window, from the setting as it is now.
+    var revealDuration: TimeInterval { Self.revealDuration(reduceMotion: environment.reducesMotion()) }
 
     /// The web content process ended, leaving the page blank: retire the page and its session (which
     /// saves the position as it stops) and build new ones for the same file, which restore it. After
@@ -793,32 +807,85 @@ extension DocumentWindowController {
 
     // MARK: Printing
 
-    /// The document's print settings, which Page Setup changes.
-    private var printInfo: NSPrintInfo { (document as? NSDocument)?.printInfo ?? NSPrintInfo.shared }
+    /// The print settings for printing this document, asking for the standard page header and
+    /// footer (`NSPrintHeaderAndFooter`, `NSPrintInfo.h`: whether `-[NSView pageHeader]` and
+    /// `pageFooter` are drawn), which AppKit makes from the job title and the page number. They are
+    /// the document's own settings, which Page Setup and the print panel change and keep; a window
+    /// without a document (in tests) gets a copy of the app-wide settings, which stay unchanged.
+    func makePrintInfo() -> NSPrintInfo {
+        let info = (document as? NSDocument)?.printInfo
+            ?? (NSPrintInfo.shared.copy() as? NSPrintInfo) ?? NSPrintInfo()
+        info.dictionary()[NSPrintInfo.AttributeKey.headerAndFooter] = true
+        return info
+    }
+
+    /// The title a printed page carries: the file's name without its extension. It comes from a
+    /// file name, so its control and bidirectional characters (`ControlCharacters`) are taken out,
+    /// those that separate words becoming a space. It is only ever handed over as plain text (the
+    /// job title), never read as markup or a format string. A name with nothing left is "Untitled".
+    static func printTitle(for url: URL) -> String {
+        var scalars = String.UnicodeScalarView()
+        for scalar in url.deletingPathExtension().lastPathComponent.unicodeScalars {
+            if !ControlCharacters.contains(scalar) {
+                scalars.append(scalar)
+            } else if scalar.properties.isWhitespace {
+                scalars.append(" ")
+            }
+        }
+        let title = String(scalars)
+        return title.trimmingCharacters(in: .whitespaces).isEmpty ? "Untitled" : title
+    }
 
     @objc func printDocument(_ sender: Any?) {
-        runPrintOperation(with: printInfo, showPanels: true)
+        runPrintOperation(with: makePrintInfo(), showPanels: true)
     }
 
     /// Asks where to save, then prints the page to that PDF file.
     @objc func exportAsPDF(_ sender: Any?) {
         guard let window else { return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.pdf]
-        panel.nameFieldStringValue = session.url.deletingPathExtension().lastPathComponent + ".pdf"
-        panel.canCreateDirectories = true
+        let panel = makeExportPanel()
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             MainActor.assumeIsolated { self?.exportPDF(to: url) }
         }
     }
 
+    /// The save panel for Export as PDF, not yet shown: it starts in the document's folder, named
+    /// after the document. If that folder is not there any more (moved or deleted while the document
+    /// is open), the panel starts where the system would start it.
+    func makeExportPanel() -> NSSavePanel {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.nameFieldStringValue = session.url.deletingPathExtension().lastPathComponent + ".pdf"
+        panel.canCreateDirectories = true
+        let folder = session.url.deletingLastPathComponent()
+        var isFolder: ObjCBool = false
+        if session.url.isFileURL, FileManager.default.fileExists(atPath: folder.path, isDirectory: &isFolder),
+           isFolder.boolValue
+        {
+            panel.directoryURL = folder
+        }
+        return panel
+    }
+
     /// Prints the page to a PDF file at `url`, as a sheet on the window, with no panels.
     func exportPDF(to url: URL, completion: ((Bool) -> Void)? = nil) {
-        let info = (printInfo.copy() as? NSPrintInfo) ?? NSPrintInfo()
+        // A copy, so saving to a file is not kept in the document's settings for the next print.
+        let info = (makePrintInfo().copy() as? NSPrintInfo) ?? NSPrintInfo()
+        info.dictionary()[NSPrintInfo.AttributeKey.headerAndFooter] = true
         info.jobDisposition = .save
         info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = url
         runPrintOperation(with: info, showPanels: false, completion: completion)
+    }
+
+    /// WebKit's print operation for the page, titled with the document (`printTitle(for:)`), with
+    /// or without panels. Making it prints nothing.
+    func makePrintOperation(with info: NSPrintInfo, showPanels: Bool) -> NSPrintOperation {
+        let operation = page.webView.printOperation(with: info)
+        operation.showsPrintPanel = showPanels
+        operation.showsProgressPanel = showPanels
+        operation.jobTitle = Self.printTitle(for: session.url)
+        return operation
     }
 
     /// WebKit's operation must run modally for the window (not `run()`), so the page can be drawn
@@ -828,10 +895,7 @@ extension DocumentWindowController {
             completion?(false)
             return
         }
-        let operation = page.webView.printOperation(with: info)
-        operation.showsPrintPanel = showPanels
-        operation.showsProgressPanel = showPanels
-        operation.jobTitle = session.url.deletingPathExtension().lastPathComponent
+        let operation = makePrintOperation(with: info, showPanels: showPanels)
         printCompletion = completion ?? { _ in }
         operation.runModal(for: window, delegate: self,
                            didRun: #selector(printOperationDidRun(_:success:contextInfo:)), contextInfo: nil)

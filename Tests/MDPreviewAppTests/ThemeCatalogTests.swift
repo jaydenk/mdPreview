@@ -13,6 +13,12 @@ private let themeVariables = [
     "code-function", "code-variable", "code-meta", "code-addition", "code-deletion",
 ]
 
+/// The text and border variables (borders also draw rules) the System theme takes from the High
+/// Contrast theme when Increase Contrast is on.
+private let increaseContrastVariables = [
+    "color-text", "color-text-secondary", "color-heading", "color-notice-text", "code-text", "color-border",
+]
+
 private let builtInFiles = ["system", "github", "reading", "high-contrast"]
 
 /// A temporary folder that removes itself.
@@ -224,6 +230,36 @@ private func bundledText(_ name: String, in folder: String) throws -> String {
         for theme in catalog.themes() {
             let data = try #require(catalog.css(for: theme))
             #expect(String(data: data, encoding: .utf8)?.contains("--mdp-") == true)
+        }
+    }
+
+    /// With Increase Contrast on, the System theme takes the High Contrast theme's text colours and
+    /// its border colour (which also draws rules), light and dark; the rest stays the System theme's.
+    @Test func systemThemeAnswersIncreaseContrast() throws {
+        let system = strippingComments(try bundledText("system.css", in: "Themes"))
+        let highContrast = try #require(lightAndDark(try bundledText("high-contrast.css", in: "Themes")))
+        let lightRange = try #require(blockRange(
+            after: /@media\s*\(\s*prefers-contrast\s*:\s*more\s*\)(?!\s*and)/, in: system),
+            "system.css has no prefers-contrast: more block")
+        let darkRange = try #require(blockRange(
+            after: /@media\s*\(\s*prefers-contrast\s*:\s*more\s*\)\s*and\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)/,
+            in: system), "system.css has no dark prefers-contrast: more block")
+        let light = String(system[lightRange])
+        let dark = String(system[darkRange])
+        // Both come after the plain dark block, so they win over it.
+        let plainDark = try #require(blockRange(after: /@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)/, in: system))
+        #expect(lightRange.lowerBound > plainDark.lowerBound)
+        #expect(darkRange.lowerBound > lightRange.lowerBound)
+        for name in increaseContrastVariables {
+            let wantLight = try #require(value(of: name, in: highContrast.light))
+            let wantDark = try #require(value(of: name, in: highContrast.dark))
+            #expect(value(of: name, in: light) == wantLight, "light --mdp-\(name)")
+            #expect(value(of: name, in: dark) == wantDark, "dark --mdp-\(name)")
+        }
+        // Only those: links, backgrounds and code colours stay the System theme's.
+        for name in themeVariables where !increaseContrastVariables.contains(name) {
+            #expect(value(of: name, in: light) == nil, "light block sets --mdp-\(name)")
+            #expect(value(of: name, in: dark) == nil, "dark block sets --mdp-\(name)")
         }
     }
 

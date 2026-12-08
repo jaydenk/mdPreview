@@ -216,6 +216,10 @@ The first document window opens centred, or where you last left the first window
 
 Under the window's title, a subtitle names any lasting state of the file: `File removed`, `Read-only` or `Not valid UTF-8`, joined with ` · ` when more than one holds (for example `File removed · Not valid UTF-8`). It is empty for an ordinary file and for documents inside the app's own bundle (the acknowledgements). Read-only is checked when the file opens, whenever it is read again, and when a tick is refused, so changing the file's permissions while it is open shows up.
 
+Printing asks macOS for its standard page header and footer: the document's name (the file name without its extension, with any control characters taken out) at the top of each page and the page number at the bottom. Export as PDF prints the same way to a file, and its save panel starts in the document's folder, with the document's name and `.pdf`; if that folder has gone, it starts where macOS would start it. Printing and export send nothing anywhere.
+
+The app follows two of the Mac's accessibility settings (System Settings › Accessibility › Display). With **Reduce Motion** on, the page appears without fading in, and going to a heading (from the sidebar, the Go menu or a `#section` link) jumps there instead of scrolling smoothly; restoring where you were reading is always a jump. With **Increase Contrast** on, the System theme uses the High Contrast theme's text and border colours (light or dark, as the Mac is); the High Contrast theme itself is unchanged, and your own themes change only if they ask for it (see `docs/themes.md`).
+
 A file that cannot be opened gets an alert saying why and what to try (a file over 16 MB, for example, suggests a text editor). **mdPreview ▸ About mdPreview** names the MIT licence and links to the GitHub page; its credits come from `App/Credits.html`, which the Xcode target copies into the app.
 
 ### Themes

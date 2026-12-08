@@ -5,6 +5,10 @@
  * The default: the Mac's own fonts and colours. The -apple-system colours follow the system
  * appearance, accent and highlight colour by themselves; the dark block restates them so each
  * variant is complete, and swaps the code colours for their dark counterparts.
+ *
+ * With Increase Contrast on (System Settings › Accessibility › Display, which WebKit reports as
+ * prefers-contrast: more), the text colours and the border colour (which also draws rules) are
+ * the High Contrast theme's, light and dark; everything else stays as above.
  */
 
 :root {
@@ -78,5 +82,27 @@
         --mdp-code-meta: #fd8f3f;
         --mdp-code-addition: #67d58a;
         --mdp-code-deletion: #ff7b72;
+    }
+}
+
+@media (prefers-contrast: more) {
+    :root {
+        --mdp-color-text: #000000;
+        --mdp-color-text-secondary: #333333;
+        --mdp-color-heading: #000000;
+        --mdp-color-notice-text: #000000;
+        --mdp-code-text: #000000;
+        --mdp-color-border: #595959;
+    }
+}
+
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+    :root {
+        --mdp-color-text: #ffffff;
+        --mdp-color-text-secondary: #d9d9d9;
+        --mdp-color-heading: #ffffff;
+        --mdp-color-notice-text: #ffffff;
+        --mdp-code-text: #ffffff;
+        --mdp-color-border: #a6a6a6;
     }
 }
