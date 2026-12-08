@@ -226,6 +226,24 @@ else
   failures=$((failures + 1))
 fi
 
+echo "release.sh app_holds_resource:" >&2
+# A stand-in app bundle: only its Resources folder matters here.
+resource_app="$work/Resources.app"
+mkdir -p "$resource_app/Contents/Resources"
+printf 'notices\n' >"$resource_app/Contents/Resources/THIRD-PARTY-NOTICES.md"
+expect 0 "is present" "app_holds_resource: a non-empty resource passes" env_call APP="$resource_app" app_holds_resource THIRD-PARTY-NOTICES.md
+expect 1 "missing or empty" "app_holds_resource: a missing Credits.html fails" env_call APP="$resource_app" app_holds_resource Credits.html
+: >"$resource_app/Contents/Resources/Credits.html"
+expect 1 "missing or empty" "app_holds_resource: an empty Credits.html fails" env_call APP="$resource_app" app_holds_resource Credits.html
+printf '<p>credits</p>\n' >"$resource_app/Contents/Resources/Credits.html"
+expect 0 "is present" "app_holds_resource: a non-empty Credits.html passes" env_call APP="$resource_app" app_holds_resource Credits.html
+if grep -q 'report "mdPreview.app: Credits.html in Resources" app_holds_resource Credits.html' "$scripts/release.sh"; then
+  echo "ok: check_signed_tools checks Credits.html" >&2
+else
+  echo "FAIL: check_signed_tools checks Credits.html" >&2
+  failures=$((failures + 1))
+fi
+
 echo "release.sh has_no_entitlements:" >&2
 # Ad hoc signed copies of a system tool, with the entitlements each case needs.
 signed_copy() {

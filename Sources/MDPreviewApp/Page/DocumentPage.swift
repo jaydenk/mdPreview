@@ -76,10 +76,13 @@ public final class DocumentPage: NSObject, PageSink {
     static let openLinkItem = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierOpenLink")
     static let copyLinkItem = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierCopyLink")
 
+    static let shareItem = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierShareMenu")
+
     /// The context-menu items kept, by WebKit's identifiers: Open Link and Copy Link (which
-    /// `prepareContextMenu` aims at the app), Copy, Look Up, Translate, Speech and Share. Translate
-    /// and Speech act on the selected text. Services has no identifier and needs none: AppKit adds
-    /// it while the menu opens, after `willOpenMenu(_:with:)`, for the selected text.
+    /// `prepareContextMenu` aims at the app), Copy, Look Up, Translate, Speech and Share (only in a
+    /// menu that is not for a link; see `trimContextMenu`). Translate and Speech act on the selected
+    /// text. Services has no identifier and needs none: AppKit adds it while the menu opens, after
+    /// `willOpenMenu(_:with:)`, for the selected text.
     static let keptMenuItems: Set<NSUserInterfaceItemIdentifier> = [
         openLinkItem,
         copyLinkItem,
@@ -87,7 +90,7 @@ public final class DocumentPage: NSObject, PageSink {
         NSUserInterfaceItemIdentifier("WKMenuItemIdentifierLookUp"),
         NSUserInterfaceItemIdentifier("WKMenuItemIdentifierTranslate"),
         NSUserInterfaceItemIdentifier("WKMenuItemIdentifierSpeechMenu"),
-        NSUserInterfaceItemIdentifier("WKMenuItemIdentifierShareMenu"),
+        shareItem,
     ]
 
     private static let log = Logger(subsystem: "mdpreview.app", category: "page")
@@ -270,6 +273,11 @@ public final class DocumentPage: NSObject, PageSink {
     /// own actions would use the `href` resolved against the shell's address
     /// (`mdpreview-app://doc/…`), which loses what it said (`../x.md`, `#x`), and Copy Link would
     /// put that address on the clipboard.
+    ///
+    /// The two items are greyed out when the page reported no link under the click. WebKit's menu
+    /// does not enable items automatically, so this is set here rather than by validation. The page
+    /// reports the link from its `contextmenu` handler, before WebKit asks for the menu, and both
+    /// messages come over the same connection from the web content process, in order.
     func prepareContextMenu(_ menu: NSMenu) {
         Self.trimContextMenu(menu)
         for item in menu.items {
@@ -277,9 +285,11 @@ public final class DocumentPage: NSObject, PageSink {
             case Self.openLinkItem:
                 item.target = self
                 item.action = #selector(openContextLink(_:))
+                item.isEnabled = contextLink != nil
             case Self.copyLinkItem:
                 item.target = self
                 item.action = #selector(copyContextLink(_:))
+                item.isEnabled = contextLink != nil
             default:
                 break
             }
@@ -295,9 +305,12 @@ public final class DocumentPage: NSObject, PageSink {
     }
 
     /// Keeps only the items in `keptMenuItems`, in their order, and the separators between them.
+    /// A menu for a link (one with Open Link or Copy Link) also loses Share: WebKit would share the
+    /// link's address resolved against the shell (`mdpreview-app://doc/…`) for a relative or `#` link.
     static func trimContextMenu(_ menu: NSMenu) {
+        let isForLink = menu.items.contains { $0.identifier == openLinkItem || $0.identifier == copyLinkItem }
         for item in menu.items where !item.isSeparatorItem {
-            if let id = item.identifier, keptMenuItems.contains(id) { continue }
+            if let id = item.identifier, keptMenuItems.contains(id), !(isForLink && id == shareItem) { continue }
             menu.removeItem(item)
         }
         var previousWasSeparator = true

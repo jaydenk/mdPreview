@@ -368,9 +368,10 @@ tool_version_is() {
   [[ "$said" == "mdpreview $1" ]]
 }
 
-# app_holds_notices: the third-party notices are in the app's Resources.
-app_holds_notices() {
-  local file="$APP/Contents/Resources/THIRD-PARTY-NOTICES.md"
+# app_holds_resource <file name>: that file is in the app's Resources and is not empty (the third-party notices, which
+# Acknowledgements opens, and Credits.html, which the About panel shows).
+app_holds_resource() {
+  local file="$APP/Contents/Resources/$1"
   [[ -s "$file" ]] || { echo "$file is missing or empty"; return 1; }
   echo "$file is present ($(wc -c <"$file" | tr -d ' ') bytes)"
 }
@@ -393,7 +394,8 @@ check_signed_tools() {
   report "mdpreview: arm64 only" is_arm64_only "$TOOL" || die "the tool isn't arm64 only"
   report "mdPreview.app: version $version" app_version_is "$version" || die "the app's version isn't $version"
   report "mdpreview: version $version" tool_version_is "$version" || die "the tool's version isn't $version"
-  report "mdPreview.app: THIRD-PARTY-NOTICES.md in Resources" app_holds_notices || die "the app doesn't hold THIRD-PARTY-NOTICES.md in Resources"
+  report "mdPreview.app: THIRD-PARTY-NOTICES.md in Resources" app_holds_resource THIRD-PARTY-NOTICES.md || die "the app doesn't hold THIRD-PARTY-NOTICES.md in Resources"
+  report "mdPreview.app: Credits.html in Resources" app_holds_resource Credits.html || die "the app doesn't hold Credits.html in Resources"
 }
 
 # ---- The builds ----

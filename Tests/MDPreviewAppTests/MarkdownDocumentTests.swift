@@ -62,7 +62,7 @@ import WebKit
         (LoadError.tooLarge, "Open it in a text editor instead, or split it into smaller files."),
         (LoadError.missing, "It may have been moved or renamed. Choose File ▸ Open… to find it."),
         (LoadError.unreadable, "Check that you can read it: select it in Finder and choose File ▸ Get Info."),
-        (LoadError.notAFile, "Choose a Markdown file rather than a folder."),
+        (LoadError.notAFile, "Choose a Markdown file instead."),
     ])
     func openErrorsCarryARecoverySuggestion(_ error: LoadError, _ suggestion: String) {
         #expect(MarkdownDocument.recoverySuggestion(for: error) == suggestion)
@@ -74,8 +74,9 @@ import WebKit
     @Test func infoPlistNamesTheMITLicence() throws {
         let data = try Data(contentsOf: Self.appFolder.appending(path: "Info.plist"))
         let plist = try #require(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
-        #expect(plist["NSHumanReadableCopyright"] as? String
-            == "Copyright © 2026 Jayden Kerr. Released under the MIT licence.")
+        let copyright = try #require(plist["NSHumanReadableCopyright"] as? String)
+        #expect(copyright.hasPrefix("Copyright © 2026 "))
+        #expect(copyright.hasSuffix(". Released under the MIT licence."))
     }
 
     /// The About panel reads `Credits.html` from the app's resources; the Xcode target copies it

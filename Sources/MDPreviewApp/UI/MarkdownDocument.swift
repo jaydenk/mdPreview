@@ -97,7 +97,7 @@ public final class MarkdownDocument: MDPDocumentBase {
         case .tooLarge: "Open it in a text editor instead, or split it into smaller files."
         case .missing: "It may have been moved or renamed. Choose File ▸ Open… to find it."
         case .unreadable: "Check that you can read it: select it in Finder and choose File ▸ Get Info."
-        case .notAFile: "Choose a Markdown file rather than a folder."
+        case .notAFile: "Choose a Markdown file instead."
         }
     }
 

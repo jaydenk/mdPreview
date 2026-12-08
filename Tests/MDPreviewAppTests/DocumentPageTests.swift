@@ -983,14 +983,26 @@ import WebKit
         }
         #expect(DocumentPage.keptMenuItems.count == 7)
 
-        let menu = Self.webKitMenu([
+        // A menu for selected text keeps Share.
+        let selection = Self.webKitMenu([
+            "Copy", "", "Reload", "", "LookUp", "Translate", "", "InspectElement", "", "", "SpeechMenu", "ShareMenu", "",
+        ])
+        DocumentPage.trimContextMenu(selection)
+        #expect(Self.names(selection) == ["Copy", "-", "LookUp", "Translate", "-", "SpeechMenu", "ShareMenu"])
+
+        // A menu for a link loses Share too: WebKit would share the link's address resolved against
+        // the shell (`mdpreview-app://doc/…`), as its own Copy Link would copy it.
+        let link = Self.webKitMenu([
             "OpenLink", "OpenLinkInNewWindow", "DownloadLinkedFile", "CopyLink", "", "Copy", "", "Reload", "",
-            "LookUp", "Translate", "", "InspectElement", "", "", "SpeechMenu", "ShareMenu", "",
+            "LookUp", "Translate", "", "InspectElement", "", "", "SpeechMenu", "", "ShareMenu", "",
         ])
-        DocumentPage.trimContextMenu(menu)
-        #expect(menu.items.map { $0.isSeparatorItem ? "-" : String($0.title.dropFirst("WKMenuItemIdentifier".count)) } == [
-            "OpenLink", "CopyLink", "-", "Copy", "-", "LookUp", "Translate", "-", "SpeechMenu", "ShareMenu",
-        ])
+        DocumentPage.trimContextMenu(link)
+        #expect(Self.names(link) == ["OpenLink", "CopyLink", "-", "Copy", "-", "LookUp", "Translate", "-", "SpeechMenu"])
+    }
+
+    /// A menu's items by their short WebKit names, "-" for a separator.
+    static func names(_ menu: NSMenu) -> [String] {
+        menu.items.map { $0.isSeparatorItem ? "-" : String($0.title.dropFirst("WKMenuItemIdentifier".count)) }
     }
 
     /// Open Link and Copy Link act on the link's href as written, through the app, as a click does:
@@ -1012,6 +1024,7 @@ import WebKit
             let menu = Self.webKitMenu(["OpenLink", "CopyLink", "", "Copy"], target: webKit)
             h.page.prepareContextMenu(menu)
             #expect(menu.items.compactMap(\.identifier?.rawValue).count == 3)
+            #expect(menu.items[0].isEnabled && menu.items[1].isEnabled)
             let count = h.links.count
             menu.performActionForItem(at: 0)
             #expect(try await h.nextLink(after: count) == href)
@@ -1039,6 +1052,8 @@ import WebKit
             let webKit = WebKitMenuTarget()
             let menu = Self.webKitMenu(["OpenLink", "CopyLink"], target: webKit)
             h.page.prepareContextMenu(menu)
+            // With no link to act on, the two items are shown greyed out.
+            #expect(!menu.items[0].isEnabled && !menu.items[1].isEnabled)
             menu.performActionForItem(at: 0)
             menu.performActionForItem(at: 1)
             try await h.js("await new Promise(r => setTimeout(r, 200))")
