@@ -4,8 +4,8 @@ import MDPreviewCore
 /// What a link or image destination in a document means, kept in two separate forms so that
 /// nothing local is ever written to the terminal.
 ///
-/// - `hyperlinkAddress` is the only address that may go into an OSC 8 hyperlink: `http`,
-///   `https` and `mailto`, as written. Everything local gets nil. A `file://` address would hand
+/// - `hyperlinkAddress` is the only address that may go into an OSC 8 hyperlink: `http` and
+///   `https` as written, and `mailto` with only its header fields. Everything local gets nil. A `file://` address would hand
 ///   the choice of what opens to the terminal and LaunchServices, which run a script, a
 ///   `.command` file or an app (or a symbolic link named `guide.md` pointing at one, or a file
 ///   inside a package) as readily as they show a document, and a pure layout cannot rule those out.
@@ -18,40 +18,42 @@ import MDPreviewCore
 /// Relative paths and `file:` URLs resolve against the document's folder, or against
 /// `workingDirectory` for standard input; with neither, a local file has no target.
 enum LinkResolver {
-    /// The address to write into a terminal hyperlink, or to give to `open` when the link is
-    /// followed, or nil. Only `http`, `https` and `mailto`; a `mailto` address loses its
-    /// `attach` and `attachment` fields (see `withoutAttachments`).
+    /// The address to write into a terminal hyperlink, to list in printed output, or to give to
+    /// `open` when the link is followed, or nil. Only `http`, `https` and `mailto`; a `mailto`
+    /// address is rebuilt from what it is allowed to keep (see `mailAddress`).
     static func hyperlinkAddress(_ raw: String) -> String? {
         guard isSafe(raw) else { return nil }
         // The folder cannot matter: only schemes that name their own address are kept.
         switch LinkTarget.classify(raw, inFolder: URL(fileURLWithPath: "/", isDirectory: true)) {
         case .web(let url): return Sanitiser.cleanLinkDestination(url.absoluteString)
-        case .mail(let url): return Sanitiser.cleanLinkDestination(withoutAttachments(url.absoluteString))
+        case .mail:
+            // From the destination as written, so a field name is judged exactly as it was spelt.
+            return mailAddress(raw.trimmingCharacters(in: CharacterSet(charactersIn: " ")))
+                .flatMap(Sanitiser.cleanLinkDestination)
         case .anchor, .markdownFile, .otherFile, .refused: return nil
         }
     }
 
-    /// The fields of a `mailto` query whose name, percent-decoded and in any letter case, is one
-    /// of these are dropped: some mail apps attach the local file such a field names to the
-    /// message they open, so a document could have a private file sent on by one click.
-    static let attachmentFields: Set<String> = ["attach", "attachment"]
+    /// The header fields a `mailto` address keeps: the ones that only fill in the message (RFC
+    /// 6068). Any other field is dropped: some mail apps act on fields such as `attach`, attaching
+    /// the local file it names to the message they open.
+    static let mailFields: Set<String> = ["to", "cc", "bcc", "subject", "body"]
 
-    /// A `mailto` address without its attachment fields; the other fields keep their order and
-    /// their encoding, and a query left empty is dropped with its `?`.
-    private static func withoutAttachments(_ address: String) -> String {
-        var rest = Substring(address)
-        var fragment = ""
-        if let hash = rest.firstIndex(of: "#") {
-            fragment = String(rest[hash...])
-            rest = rest[..<hash]
+    /// A `mailto` address as written, rebuilt from an allowlist: the addressee part, then only the
+    /// `mailFields` (names compared percent-decoded, in any letter case), in their order and as
+    /// they were encoded. The fragment is dropped. Fields are split only on a literal `&`; a value
+    /// is never looked inside. No `?` is left when no field is kept. Nil when a field's name cannot
+    /// be percent-decoded, since a mail app might read it some other way.
+    static func mailAddress(_ address: String) -> String? {
+        let withoutFragment = address.prefix { $0 != "#" }
+        guard let question = withoutFragment.firstIndex(of: "?") else { return String(withoutFragment) }
+        var kept: [Substring] = []
+        for field in withoutFragment[withoutFragment.index(after: question)...].split(separator: "&") {
+            guard let name = field.prefix(while: { $0 != "=" }).removingPercentEncoding else { return nil }
+            if mailFields.contains(name.lowercased()) { kept.append(field) }
         }
-        guard let question = rest.firstIndex(of: "?") else { return address }
-        let kept = rest[rest.index(after: question)...].split(separator: "&", omittingEmptySubsequences: false).filter { field in
-            let name = field.prefix { $0 != "=" }
-            return !attachmentFields.contains((name.removingPercentEncoding ?? String(name)).lowercased())
-        }
-        let base = String(rest[..<question])
-        return (kept.isEmpty ? base : base + "?" + kept.joined(separator: "&")) + fragment
+        let base = String(withoutFragment[..<question])
+        return kept.isEmpty ? base : base + "?" + kept.joined(separator: "&")
     }
 
     /// The destination classified, local paths resolved, for following inside mdpreview; nil

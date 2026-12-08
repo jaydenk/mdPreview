@@ -383,16 +383,29 @@ struct LayoutTests {
 
     @Test(arguments: [
         ("mailto:a@b.c?subject=Hi&attach=/etc/passwd", "mailto:a@b.c?subject=Hi"),
-        ("mailto:a@b.c?ATTACHMENT=x", "mailto:a@b.c"),
-        ("mailto:a@b.c?Attach=%2Fetc%2Fpasswd&body=Hello&attachment=y", "mailto:a@b.c?body=Hello"),
-        ("mailto:a@b.c?%61ttach=/etc/passwd", "mailto:a@b.c"),
+        ("mailto:a@b.c?ATTACH=x", "mailto:a@b.c"),
+        ("mailto:a@b.c?att%61ch=x", "mailto:a@b.c"),
+        ("mailto:a@b.c?in-reply-to=x&subject=y", "mailto:a@b.c?subject=y"),
+        ("mailto:a@b.c#?attach=/etc/passwd", "mailto:a@b.c"),
+        ("mailto:a@b.c?subject=y#attach=x", "mailto:a@b.c?subject=y"),
+        ("mailto:a@b.c?body=see%26attach=x", "mailto:a@b.c?body=see%26attach=x"),
+        ("mailto:a@b.c?&subject=y", "mailto:a@b.c?subject=y"),
+        ("mailto:a@b.c?To=d@e.f&CC=g@h.i&bcc=j@k.l&Subject=S&BODY=B&x=1",
+         "mailto:a@b.c?To=d@e.f&CC=g@h.i&bcc=j@k.l&Subject=S&BODY=B"),
+        ("mailto:a@b.c?subject=x;attach=y", "mailto:a@b.c?subject=x;attach=y"),
         ("mailto:a@b.c", "mailto:a@b.c"),
-        ("mailto:a@b.c?subject=attach&cc=d@e.f", "mailto:a@b.c?subject=attach&cc=d@e.f"),
+        ("MAILTO:a@b.c?attach=x&subject=y", "MAILTO:a@b.c?subject=y"),
     ])
-    func mailLinksLoseTheirAttachmentParameters(destination: String, address: String) {
-        // A mail app may attach the named local file to the message it opens.
+    func mailLinksKeepOnlyTheAddresseeAndTheirHeaderFields(destination: String, address: String) {
+        // A mail app may act on any other field (some attach the local file one names).
         #expect(LinkResolver.hyperlinkAddress(destination) == address)
         #expect(encodedLayout("[x](\(destination))").contains("\u{1B}]8;;\(address)\u{1B}\\"))
+    }
+
+    @Test func aMailLinkWithAFieldNameThatCannotBeDecodedHasNoAddress() {
+        #expect(LinkResolver.hyperlinkAddress("mailto:a@b.c?%ZZ=x") == nil)
+        #expect(LinkResolver.hyperlinkAddress("mailto:a@b.c?subject=y&%E0%A4=x") == nil)
+        #expect(!encodedLayout("[x](mailto:a@b.c?%ZZ=x)").contains("\u{1B}]8"))
     }
 
     @Test(arguments: ["ftp://x", "ssh://x", "x-custom://y", "javascript:alert(1)", "data:text/html,x", ""])
