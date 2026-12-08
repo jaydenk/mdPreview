@@ -1119,6 +1119,53 @@ struct ViewerTests {
         #expect(lastOff != nil && (lastOn == nil || lastOn!.lowerBound < lastOff!.lowerBound))
     }
 
+    @Test("A SIGTERM for the viewer while the editor runs goes on to the editor only, never to the viewer's parent")
+    func editorSignalNotPassedToTheParent() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let editor = try workspace.makeStandInEditor()
+        // A stand-in parent, as `make` or a script runs the viewer: no job control, so the viewer
+        // shares its process group. It records every termination signal it receives, and the
+        // viewer's process ID.
+        let record = workspace.directory.appendingPathComponent("parent-signals")
+        let viewerIDFile = workspace.directory.appendingPathComponent("viewer-pid")
+        let parent = workspace.directory.appendingPathComponent("parent.sh")
+        try Data("""
+            #!/bin/sh
+            record=$1; viewer=$2; shift 2
+            for signal in TERM HUP INT QUIT; do trap "echo $signal >> '$record'" $signal; done
+            exec 3<&0
+            "$@" <&3 3<&- &
+            child=$!
+            echo "$child" > "$viewer"
+            while kill -0 "$child" 2>/dev/null; do wait "$child"; done
+            echo done >> "$record"
+
+            """.utf8).write(to: parent)
+        guard chmod(parent.path, 0o755) == 0 else { throw PseudoTerminalError.systemCall("chmod", errno) }
+        let environment = workspace.environment.merging(["VISUAL": editor.path, "STANDIN_EDITOR_WAITS": "1"]) { _, new in new }
+        let pty = try PseudoTerminal(arguments: [file.path], columns: 80, rows: 24, environment: environment,
+                                     parent: [parent.path, record.path, viewerIDFile.path])
+        try await pty.waitForScreen("the document") { $0.statusBar.contains("plan.md") }
+        let offset = pty.offset
+        try pty.send("e")
+        _ = try await pty.waitForOutput(containing: "editor-ready", afterOffset: offset, timeout: timeout)
+        let viewerID = try #require(pid_t(String(decoding: Data(contentsOf: viewerIDFile), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        let editorID = try #require(pid_t(String(decoding: Data(contentsOf: workspace.editorProcessFile), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        #expect(getpgid(viewerID) == pty.processID, "the viewer should share its parent's process group")
+        #expect(pty.acceptSessionProcess(viewerID))
+        #expect(pty.sendSignal(SIGTERM, toProcess: viewerID))
+
+        // The parent ends once the viewer has, and records nothing but that.
+        #expect(try await pty.waitForTermination(timeout: timeout) == .exited(0))
+        #expect(await processEnds(editorID), "the stand-in editor should have ended")
+        #expect(try String(contentsOf: record, encoding: .utf8) == "done\n", "the parent must receive no signal")
+        #expect(pty.isInCanonicalEchoMode)
+        #expect(pty.settingsDifferencesFromInitial.isEmpty)
+    }
+
     @Test("What the editor saved is shown when the viewer comes back")
     func editorChangeIsShown() async throws {
         let workspace = try Workspace()

@@ -146,12 +146,18 @@ final class PseudoTerminal: @unchecked Sendable {
     ///
     /// With `standardInput`, `mdpreview` reads that file as its standard input instead of the pty,
     /// as in `mdpreview - < file`; its output and the controlling terminal are still the pty.
+    ///
+    /// With `parent` (a program and its arguments), that program runs on the pty instead, given
+    /// the `mdpreview` command line as its last arguments, and is expected to run it as a child in
+    /// its own process group, as a script or `make` does without job control.
     init(
         arguments: [String], columns: Int, rows: Int, environment: [String: String] = [:],
-        underJobControlShell: Bool = false, inBackground: Bool = false, standardInput: URL? = nil
+        underJobControlShell: Bool = false, inBackground: Bool = false, standardInput: URL? = nil,
+        parent: [String]? = nil
     ) throws {
         precondition(!inBackground || underJobControlShell, "a background job needs the job-control shell")
         precondition(standardInput == nil || !underJobControlShell, "standard input is redirected only without the shell")
+        precondition(parent == nil || !underJobControlShell, "a parent runs only without the shell")
         let executable = Self.executableURL.path
         guard FileManager.default.isExecutableFile(atPath: executable) else {
             throw PseudoTerminalError.executableMissing(executable)
@@ -191,7 +197,7 @@ final class PseudoTerminal: @unchecked Sendable {
             childEnvironment["HISTFILE"] = "/dev/null"  // Belt and braces: HOME is temporary too.
             command = ["/bin/bash", "--norc", "--noprofile", "--noediting", "-i"]
         } else {
-            command = [executable] + arguments
+            command = (parent ?? []) + [executable] + arguments
         }
         // `exec` applies the redirections in this (session-leading) shell, then replaces it. Opening
         // the pty for standard output is then what makes it the controlling terminal.
@@ -373,6 +379,17 @@ final class PseudoTerminal: @unchecked Sendable {
     @discardableResult
     func sendSignal(_ signal: Int32, toGroup id: pid_t) -> Bool {
         attemptSignal(signal, to: id, asGroup: true) { Issue.record("\(Self.refusalCommentPrefix)\($0)") }
+    }
+
+    /// Lets this helper signal process `id`, which a `parent` reported (as its child), if it is
+    /// safe and in the child's session. Returns whether it was accepted.
+    @discardableResult
+    func acceptSessionProcess(_ id: pid_t) -> Bool {
+        guard Self.unsafeIDRefusal(for: id) == nil, getsid(id) == processID else { return false }
+        processLock.lock()
+        signallable.insert(id)
+        processLock.unlock()
+        return true
     }
 
     /// Records a job's process group, after checking it, so it may be signalled and is killed

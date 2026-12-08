@@ -234,11 +234,6 @@ final class SignalSources {
         [SIGTERM, SIGHUP, SIGINT, SIGQUIT].first { wasCaught($0) }
     }
 
-    /// Forgets caught `signals` whose sources have not run yet.
-    static func discardTerminationSignals(_ signals: [Int32]) {
-        for signal in signals { terminationSignalFlags &= ~(1 &<< signal) }
-    }
-
     /// Runs `body` with `signals` ignored, then puts back the dispositions they had. A child
     /// started meanwhile still gets them at their default when it is spawned with
     /// `POSIX_SPAWN_SETSIGDEF` (an ignored signal otherwise stays ignored across `exec`).

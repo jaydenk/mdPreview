@@ -102,19 +102,50 @@ enum HandOff {
     /// foreground group, so it can use the terminal, and Ctrl-Z in it stops the viewer with it.
     ///
     /// It waits on the calling thread, so nothing else in the viewer runs meanwhile: no key is
-    /// read and no signal's source runs until it has ended.
+    /// read and no signal's source runs until it has ended. See `spawnAndWait` for what happens
+    /// to a termination signal.
     static func run(_ arguments: [String]) -> Int32 {
         guard let program = arguments.first else { return -1 }
         let isOpen = program == openTool
+        let arrivedSignal = { SignalSources.arrivedTerminationSignal }
         if isOpen, let log = ProcessInfo.processInfo.environment[openLogVariable], !log.isEmpty {
+            guard arrivedSignal() == nil else { return -1 }
             return record(arguments, in: log) ? 0 : 1
         }
+        // `open` is short-lived and has no terminal: nothing is passed on to it.
+        return spawnAndWait(arguments, streams: isOpen ? "/dev/null" : "/dev/tty",
+                            passesOnTermination: !isOpen, arrivedSignal: arrivedSignal)
+    }
+
+    /// The signals `spawnAndWait` passes on to the child. `SIGINT` and `SIGQUIT` are not among
+    /// them: while the editor runs they are ignored (`Terminal.whileChildRuns`) and go to it
+    /// straight from the terminal.
+    private static let passedOnSignals = [SIGTERM, SIGHUP]
+
+    /// `run`'s spawn and wait, with the file the child's standard streams open (`streams`) and
+    /// the record of caught termination signals (`arrivedSignal`, normally
+    /// `SignalSources.arrivedTerminationSignal`) passed in, so tests can drive them.
+    ///
+    /// - When a termination signal has already arrived (caught, its source not run yet), nothing
+    ///   is started and -1 is returned: the viewer is about to end, and a new child would only be
+    ///   killed by that signal, or be left behind.
+    /// - With `passesOnTermination`, a `SIGTERM` or `SIGHUP` for the viewer while the child runs
+    ///   is sent on to the child, and to the child only (never to the process group, which may be
+    ///   shared with `make`, a script, `sudo` or a pipeline). The viewer keeps waiting until the
+    ///   child has ended, so it never exits with the child still using the terminal; then the
+    ///   signal's source ends the viewer. The child is `sh`, which replaces itself with the
+    ///   editor when the editor value is one simple command (as `/bin/sh` does for `sh -c`), so
+    ///   the signal reaches the editor itself.
+    static func spawnAndWait(
+        _ arguments: [String], streams: String, passesOnTermination: Bool, arrivedSignal: () -> Int32?
+    ) -> Int32 {
+        guard let program = arguments.first, arrivedSignal() == nil else { return -1 }
 
         // Every setup call returns 0 or an error number; any failure means the program is not run.
         var actions: posix_spawn_file_actions_t?
         guard posix_spawn_file_actions_init(&actions) == 0 else { return -1 }
         defer { posix_spawn_file_actions_destroy(&actions) }
-        guard posix_spawn_file_actions_addopen(&actions, 0, isOpen ? "/dev/null" : "/dev/tty", O_RDWR, 0) == 0,
+        guard posix_spawn_file_actions_addopen(&actions, 0, streams, O_RDWR, 0) == 0,
               posix_spawn_file_actions_adddup2(&actions, 0, 1) == 0,
               posix_spawn_file_actions_adddup2(&actions, 0, 2) == 0 else { return -1 }
 
@@ -137,30 +168,59 @@ enum HandOff {
         var child: pid_t = 0
         guard posix_spawn(&child, program, &actions, &attributes, argv, environ) == 0 else { return -1 }
 
-        // A caught signal (SIGCONT after a stop, SIGWINCH) interrupts the wait; it is resumed.
-        // waitpid(2) without WUNTRACED reports only the end, not a stop.
-        //
-        // A termination signal for the viewer (`SIGTERM`, `SIGHUP`; `SIGINT` and `SIGQUIT` too
-        // when they are not ignored) is passed on, once, to the whole process group: the program
-        // and anything it started (the `sh` here and the editor it runs), the viewer included,
-        // whose handler only records it again. The viewer goes on waiting, so it never exits with
-        // the program still running and reading the terminal; once the program has ended, the
-        // signal's source restores the terminal and exits. A signal landing between the check and
-        // `waitpid` blocking is passed on only if another signal interrupts the wait.
+        if passesOnTermination { waitForExit(of: child, passingOn: arrivedSignal) }
+
+        // Reap the child, exactly once, here and nowhere else. After `waitForExit` it has ended,
+        // so this returns at once; otherwise it is the whole wait. A caught signal (SIGCONT after
+        // a stop, SIGWINCH) interrupts it; it is resumed. waitpid(2) without WUNTRACED reports
+        // only the end, not a stop.
         var status: Int32 = 0
-        var passedOn = false
-        while true {
-            if !passedOn, let signal = SignalSources.arrivedTerminationSignal {
-                passedOn = true
-                _ = kill(0, signal)
-            }
-            if waitpid(child, &status, 0) != -1 { break }
+        while waitpid(child, &status, 0) == -1 {
             guard errno == EINTR else { return -1 }
         }
         // <sys/wait.h>: WIFEXITED is a low seven bits of 0, WEXITSTATUS the next eight bits;
         // otherwise WTERMSIG is those low seven bits.
         let signal = status & 0x7F
         return signal == 0 ? (status >> 8) & 0xFF : 128 + signal
+    }
+
+    /// Waits, without reaping it, until `child` has exited, sending it each `SIGTERM` or `SIGHUP`
+    /// the viewer receives meanwhile.
+    ///
+    /// It uses a kqueue of its own (kqueue(2)), separate from the one behind the viewer's dispatch
+    /// signal sources, which still get every signal as before:
+    /// - `EVFILT_PROC` with `NOTE_EXIT` fires when the child exits; reaping is left to `waitpid`.
+    /// - `EVFILT_SIGNAL` records every attempt to deliver the signal to the process, alongside the
+    ///   viewer's handler, which still records it for the signal's source.
+    /// Both are registered before the record is checked, so a signal that arrives after that
+    /// check is waiting in the queue and wakes `kevent` at once: there is no moment in which it
+    /// could be missed. If the kqueue cannot be set up, this returns and `waitpid` does the
+    /// waiting, without passing anything on.
+    private static func waitForExit(of child: pid_t, passingOn arrivedSignal: () -> Int32?) {
+        let queue = kqueue()
+        guard queue >= 0 else { return }
+        defer { close(queue) }
+        var changes = [kevent(ident: UInt(child), filter: Int16(EVFILT_PROC), flags: UInt16(EV_ADD),
+                              fflags: UInt32(NOTE_EXIT), data: 0, udata: nil)]
+        for signal in passedOnSignals {
+            changes.append(kevent(ident: UInt(signal), filter: Int16(EVFILT_SIGNAL), flags: UInt16(EV_ADD),
+                                  fflags: 0, data: 0, udata: nil))
+        }
+        // Fails (ESRCH) only when the child has already exited: nothing to wait for.
+        guard kevent(queue, changes, Int32(changes.count), nil, 0, nil) == 0 else { return }
+
+        // A signal that arrived before the kqueue saw it.
+        if let signal = arrivedSignal(), passedOnSignals.contains(signal) { _ = kill(child, signal) }
+        while true {
+            var event = kevent()
+            let count = kevent(queue, nil, 0, &event, 1, nil)
+            if count < 0 {
+                if errno == EINTR { continue }  // The handler ran; the event is still queued.
+                return
+            }
+            if event.filter == Int16(EVFILT_PROC) { return }
+            if event.filter == Int16(EVFILT_SIGNAL) { _ = kill(child, Int32(event.ident)) }
+        }
     }
 
     /// Appends `arguments` to `path` as one line of JSON; false when it cannot.

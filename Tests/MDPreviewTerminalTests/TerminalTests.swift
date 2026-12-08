@@ -208,6 +208,55 @@ struct TerminalTests {
         #expect(HandOff.editorCommand(environment: ["EDITOR": "vim"], file: folder, line: 0)?[4] == "+1")
     }
 
+    /// Answers nil for its first `quietCalls` calls, then `signal`: a termination signal that
+    /// arrives once the child has started.
+    private final class ArrivingSignal {
+        var calls = 0
+        let quietCalls: Int, signal: Int32
+        init(after quietCalls: Int, _ signal: Int32) { (self.quietCalls, self.signal) = (quietCalls, signal) }
+        func next() -> Int32? {
+            calls += 1
+            return calls > quietCalls ? signal : nil
+        }
+    }
+
+    @Test("No child is started once a termination signal has arrived; otherwise it runs and is reaped with its status")
+    func childRunsOnlyWithoutAnArrivedTerminationSignal() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("mdpreview-handoff-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let marker = folder.appendingPathComponent("ran").path
+        let touch = ["/bin/sh", "-c", "touch \"$1\"", "sh", marker]
+        for signal in [SIGTERM, SIGHUP, SIGINT, SIGQUIT] {
+            #expect(HandOff.spawnAndWait(touch, streams: "/dev/null", passesOnTermination: true, arrivedSignal: { signal }) == -1)
+            #expect(HandOff.spawnAndWait(touch, streams: "/dev/null", passesOnTermination: false, arrivedSignal: { signal }) == -1)
+        }
+        #expect(!FileManager.default.fileExists(atPath: marker), "nothing should have run")
+        #expect(HandOff.spawnAndWait(touch, streams: "/dev/null", passesOnTermination: true, arrivedSignal: { nil }) == 0)
+        #expect(FileManager.default.fileExists(atPath: marker))
+        #expect(HandOff.spawnAndWait(["/bin/sh", "-c", "exit 3"], streams: "/dev/null", passesOnTermination: true,
+                                     arrivedSignal: { nil }) == 3)
+        #expect(HandOff.spawnAndWait(["/bin/sh", "-c", "kill -TERM $$"], streams: "/dev/null", passesOnTermination: true,
+                                     arrivedSignal: { nil }) == 128 + SIGTERM)
+        #expect(HandOff.spawnAndWait(["/no/such/program"], streams: "/dev/null", passesOnTermination: true,
+                                     arrivedSignal: { nil }) == -1)
+    }
+
+    @Test("A termination signal arriving while a child runs is passed on to that child only; open's children are left alone")
+    func terminationIsPassedOnToTheChildOnly() {
+        // `exec`: the shell becomes `sleep`, so the child is the process that sleeps.
+        let sleeper = ["/bin/sh", "-c", "exec sleep 30"]
+        let started = ContinuousClock.now
+        let arriving = ArrivingSignal(after: 1, SIGTERM)
+        #expect(HandOff.spawnAndWait(sleeper, streams: "/dev/null", passesOnTermination: true, arrivedSignal: arriving.next)
+            == 128 + SIGTERM)
+        #expect(ContinuousClock.now - started < .seconds(10), "the child should have been ended, not waited for")
+        // Without passing on, a short child is simply waited for.
+        let quick = ["/bin/sh", "-c", "sleep 0.2; exit 4"]
+        #expect(HandOff.spawnAndWait(quick, streams: "/dev/null", passesOnTermination: false,
+                                     arrivedSignal: ArrivingSignal(after: 1, SIGTERM).next) == 4)
+    }
+
     @Test("Only an editor that could not be started, or ended 126 or 127 as sh does for a command it cannot run, is reported")
     func editorNotices() {
         #expect(Controller.editorNotice(status: 0) == nil)

@@ -252,17 +252,18 @@ final class Terminal {
 
     /// `whileReleased` for a program run in the terminal (the editor): as well, `SIGINT` and
     /// `SIGQUIT` are ignored while it runs, as git does around an editor, so Ctrl-C or Ctrl-\
-    /// typed to that program ends it and not the viewer. Any caught before they were ignored are
-    /// dropped before the terminal is taken again, and their handlers are then put back; the
-    /// program, spawned with every signal at its default, still gets them. `SIGTERM` and `SIGHUP`
-    /// stay caught: `HandOff.run` passes them on to the program's process group and the viewer
-    /// ends once the program has (see there).
+    /// typed to that program ends it and not the viewer. Their handlers are put back afterwards;
+    /// the program, spawned with every signal at its default, still gets them. A delivery made
+    /// while they were ignored is never recorded, and its source event does nothing
+    /// (`SignalSources.wasCaught`). `SIGTERM` and `SIGHUP` stay caught: `HandOff.spawnAndWait`
+    /// passes them on to the program, and the viewer ends once the program has.
+    ///
+    /// Nothing is run, and the terminal is not given up, when a termination signal has already
+    /// arrived and its source has yet to run: the viewer is about to end.
     func whileChildRuns(_ body: () -> Void) {
+        guard !SignalSources.terminationSignalArrived else { return }
         whileReleased {
-            SignalSources.withIgnored([SIGINT, SIGQUIT]) {
-                body()
-                SignalSources.discardTerminationSignals([SIGINT, SIGQUIT])
-            }
+            SignalSources.withIgnored([SIGINT, SIGQUIT], body)
         }
     }
 
