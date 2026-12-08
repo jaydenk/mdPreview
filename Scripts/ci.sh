@@ -19,7 +19,10 @@ step "Build the package (release, warnings are errors)"
 swift build -c release -Xswiftc -warnings-as-errors
 
 step "Test the package"
-swift test
+# One test at a time. Many tests start processes and must see a result within a few seconds; run all at once on
+# GitHub's small runner they took 11-19 s, and half the runs failed, each on a different test. One at a time passed
+# 5 runs out of 5, and the tests took about 2 minutes 15 seconds instead of 45.
+swift test --no-parallel
 
 step "Build the Mac app (release)"
 Scripts/build-app.sh release
