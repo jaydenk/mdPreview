@@ -250,6 +250,16 @@ private func lineIndex(of stop: Stop, in markdown: String, columns: Int = 80) th
 
 @Suite("Viewer")
 struct ViewerTests {
+    /// The action the keys box shows for `keys`, taken from `KeyHelp.entries` (the list the box is drawn from), so
+    /// rewording an entry cannot leave these tests waiting for text that is no longer drawn. A key with no entry gives
+    /// text no screen shows, so the wait fails by name rather than passing.
+    static func keysBoxAction(_ keys: String) -> String {
+        KeyHelp.entries.first { $0.keys == keys }?.action ?? "<no KeyHelp entry for \(keys)>"
+    }
+
+    /// The `?` entry's action: a screen showing it has the keys box open.
+    static let keysBoxMarker = keysBoxAction("?")
+
     // MARK: Pure pieces
 
     @Test(
@@ -308,12 +318,12 @@ struct ViewerTests {
         try pty.send("?")
         try await pty.waitForScreen(after: offset, "the keys box") {
             // At 24 rows the box shows its first 20 entries; Ctrl-L's is further down.
-            $0.row(containing: "Show or close this help") != nil && $0.row(containing: "Headings outline") != nil
+            $0.row(containing: Self.keysBoxMarker) != nil && $0.row(containing: Self.keysBoxAction("o")) != nil
         }
         offset = pty.offset
         try pty.send("q")
         try await pty.waitForScreen(after: offset, "the box closed and the viewer still running") {
-            $0.row(containing: "Show or close this help") == nil && $0.row(containing: "Shopping") != nil
+            $0.row(containing: Self.keysBoxMarker) == nil && $0.row(containing: "Shopping") != nil
         }
         try await pty.quit()
     }
@@ -391,7 +401,7 @@ struct ViewerTests {
         // Still running, and not stopped again by its own stop's signal: a key still works.
         offset = pty.offset
         try pty.send("?")
-        try await pty.waitForScreen(after: offset, "the keys box") { $0.row(containing: "Show or close this help") != nil }
+        try await pty.waitForScreen(after: offset, "the keys box") { $0.row(containing: Self.keysBoxMarker) != nil }
 
         let quitAt = pty.offset
         try pty.send("qq")
@@ -1004,7 +1014,7 @@ struct ViewerTests {
         // Raw mode is back: a key still works at once.
         let helpOffset = pty.offset
         try pty.send("?")
-        try await pty.waitForScreen(after: helpOffset, "the keys box") { $0.row(containing: "Show or close this help") != nil }
+        try await pty.waitForScreen(after: helpOffset, "the keys box") { $0.row(containing: Self.keysBoxMarker) != nil }
         try pty.send("q")
         try await pty.quit()
     }
@@ -1057,7 +1067,7 @@ struct ViewerTests {
         // Still running, and not stopped again by a stop left over from the editor: a key works.
         offset = pty.offset
         try pty.send("?")
-        try await pty.waitForScreen(after: offset, "the keys box") { $0.row(containing: "Show or close this help") != nil }
+        try await pty.waitForScreen(after: offset, "the keys box") { $0.row(containing: Self.keysBoxMarker) != nil }
 
         let quitAt = pty.offset
         try pty.send("qq")
@@ -1088,7 +1098,7 @@ struct ViewerTests {
         // Still running: a key works, and q quits with status 0.
         let helpOffset = pty.offset
         try pty.send("?")
-        try await pty.waitForScreen(after: helpOffset, "the keys box") { $0.row(containing: "Show or close this help") != nil }
+        try await pty.waitForScreen(after: helpOffset, "the keys box") { $0.row(containing: Self.keysBoxMarker) != nil }
         try pty.send("q")
         try await pty.quit()
     }
@@ -1212,7 +1222,7 @@ struct ViewerTests {
         try pty.send("A")
         try pty.send("F")
         try pty.send("?")
-        try await pty.waitForScreen("the keys box") { $0.row(containing: "Show or close this help") != nil }
+        try await pty.waitForScreen("the keys box") { $0.row(containing: Self.keysBoxMarker) != nil }
         #expect(try workspace.recordedOpens() == [
             ["/usr/bin/open", "-b", "io.github.jaydenk.mdPreview", file.path],
             ["/usr/bin/open", "-R", "--", file.path],
@@ -1283,7 +1293,7 @@ struct ViewerTests {
         let pty = try workspace.open([plan.path])
         try await pty.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
         try pty.send("l\rl\r?")
-        try await pty.waitForScreen("the keys box") { $0.row(containing: "Show or close this help") != nil }
+        try await pty.waitForScreen("the keys box") { $0.row(containing: Self.keysBoxMarker) != nil }
         #expect(try workspace.recordedOpens() == [
             ["/usr/bin/open", "https://example.com/"],
             ["/usr/bin/open", "mailto:someone@example.com"],
@@ -1327,7 +1337,7 @@ struct ViewerTests {
         let pty = try workspace.open([plan.path])
         try await pty.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
         try pty.send("l\rl\rl\r?")
-        try await pty.waitForScreen("the keys box") { $0.row(containing: "Show or close this help") != nil }
+        try await pty.waitForScreen("the keys box") { $0.row(containing: Self.keysBoxMarker) != nil }
         let base = workspace.directory.path
         #expect(try workspace.recordedOpens() == [
             ["/usr/bin/open", "-R", "--", base + "/Evil.app/x"],
