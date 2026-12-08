@@ -78,11 +78,15 @@ import os
     }
     public private(set) var currentHeading: Int?
     public private(set) var isFileMissing = false
+    /// The file is there but cannot be written (its permissions, or a read-only volume). Read when
+    /// the session is made, on each reload and after a refused tick; false while the file is missing.
+    public private(set) var isReadOnly: Bool
     /// The reader allows remote images everywhere, or has allowed them for this document.
     public var allowsRemoteImages: Bool { settings.alwaysLoadRemoteImages || remoteImagesAllowedHere }
     /// How many chunks the page currently shows.
     var shownChunkCount: Int { shown.count }
-    /// Called when the document, its progress, the current heading or the missing state changed.
+    /// Called when the document, its progress, the current heading, the missing state or the
+    /// read-only state changed.
     public var onChange: (() -> Void)?
 
     /// Weak: the page's owner owns the session too.
@@ -187,6 +191,7 @@ import os
         self.resolveTheme = resolveTheme
         self.positionSaveInterval = positionSaveInterval
         self.highlightRefreshInterval = highlightRefreshInterval
+        isReadOnly = Self.isReadOnly(url)
     }
 
     // MARK: - Lifecycle
@@ -534,7 +539,26 @@ import os
         identity = loaded.identity
         // What is shown now is what the watcher should compare with.
         watcher?.markSeen(loaded.identity)
+        // A change of permissions alone also changes the identity, so it arrives as a reload.
+        refreshReadOnly()
         return loaded
+    }
+
+    /// Reads whether the file is read-only now, and reports a change.
+    private func refreshReadOnly() {
+        let now = Self.isReadOnly(url)
+        guard now != isReadOnly else { return }
+        isReadOnly = now
+        onChange?()
+    }
+
+    /// Whether the file at `url` exists but this process may not write it: `faccessat(2)` with the
+    /// effective IDs refuses with EACCES (permissions or an access control list), EROFS (a
+    /// read-only volume) or EPERM. Any other refusal (missing, say) is not read-only.
+    static func isReadOnly(_ url: URL) -> Bool {
+        guard faccessat(AT_FDCWD, url.path, W_OK, AT_EACCESS) != 0 else { return false }
+        let code = errno
+        return code == EACCES || code == EROFS || code == EPERM
     }
 
     /// Shows `newDocument`, which was just read from the file. `isOutsideChange` is false only
@@ -557,6 +581,7 @@ import os
     private func fileWentMissing() {
         guard !isFileMissing else { return }
         isFileMissing = true
+        isReadOnly = false
         refreshPage()
         notify(Notice.removed)
         onChange?()
@@ -667,6 +692,8 @@ import os
     }
 
     private func tickFailed(_ error: ToggleError) {
+        // A refusal is news about the file: its permissions may have changed since it was read.
+        refreshReadOnly()
         switch error {
         case .fileChanged:
             // A failed reload has said why already.

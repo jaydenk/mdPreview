@@ -95,6 +95,12 @@ import os
         NSDocumentController.shared.documents.flatMap(\.windowControllers).compactMap { $0 as? DocumentWindowController }
     }
 
+    /// The document windows on screen, front to back: what a new document window cascades from.
+    /// A window minimised to the Dock is not on screen.
+    static func visibleDocumentWindows() -> [NSWindow] {
+        NSApp.orderedWindows.filter { $0.isVisible && $0.windowController is DocumentWindowController }
+    }
+
     /// AppKit asks open documents only about unsaved changes when the app quits; it does not close
     /// them, so no session stops and saves its position on its own. Each is saved here.
     func applicationWillTerminate(_ notification: Notification) {

@@ -77,10 +77,12 @@ final class PageInputs: Sendable {
     private var isStopped = false
 
     /// `autosaves` is false only in tests, which must not write the window frame or the sidebar
-    /// width to any defaults.
+    /// width to any defaults. `otherWindows` gives the document windows already open, front to
+    /// back; the new window cascades from one of them, or is the first and keeps the saved frame.
     init(url: URL, loaded: LoadedDocument, services: AppServices,
          environment: DocumentSession.Environment = DocumentWindowController.liveEnvironment,
-         autosaves: Bool = true)
+         autosaves: Bool = true,
+         otherWindows: @MainActor () -> [NSWindow] = AppDelegate.visibleDocumentWindows)
     {
         self.services = services
         self.environment = environment
@@ -115,10 +117,7 @@ final class PageInputs: Sendable {
             window.layoutIfNeeded()
             splitViewController.splitView.setPosition(Self.initialSidebarWidth, ofDividerAt: 0)
         }
-        // Centred for a first launch; then, once the window has its content, a saved frame (if
-        // any) replaces that.
-        window.center()
-        if autosaves { windowFrameAutosaveName = Self.frameAutosaveName }
+        place(window, autosaves: autosaves, otherWindows: otherWindows())
 
         sidebar.onSelectHeading = { [weak self] index, byClick in self?.headingPicked(index, byClick: byClick) }
         settingsObserver = NotificationCenter.default.addObserver(
@@ -330,6 +329,9 @@ final class PageInputs: Sendable {
             let (done, total) = session.document.progress
             return "\(done) of \(total) tasks done"
         })
+        window?.subtitle = WindowSubtitle.text(
+            isMissing: session.isFileMissing, isReadOnly: session.isReadOnly,
+            isValidUTF8: session.document.isValidUTF8, isInsideAppBundle: environment.isInsideAppBundle(session.url))
     }
 
     private func settingsChanged() {
@@ -370,6 +372,38 @@ final class PageInputs: Sendable {
     }
 
     // MARK: - Window
+
+    /// Places a new window, once it has its content. The first document window is centred, then
+    /// takes the saved frame (if any) and saves its own from then on. Any later one cascades from
+    /// the key (or frontmost) document window, on that window's screen, and saves nothing: two
+    /// windows sharing one autosave name would open on top of each other and overwrite each other's
+    /// frame. A window AppKit restores at launch still ends up where it was: AppKit restores the
+    /// window's state, its frame included, once the window is handed to restoration's completion
+    /// handler, which is after this.
+    private func place(_ window: NSWindow, autosaves: Bool, otherWindows: [NSWindow]) {
+        // Placed here, once: whatever AppKit's own cascading does, it does not move it again.
+        shouldCascadeWindows = false
+        if let reference = Self.cascadeReference(among: otherWindows, keyWindow: NSApp?.keyWindow) {
+            let visible = (reference.screen ?? NSScreen.main)?.visibleFrame
+            window.setFrame(WindowCascade.frame(after: reference.cascadingReferenceFrame, in: visible), display: false)
+        } else {
+            window.center()
+        }
+        let name = Self.autosaveName(autosaves: autosaves, otherWindows: otherWindows)
+        if !name.isEmpty { windowFrameAutosaveName = name }
+    }
+
+    /// The frame autosave name for a new window: the shared one only for the first document window,
+    /// and none at all in tests.
+    static func autosaveName(autosaves: Bool, otherWindows: [NSWindow]) -> String {
+        autosaves && otherWindows.isEmpty ? frameAutosaveName : ""
+    }
+
+    /// The window a new one cascades from: the key window if it is one of `windows` (front to
+    /// back), otherwise the frontmost.
+    static func cascadeReference(among windows: [NSWindow], keyWindow: NSWindow?) -> NSWindow? {
+        windows.first { $0 === keyWindow } ?? windows.first
+    }
 
     /// Whether the split view has a sidebar width saved from an earlier launch.
     private static var hasSavedSidebarWidth: Bool {

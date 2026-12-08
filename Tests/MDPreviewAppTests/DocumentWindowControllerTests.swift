@@ -150,6 +150,145 @@ import WebKit
         controller.page.onTerminate?()
         #expect(controller.session.document == ticked)
     }
+
+    // MARK: Placement
+
+    /// A window opened while another document window is open is placed down and to the right of
+    /// it, at its size, rather than centred on top of it. Neither window is ever shown.
+    @Test func aSecondWindowCascadesFromTheFirst() throws {
+        let firstFixture = try WindowFixture()
+        defer { firstFixture.cleanUp() }
+        let secondFixture = try WindowFixture()
+        defer { secondFixture.cleanUp() }
+        let first = try firstFixture.makeController()
+        defer { first.stop() }
+        let firstWindow = try #require(first.window)
+        // A known place well inside the screen's visible frame, so the cascade has room.
+        let visible = try #require((firstWindow.screen ?? NSScreen.main)?.visibleFrame)
+        firstWindow.setFrame(NSRect(x: visible.minX + 40, y: visible.maxY - 40 - 400, width: 600, height: 400),
+                             display: false)
+
+        let second = try secondFixture.makeController(otherWindows: { [firstWindow] })
+        defer { second.stop() }
+        let secondWindow = try #require(second.window)
+
+        let offset = WindowCascade.offset
+        #expect(secondWindow.frame != firstWindow.frame)
+        #expect(secondWindow.frame.minX == firstWindow.frame.minX + offset)
+        #expect(secondWindow.frame.maxY == firstWindow.frame.maxY - offset)
+        #expect(secondWindow.frame.size == firstWindow.frame.size)
+        #expect(second.windowFrameAutosaveName == "")
+        // Placed here, once: AppKit must not move it again when it is shown.
+        #expect(!second.shouldCascadeWindows)
+    }
+
+    /// Only a window opened with no other document window open takes the saved frame and saves
+    /// its own; the others would otherwise land on it and overwrite it.
+    @Test func onlyTheFirstWindowSavesItsFrame() throws {
+        let other = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled],
+                             backing: .buffered, defer: true)
+        #expect(DocumentWindowController.autosaveName(autosaves: true, otherWindows: []) == "MarkdownDocument")
+        #expect(DocumentWindowController.autosaveName(autosaves: true, otherWindows: [other]) == "")
+        #expect(DocumentWindowController.autosaveName(autosaves: false, otherWindows: []) == "")
+        #expect(DocumentWindowController.autosaveName(autosaves: false, otherWindows: [other]) == "")
+    }
+
+    /// The window cascaded from is the key one when it is among the others, else the frontmost.
+    @Test func cascadesFromTheKeyWindowElseTheFrontmost() {
+        let front = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled],
+                             backing: .buffered, defer: true)
+        let behind = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled],
+                              backing: .buffered, defer: true)
+        #expect(DocumentWindowController.cascadeReference(among: [front, behind], keyWindow: behind) === behind)
+        #expect(DocumentWindowController.cascadeReference(among: [front, behind], keyWindow: nil) === front)
+        #expect(DocumentWindowController.cascadeReference(among: [], keyWindow: nil) == nil)
+    }
+
+    /// The frame arithmetic, with the reference frame and the screen's visible frame as plain values.
+    @Test func cascadeStaysOnTheVisibleFrame() {
+        let visible = NSRect(x: 0, y: 40, width: 1000, height: 800)  // top edge at 840
+        let step = WindowCascade.offset
+
+        // Room to spare: one step right and one step down, the same size.
+        let middle = NSRect(x: 100, y: 300, width: 500, height: 400)
+        #expect(WindowCascade.frame(after: middle, in: visible)
+            == NSRect(x: 100 + step, y: 300 - step, width: 500, height: 400))
+
+        // Would run off the bottom: starts again at the visible frame's top-left.
+        let low = NSRect(x: 100, y: 50, width: 500, height: 400)
+        #expect(WindowCascade.frame(after: low, in: visible) == NSRect(x: 0, y: 440, width: 500, height: 400))
+
+        // Would run off the right: the same.
+        let right = NSRect(x: 490, y: 300, width: 500, height: 400)
+        #expect(WindowCascade.frame(after: right, in: visible) == NSRect(x: 0, y: 440, width: 500, height: 400))
+
+        // Larger than the visible frame (a full-screen window, say): as large as fits, at the top-left.
+        let huge = NSRect(x: 0, y: 0, width: 1200, height: 900)
+        #expect(WindowCascade.frame(after: huge, in: visible) == visible)
+
+        // Top edge above the visible frame (under the menu bar): the cascade starts below its top.
+        let high = NSRect(x: 100, y: 500, width: 500, height: 400)  // top edge at 900
+        #expect(WindowCascade.frame(after: high, in: visible)
+            == NSRect(x: 100 + step, y: 840 - step - 400, width: 500, height: 400))
+
+        // Left of the visible frame: moved in to its left edge.
+        let left = NSRect(x: -200, y: 300, width: 500, height: 400)
+        #expect(WindowCascade.frame(after: left, in: visible)
+            == NSRect(x: 0, y: 300 - step, width: 500, height: 400))
+
+        // No screen known: one step, unconstrained.
+        #expect(WindowCascade.frame(after: low, in: nil) == NSRect(x: 100 + step, y: 50 - step, width: 500, height: 400))
+    }
+
+    // MARK: Subtitle
+
+    @Test(arguments: [
+        (false, false, true, false, ""),
+        (true, false, true, false, "File removed"),
+        (false, true, true, false, "Read-only"),
+        (false, false, false, false, "Not valid UTF-8"),
+        (true, false, false, false, "File removed · Not valid UTF-8"),
+        (false, true, false, false, "Read-only · Not valid UTF-8"),
+        (true, true, false, false, "File removed · Read-only · Not valid UTF-8"),
+        (true, true, false, true, ""),
+        (false, false, true, true, ""),
+    ])
+    func subtitleNamesEveryLastingState(
+        _ isMissing: Bool, _ isReadOnly: Bool, _ isValidUTF8: Bool, _ isInsideAppBundle: Bool, _ expected: String
+    ) {
+        #expect(WindowSubtitle.text(isMissing: isMissing, isReadOnly: isReadOnly, isValidUTF8: isValidUTF8,
+                                    isInsideAppBundle: isInsideAppBundle) == expected)
+    }
+
+    @Test func readOnlyFileShowsReadOnly() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: fixture.file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: fixture.file.path) }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        #expect(controller.window?.subtitle == "Read-only")
+    }
+
+    @Test func aWritableFileShowsNoSubtitle() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        #expect(controller.window?.subtitle == "")
+    }
+
+    /// A tick refused because the file became read-only after it opened updates the subtitle.
+    @Test func aRefusedTickUpdatesTheSubtitle() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: fixture.file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: fixture.file.path) }
+        controller.session.toggle(task: 0)
+        #expect(controller.window?.subtitle == "Read-only")
+    }
 }
 
 // MARK: - Layout, failure and the page behind the window

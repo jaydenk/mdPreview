@@ -508,6 +508,61 @@ private let tasksText = """
         #expect(!harness.undoManager.canUndo)
     }
 
+    @Test func aReadOnlyFileIsReadOnlyFromTheStart() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        #expect(!harness.session.isReadOnly)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: harness.file.path)
+        // A session made for the file now reads that when it loads.
+        let session = DocumentSession(
+            url: harness.file, loaded: try DocumentLoader.load(harness.file), page: harness.page,
+            settings: harness.settings, positions: harness.positions, highlights: harness.highlights,
+            undoManager: UndoManager(),
+            environment: DocumentSession.Environment(writeClipboard: { _ in }, open: { _ in }))
+        #expect(session.isReadOnly)
+    }
+
+    /// A tick refused because the file has become read-only says so in `isReadOnly`, and reports
+    /// the change.
+    @Test func aRefusedTickRefreshesReadOnly() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let changes = harness.changes
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: harness.file.path)
+
+        harness.click(0)
+        #expect(harness.session.isReadOnly)
+        #expect(harness.changes > changes)
+    }
+
+    /// Permissions changed while the file is open are noticed by the next reload.
+    @Test func aReloadRefreshesReadOnly() async throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: harness.file.path)
+        #expect(await harness.page.conditions.wait { harness.session.isReadOnly })
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: harness.file.path)
+        #expect(await harness.page.conditions.wait { !harness.session.isReadOnly })
+    }
+
+    /// A removed file is shown as removed, not as read-only.
+    @Test func aRemovedFileIsNotReadOnly() async throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: harness.file.path)
+        harness.click(0)
+        #expect(harness.session.isReadOnly)
+
+        try FileManager.default.removeItem(at: harness.file)
+        #expect(await harness.page.conditions.wait { harness.session.isFileMissing })
+        #expect(!harness.session.isReadOnly)
+    }
+
     @Test func tickOnAMissingFileShowsANotice() throws {
         let harness = try Harness(tasksText)
         defer { harness.cleanUp() }

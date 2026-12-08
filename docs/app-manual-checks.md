@@ -39,6 +39,9 @@ awk 'BEGIN { for (i = 1; i <= 600; i++) printf "## Section %d\n\nParagraph %d wi
 printf '# Read only\n\n- [ ] cannot be ticked\n' > read-only.md
 chmod a-w read-only.md
 
+# A file that is not valid UTF-8 (byte FF)
+printf '# Not UTF-8\n\n\377\n' > not-utf8.md
+
 # A file to edit from another editor
 printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 ```
@@ -60,6 +63,13 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Close a window by its red button after scrolling a document, then open the file again → it opens at the place you left.
 - [ ] Scroll a document to the very top (Command-Up), close it, and open it again → it reopens at the very top, not a few lines down.
 - [ ] Make a window small, then open another document → the new window is a sensible size and is not placed off the screen.
+- [ ] Close every window, then open `other.md` → it opens centred (or where you last left the first window), and its title bar shows no subtitle.
+- [ ] With `other.md` open and in front, open `images.md` → the second window opens a little down and to the right of the first, at the same size, not on top of it; both title bars are in sight.
+- [ ] Open `live.md` as well → the third window is a step further down and to the right of the second (the front window), again with every title bar in sight.
+- [ ] Move the front window near the bottom-right corner of the screen, then open `long.md` → the new window starts again at the top-left of that screen instead of running off it.
+- [ ] With two displays, put the front document window on the second display, then open another document → the new window opens on the second display, next to it.
+- [ ] Move and resize the second and third windows, quit with Command-Q and open the app again → every window comes back where you left it, not cascaded.
+- [ ] Open two documents, move the second window well away from the first, close both, then open a document → it opens where the first window was, not where the second was.
 - [ ] Open a document, then immediately press Tab, then Space, without clicking anywhere → Tab moves to the first heading or checkbox; Space on a checkbox ticks it. Nothing needs a click first.
 
 ## Ticking, Undo and Redo
@@ -72,6 +82,10 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Tab to a checkbox and hold Space down for two seconds → the box ticks once and stays; it does not flicker between ticked and unticked.
 - [ ] Open the app's own acknowledgements (mdPreview > Acknowledgements) → the notices open in a window, no checkboxes can be ticked in it (it is inside the app), and it is not listed in File > Open Recent.
 - [ ] Open `read-only.md` and click its box → a notice says the file is read-only, and the box does not change.
+- [ ] Look under the title of `read-only.md` → the subtitle reads `Read-only`. Run `chmod u+w read-only.md` in Terminal → the subtitle goes. Run `chmod a-w read-only.md` → it comes back.
+- [ ] Open `not-utf8.md` → the subtitle reads `Not valid UTF-8`, and its notice says ticking is turned off.
+- [ ] Open `live.md`, then delete it in Finder → the subtitle reads `File removed`; Put Back clears it. With `not-utf8.md` open, delete it too → the subtitle reads `File removed · Not valid UTF-8`.
+- [ ] Look under the title of the acknowledgements window (mdPreview > Acknowledgements) and of an ordinary writable document → neither has a subtitle.
 - [ ] Look at the File menu and the window's title with a document open → the window never shows a dot or "Edited", and closing a ticked document never asks to save.
 
 ## The file changing underneath
