@@ -148,6 +148,74 @@ struct TerminalTests {
         #expect(TerminalTitle.set("notes.md") == "\u{1B}]2;notes.md\u{1B}\\")
     }
 
+    // MARK: - Handing the document to the editor, the app and Finder
+
+    /// The script `sh -c` is given for an editor value, as git builds it.
+    private static func editorScript(_ value: String) -> String { value + " \"$@\"" }
+
+    @Test("The editor runs through sh -c with the path as its own argument, and +LINE only for editors that take it")
+    func editorCommandPassesTheLineToEditorsThatTakeIt() {
+        let file = URL(fileURLWithPath: "/tmp/notes/plan.md")
+        #expect(HandOff.editorCommand(environment: ["EDITOR": "vim"], file: file, line: 12)
+            == ["/bin/sh", "-c", Self.editorScript("vim"), "vim", "+12", "/tmp/notes/plan.md"])
+        // A value with arguments works as it does for git; `code` is not on the list, so no line.
+        #expect(HandOff.editorCommand(environment: ["VISUAL": "code -w"], file: file, line: 12)
+            == ["/bin/sh", "-c", Self.editorScript("code -w"), "code -w", "/tmp/notes/plan.md"])
+        // By the command's base name, whatever folder it is in and whatever follows it.
+        for value in ["/opt/homebrew/bin/nvim", "emacsclient -t", "'/opt/My Tools/vi' -n", "\"/usr/bin/nano\""] {
+            let command = HandOff.editorCommand(environment: ["EDITOR": value], file: file, line: 3)
+            #expect(command?.dropFirst(4).first == "+3", "\(value)")
+        }
+        for name in ["vi", "vim", "nvim", "nano", "emacs", "emacsclient", "micro", "mg", "joe", "ne", "kak"] {
+            #expect(HandOff.editorCommand(environment: ["EDITOR": name], file: file, line: 7)?[4] == "+7", "\(name)")
+        }
+        // A name not on the list, even one that starts like one, gets no line.
+        for value in ["subl -w", "vimdiff", "/usr/local/bin/nanoo", "mate -w", "bbedit --wait"] {
+            #expect(HandOff.editorCommand(environment: ["EDITOR": value], file: file, line: 7)?.count == 5, "\(value)")
+        }
+    }
+
+    @Test("VISUAL comes before EDITOR, and an empty or blank one counts as unset")
+    func editorCommandPrefersVisual() {
+        let file = URL(fileURLWithPath: "/tmp/plan.md")
+        #expect(HandOff.editorCommand(environment: ["VISUAL": "nvim", "EDITOR": "nano"], file: file, line: 1)?[3] == "nvim")
+        #expect(HandOff.editorCommand(environment: ["VISUAL": "", "EDITOR": "nano"], file: file, line: 1)?[3] == "nano")
+        #expect(HandOff.editorCommand(environment: ["VISUAL": " \t", "EDITOR": "nano"], file: file, line: 1)?[3] == "nano")
+    }
+
+    @Test("With neither VISUAL nor EDITOR set there is no editor command")
+    func noEditorGivesNil() {
+        let file = URL(fileURLWithPath: "/tmp/plan.md")
+        #expect(HandOff.editorCommand(environment: [:], file: file, line: 1) == nil)
+        #expect(HandOff.editorCommand(environment: ["VISUAL": "", "EDITOR": "  "], file: file, line: 1) == nil)
+        #expect(HandOff.editorCommand(environment: ["PAGER": "less"], file: file, line: 1) == nil)
+    }
+
+    @Test("A file name with a leading dash, spaces, quotes or a newline stays one absolute argument, outside the script")
+    func editorCommandKeepsAwkwardNamesWhole() throws {
+        let folder = URL(fileURLWithPath: "/tmp/a folder", isDirectory: true)
+        for name in ["-rf.md", "--help", "it's \"quoted\".md", "two\nlines.md", "$(touch x).md", "-c; echo hi.md", "+3.md"] {
+            let file = URL(fileURLWithPath: name, relativeTo: folder)
+            let command = try #require(HandOff.editorCommand(environment: ["EDITOR": "vim"], file: file, line: 2))
+            #expect(command == ["/bin/sh", "-c", Self.editorScript("vim"), "vim", "+2", "/tmp/a folder/" + name], "\(name)")
+            #expect(HandOff.openInAppCommand(file: file).last == "/tmp/a folder/" + name)
+            #expect(HandOff.revealCommand(file: file).last == "/tmp/a folder/" + name)
+        }
+        // A relative file is made absolute, so even a bare leading dash can never read as an option.
+        let relative = URL(fileURLWithPath: "-x.md")
+        #expect(HandOff.editorCommand(environment: ["EDITOR": "vim"], file: relative, line: 1)?.last?.hasPrefix("/") == true)
+        // A line below 1 (an empty document) is sent as 1.
+        #expect(HandOff.editorCommand(environment: ["EDITOR": "vim"], file: folder, line: 0)?[4] == "+1")
+    }
+
+    @Test("The app is opened by its bundle identifier, and Finder reveals the file, both through /usr/bin/open")
+    func openCommands() {
+        let file = URL(fileURLWithPath: "/tmp/plan.md")
+        #expect(HandOff.appBundleID == "io.github.jaydenk.mdPreview")
+        #expect(HandOff.openInAppCommand(file: file) == ["/usr/bin/open", "-b", "io.github.jaydenk.mdPreview", "/tmp/plan.md"])
+        #expect(HandOff.revealCommand(file: file) == ["/usr/bin/open", "-R", "/tmp/plan.md"])
+    }
+
     @Test(
         "Colour follows the flag, then NO_COLOR, then CLICOLOR_FORCE, then CLICOLOR, then the terminal",
         arguments: [

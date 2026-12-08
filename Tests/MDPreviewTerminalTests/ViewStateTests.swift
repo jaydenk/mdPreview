@@ -905,6 +905,58 @@ struct ViewStateTests {
         #expect(viewer.state.notice == nil)
     }
 
+    // MARK: Handing off to the editor, the app and Finder
+
+    @Test func eAEditsTheFocusedStopsLine() {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.press(.tab, .tab)
+        #expect(viewer.state.focus == .task(0))
+        #expect(viewer.press(.character("e")) == [.edit(sourceLine: viewer.document.tasks[0].line)])
+        viewer.press(.character("]"))
+        #expect(viewer.state.focus == .heading(1))
+        #expect(viewer.press(.character("e")) == [.edit(sourceLine: viewer.document.headings[1].line)])
+        // The view is left where it is.
+        let top = viewer.state.top
+        viewer.press(.character("e"))
+        #expect(viewer.state.top == top && viewer.state.mode == .reading)
+    }
+
+    @Test func eWithoutAFocusEditsTheTopLine() {
+        var viewer = Viewer(sectionsMarkdown)
+        #expect(viewer.press(.character("e")) == [.edit(sourceLine: 1)])
+        viewer.press(.character("d"))
+        let topSourceLine = viewer.layout.lines[viewer.state.top].sourceLine
+        #expect(topSourceLine > 1)
+        #expect(viewer.press(.character("e")) == [.edit(sourceLine: topSourceLine)])
+        // An empty document has no lines: the editor opens at line 1.
+        var empty = Viewer("")
+        #expect(empty.press(.character("e")) == [.edit(sourceLine: 1)])
+    }
+
+    @Test func capitalAOpensInApp() {
+        var viewer = Viewer(sectionsMarkdown)
+        #expect(viewer.press(.character("A")) == [.openInApp])
+        // Lower case does nothing.
+        #expect(viewer.press(.character("a")) == [])
+    }
+
+    @Test func capitalFReveals() {
+        var viewer = Viewer(sectionsMarkdown)
+        #expect(viewer.press(.character("F")) == [.revealInFinder])
+        #expect(viewer.press(.character("f")) == [])
+    }
+
+    @Test func handOffKeysTypeIntoASearchAndDoNothingInOverlays() {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.press(.character("/"))
+        #expect(viewer.press(.character("e"), .character("A"), .character("F")) == [])
+        #expect(viewer.state.mode == .search(text: "eAF"))
+        viewer.press(.escape, .character("?"))
+        #expect(viewer.press(.character("e"), .character("A"), .character("F")) == [])
+        viewer.press(.escape, .character("o"))
+        #expect(viewer.press(.character("e"), .character("A"), .character("F")) == [])
+    }
+
     // MARK: Adopting a new layout
 
     /// A wrapped paragraph and an eight-line code block between fillers, long enough to scroll.

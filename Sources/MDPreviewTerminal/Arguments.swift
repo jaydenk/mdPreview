@@ -138,6 +138,8 @@ public enum Arguments {
             helpRow("", "--color=always"),
             helpRow("TERM", "dumb: the viewer uses no links, and no colour"),
             helpRow("", "unless --color=always or CLICOLOR_FORCE"),
+            helpRow("VISUAL, EDITOR", "The editor e runs (VISUAL first), read by /bin/sh"),
+            helpRow("", "as git reads it; the file follows as an argument"),
             helpRow("SSH_TTY, SSH_CONNECTION", "Either not empty: c copies through the terminal"),
             helpRow("", "(OSC 52), not to this Mac's clipboard"),
             helpRow("MDPREVIEW_STATE_DIR", "The folder for terminal-positions.json, where"),

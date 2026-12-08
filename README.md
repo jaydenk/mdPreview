@@ -80,6 +80,9 @@ swift run mdpreview --color=always README.md | less -R
 | Escape | Clear the search: its highlights and its match count |
 | `o` | Headings outline: ↑ ↓ to choose, Enter to jump, `o` or Escape to close |
 | `c` | Copy the code block in view to the clipboard (over SSH, through the terminal: see [Copying over SSH and in tmux](#copying-over-ssh-and-in-tmux)); when several are in view, each is labelled with a letter to press |
+| `e` | Edit the file in your editor (`VISUAL`, else `EDITOR`), at the focused heading's or checkbox's line, else the top line's: the viewer gives the terminal to the editor and comes back when it ends, showing what was saved. See [Editing and handing off](#editing-and-handing-off) |
+| `A` | Open the file in the mdPreview app |
+| `F` | Reveal the file in Finder |
 | `m` | Turn mouse support on or off; when on, clicking a checkbox's mark ticks it, and clicking elsewhere on a heading's or checkbox's line focuses it |
 | `?` | Show the keys in a box: ↑ ↓ or `j` `k` scroll it, `?`, `q` or Escape close it |
 | Ctrl-L | Clear the screen and draw it again, for when something else has written over it |
@@ -97,6 +100,12 @@ swift run mdpreview --color=always README.md | less -R
 - Text wraps to the window, or to `--width` columns if that is narrower, and never wider than 100 columns of text. A table too wide to fit keeps its shape and scrolls sideways.
 - In iTerm2 and kitty the window title is the file's name while the viewer is open (control and bidirectional characters removed, at most 200 characters), and the title from before comes back when it closes, is suspended or crashes. Other terminals, tmux, `TERM=dumb` and standard input leave the title alone: the title is set only where the terminal can put the old one back (xterm's title stack, `CSI 22 t` and `CSI 23 t`), which Ghostty and WezTerm ignore and Terminal.app is not known to support.
 - A stop from outside (`kill -TSTP`) is handled like Ctrl-Z: the viewer puts the terminal back before it stops, and takes it again when continued with `fg`.
+
+### Editing and handing off
+
+- `e` runs `VISUAL`, or `EDITOR` when `VISUAL` is unset or empty, as git does: the value is a command line of your choosing, read by `/bin/sh` as the start of the command `<value> "$@"`, so `code -w`, a quoted path with spaces and `~` all work. The file's absolute path follows as a separate argument, never inside that command line, so a file name with spaces, quotes, `$` or a newline in it, or one starting with `-`, reaches the editor as one file name. Editors known to take `+LINE` (`vi`, `vim`, `nvim`, `nano`, `emacs`, `emacsclient`, `micro`, `mg`, `joe`, `ne`, `kak`, matched by the command's name) are also given the line; others open at the top. With neither variable set the status bar says `Set VISUAL or EDITOR to edit`; standard input cannot be edited.
+- While the editor runs, the viewer leaves the alternate screen and raw mode; Ctrl-Z in the editor stops both, and `fg` brings both back. An editor with its own window needs its wait flag (such as `code -w`), or the viewer comes back at once.
+- `A` runs `open -b io.github.jaydenk.mdPreview` on the file; if the app is not installed the status bar says so. `F` runs `open -R`, which selects the file in a Finder window and opens nothing. Both act only on the file being viewed, never on a path from its content, and neither is possible for standard input.
 
 ### Copying over SSH and in tmux
 
@@ -236,7 +245,7 @@ swift test
 
 `swift test` does not launch the Mac app. `Scripts/smoke-app.sh` and the manual checks (see "Mac app") cover that.
 
-The viewer's end-to-end tests run the built `mdpreview` under a pseudo-terminal on temporary copies of their documents. They point `MDPREVIEW_STATE_DIR` at a temporary folder, and set `MDPREVIEW_CLIPBOARD_FILE`, which makes copying write to that file instead of the clipboard (except over SSH, where copying goes through the terminal and the file is not written). The terminal driver's tests use a hidden `--terminal-check` diagnostic (it can crash on purpose to test the restore path), which the binary accepts only when `MDPREVIEW_TERMINAL_CHECK` is `1`. None of these is needed in normal use.
+The viewer's end-to-end tests run the built `mdpreview` under a pseudo-terminal on temporary copies of their documents. They point `MDPREVIEW_STATE_DIR` at a temporary folder, and set `MDPREVIEW_CLIPBOARD_FILE`, which makes copying write to that file instead of the clipboard (except over SSH, where copying goes through the terminal and the file is not written), and `MDPREVIEW_OPEN_LOG`, which makes `A` and `F` append the `open` command they would run to that file, one JSON array a line, instead of running it (so no test starts the app or Finder). The editor tests set `VISUAL` to a stand-in script named `vim` in their temporary folder, never a real editor. The terminal driver's tests use a hidden `--terminal-check` diagnostic (it can crash on purpose to test the restore path), which the binary accepts only when `MDPREVIEW_TERMINAL_CHECK` is `1`. None of these is needed in normal use.
 
 To also parse every `.md` file under a folder of your own and check the parser's invariants on each, set `MDPREVIEW_CORPUS`: `MDPREVIEW_CORPUS=~/Documents swift test --filter corpus`. The test is skipped when the variable is unset, it only reads, it skips files over 5 MiB, and it does not descend into `node_modules`, `.git` or `.build`.
 

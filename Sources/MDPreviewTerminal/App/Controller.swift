@@ -31,6 +31,9 @@ final class Controller {
     private let usesColour: Bool
     private let title: String
     private let highlights = HighlightStore()
+    /// Starts a program (its path, then its arguments), waits for it to end and returns its exit
+    /// status: the editor, `open` for the app and for Finder. Injectable; `HandOff.run` by default.
+    private let runChild: @MainActor ([String]) -> Int32
 
     private var document: Document
     /// The identity of the file as first loaded: the watcher's baseline.
@@ -46,8 +49,10 @@ final class Controller {
     private var hasQuit = false
 
     init(input: OpenedInput, terminal: Terminal, colour: ColourChoice, width: Int? = nil,
-         positions: PositionStore = PositionStore(), clipboard: Clipboard = .system) {
+         positions: PositionStore = PositionStore(), clipboard: Clipboard = .system,
+         runChild: @escaping @MainActor ([String]) -> Int32 = { HandOff.run($0) }) {
         self.terminal = terminal
+        self.runChild = runChild
         self.file = input.file
         self.width = width
         self.positions = positions
@@ -147,6 +152,9 @@ final class Controller {
         case .copyCodeBlock(let index): copy(index)
         case .setMouseReporting(let on): terminal.setMouseReporting(on)
         case .repaint: terminal.repaint()  // The caller then draws, from a cleared screen.
+        case .edit(let line): edit(at: line)  // The terminal, taken again, has redrawn.
+        case .openInApp: openInApp()
+        case .revealInFinder: revealInFinder()
         case .suspend: terminal.suspend()  // The caller redraws once it is back.
         case .quit: quit()
         }
@@ -200,6 +208,52 @@ final class Controller {
             return
         }
         setNotice(Self.copiedNotice(for: text))
+    }
+
+    // MARK: - Handing off
+
+    /// Runs the reader's editor on the file at `line`, with the terminal given up (the normal
+    /// screen, the original settings) until it ends; then takes the terminal again and redraws.
+    /// The watcher shows whatever the editor saved. Through `Terminal.whileReleased`, so Ctrl-Z in
+    /// the editor stops the viewer with it, and `fg` brings both back.
+    private func edit(at line: Int) {
+        guard let file else {
+            setNotice("Cannot edit standard input")
+            return
+        }
+        guard let command = HandOff.editorCommand(
+            environment: ProcessInfo.processInfo.environment, file: file, line: line) else {
+            setNotice("Set VISUAL or EDITOR to edit")
+            return
+        }
+        var status: Int32 = 0
+        terminal.whileReleased { status = runChild(command) }
+        // The editor's own exit status is its business (`:cq` in vim); only a command the shell
+        // could not run (126, 127) or one that could not be started (-1) is reported, since the
+        // shell's message was on the screen the viewer has just covered again.
+        if status < 0 || status == 126 || status == 127 {
+            Self.log.notice("The editor could not run (status \(status, privacy: .public))")
+            setNotice("Could not run the editor")
+        }
+    }
+
+    /// `open -b io.github.jaydenk.mdPreview` on the file. `open` fails when no application has
+    /// that bundle identifier.
+    private func openInApp() {
+        guard let file else {
+            setNotice("Cannot open standard input in the app")
+            return
+        }
+        if runChild(HandOff.openInAppCommand(file: file)) != 0 { setNotice("The mdPreview app is not installed") }
+    }
+
+    /// `open -R` on the file: Finder selects it and opens nothing.
+    private func revealInFinder() {
+        guard let file else {
+            setNotice("Cannot reveal standard input in Finder")
+            return
+        }
+        if runChild(HandOff.revealCommand(file: file)) != 0 { setNotice("Could not reveal the file in Finder") }
     }
 
     /// Saves the position (not for standard input), stops watching, restores the terminal and

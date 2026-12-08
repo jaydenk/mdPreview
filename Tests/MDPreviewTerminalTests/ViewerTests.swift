@@ -25,9 +25,51 @@ private final class Workspace: Sendable {
     var clipboardFile: URL { directory.appendingPathComponent("clipboard.txt") }
     var positionsFile: URL { stateDirectory.appendingPathComponent("terminal-positions.json") }
 
-    /// Keeps the position store and the clipboard inside the workspace.
+    /// Where `open` commands are recorded instead of run (`MDPREVIEW_OPEN_LOG`).
+    var openLog: URL { directory.appendingPathComponent("open-log.jsonl") }
+    /// Where the stand-in editor writes the arguments it was given.
+    var editorArguments: URL { directory.appendingPathComponent("editor-arguments") }
+
+    /// Keeps the position store, the clipboard and every `open` inside the workspace: no test can
+    /// start the mdPreview app or Finder, whatever key it presses.
     var environment: [String: String] {
-        ["MDPREVIEW_STATE_DIR": stateDirectory.path, "MDPREVIEW_CLIPBOARD_FILE": clipboardFile.path]
+        ["MDPREVIEW_STATE_DIR": stateDirectory.path, "MDPREVIEW_CLIPBOARD_FILE": clipboardFile.path,
+         "MDPREVIEW_OPEN_LOG": openLog.path]
+    }
+
+    /// A stand-in editor for `VISUAL`, never a real one: a script named `vim` in the workspace's
+    /// `bin` folder, so the viewer gives it `+LINE`. It writes each argument followed by a NUL to
+    /// `editorArguments`, prints `editor-ready`, and, when `STANDIN_EDITOR_WAITS` is `1`, reads a
+    /// line from the terminal before it exits.
+    func makeStandInEditor() throws -> URL {
+        let bin = directory.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let script = bin.appendingPathComponent("vim")
+        let target = editorArguments.path.replacingOccurrences(of: "'", with: "'\\''")
+        try Data("""
+            #!/bin/sh
+            printf '%s\\0' "$@" > '\(target)'
+            printf 'editor-ready\\n'
+            if [ "$STANDIN_EDITOR_WAITS" = 1 ]; then IFS= read -r reply; fi
+            exit 0
+
+            """.utf8).write(to: script)
+        guard chmod(script.path, 0o755) == 0 else { throw PseudoTerminalError.systemCall("chmod", errno) }
+        return script
+    }
+
+    /// The arguments the stand-in editor was last given.
+    func recordedEditorArguments() throws -> [String] {
+        let data = try Data(contentsOf: editorArguments)
+        return data.split(separator: 0, omittingEmptySubsequences: false).dropLast().map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// Every `open` command recorded in `openLog`, in order.
+    func recordedOpens() throws -> [[String]] {
+        guard FileManager.default.fileExists(atPath: openLog.path) else { return [] }
+        return try Data(contentsOf: openLog).split(separator: UInt8(ascii: "\n")).map {
+            try JSONDecoder().decode([String].self, from: Data($0))
+        }
     }
 
     @discardableResult
@@ -92,6 +134,18 @@ private func plain(_ row: String) -> String {
         text = expression.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
     }
     return text
+}
+
+/// True when every string occurs in `output` after its first `offset` UTF-8 bytes, in the given
+/// order, each after the previous one.
+private func occursInOrder(_ parts: [String], in output: String, afterOffset offset: Int) -> Bool {
+    let utf8 = output.utf8
+    var position = utf8.index(utf8.startIndex, offsetBy: min(offset, utf8.count))
+    for part in parts {
+        guard let range = output.range(of: part, range: position..<output.endIndex) else { return false }
+        position = range.upperBound
+    }
+    return true
 }
 
 /// The rows of the last complete frame written after `offset`, as plain text; nil before one.
@@ -901,6 +955,156 @@ struct ViewerTests {
         let rows = try await pty.waitForScreen(after: offset, "the failure notice") { $0.statusBar.contains("Could not copy") }
         #expect(!rows.statusBar.contains("Copied"))
         try await pty.quit()
+    }
+
+    // MARK: Handing off
+
+    @Test("e runs the editor at the line and comes back")
+    func editorRunsAtTheLineAndComesBack() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let editor = try workspace.makeStandInEditor()
+        let pty = try workspace.open([file.path], environment: ["VISUAL": editor.path])
+        try await pty.waitForScreen("the status bar") { $0.statusBar.contains("plan.md") }
+
+        // Tab, Tab focuses the first task, on line 5.
+        let offset = pty.offset
+        try pty.send("\t\te")
+        _ = try await pty.waitForOutput(describedAs: "the alternate screen left, the editor, then the screen taken again",
+                                        timeout: timeout) { output in
+            occursInOrder(["\u{1B}[?1049l", "editor-ready", alternateScreenOn], in: output, afterOffset: offset)
+        }
+        try await pty.waitForScreen(after: offset, "the document again") {
+            $0.row(containing: "Shopping") != nil && $0.statusBar.contains("plan.md")
+        }
+        #expect(try workspace.recordedEditorArguments() == ["+5", file.path])
+        // Raw mode is back: a key still works at once.
+        let helpOffset = pty.offset
+        try pty.send("?")
+        try await pty.waitForScreen(after: helpOffset, "the keys box") { $0.row(containing: "Show or close this help") != nil }
+        try pty.send("q")
+        try await pty.quit()
+    }
+
+    @Test("The editor gets a file name with a leading dash, spaces, quotes and a newline as one argument")
+    func editorGetsAnAwkwardFileNameWhole() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("-c it's \"q\"\n$(x).md", shopping)
+        let editor = try workspace.makeStandInEditor()
+        let pty = try workspace.open([file.path], environment: ["VISUAL": editor.path])
+        try await pty.waitForScreen("the document") { $0.row(containing: "Shopping") != nil }
+        let offset = pty.offset
+        try pty.send("e")
+        _ = try await pty.waitForOutput(describedAs: "the editor run and the screen taken again", timeout: timeout) { output in
+            occursInOrder(["editor-ready", alternateScreenOn], in: output, afterOffset: offset)
+        }
+        try await pty.waitForScreen(after: offset, "the document again") { $0.row(containing: "Shopping") != nil }
+        #expect(try workspace.recordedEditorArguments() == ["+1", file.path])
+        try await pty.quit()
+    }
+
+    @Test("Ctrl-Z in the editor stops the viewer with it; after fg and the editor's exit the viewer is drawn and running")
+    func editorStoppedWithCtrlZ() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let editor = try workspace.makeStandInEditor()
+        let environment = workspace.environment.merging(["VISUAL": editor.path, "STANDIN_EDITOR_WAITS": "1"]) { _, new in new }
+        let pty = try PseudoTerminal(arguments: [file.path], columns: 80, rows: 24, environment: environment,
+                                     underJobControlShell: true)
+        try await pty.waitForScreen("the document") { $0.statusBar.contains("plan.md") }
+        let job = pty.foregroundProcessGroup
+
+        var offset = pty.offset
+        try pty.send("e")
+        _ = try await pty.waitForOutput(containing: "editor-ready", afterOffset: offset, timeout: timeout)
+        try pty.send("\u{1A}")
+        try await pty.waitForStop(of: job, by: SIGTSTP, timeout: timeout)
+
+        offset = pty.offset
+        try pty.send("fg\r")
+        let deadline = ContinuousClock.now + timeout
+        while pty.foregroundProcessGroup != job {
+            guard ContinuousClock.now < deadline else { throw PseudoTerminalError.timedOut("the job in the foreground again", output: pty.outputSoFar) }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try pty.send("done\n")
+        _ = try await pty.waitForOutput(containing: alternateScreenOn, afterOffset: offset, timeout: timeout)
+        try await pty.waitForScreen(after: offset, "the document again") { $0.statusBar.contains("plan.md") }
+
+        // Still running, and not stopped again by a stop left over from the editor: a key works.
+        offset = pty.offset
+        try pty.send("?")
+        try await pty.waitForScreen(after: offset, "the keys box") { $0.row(containing: "Show or close this help") != nil }
+
+        let quitAt = pty.offset
+        try pty.send("qq")
+        _ = try await pty.waitForOutput(containing: PseudoTerminal.shellPrompt, afterOffset: quitAt, timeout: timeout)
+        try await pty.waitForProcessToEnd(job, timeout: timeout)
+        #expect(pty.isInCanonicalEchoMode)
+        try pty.send("exit\r")
+        #expect(try await pty.waitForExit(timeout: timeout) == 0)
+    }
+
+    @Test("e with no editor set, an editor that cannot run, or standard input says why and stays")
+    func editorRefusals() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let missing = workspace.directory.appendingPathComponent("bin/no-such-editor").path
+        for (arguments, environment, standardInput, notice) in [
+            ([file.path], [:], nil, "Set VISUAL or EDITOR to edit"),
+            ([file.path], ["EDITOR": missing], nil, "Could not run the editor"),
+            (["-"], ["EDITOR": missing], file as URL?, "Cannot edit standard input"),
+        ] as [([String], [String: String], URL?, String)] {
+            let pty = try workspace.open(arguments, environment: environment, standardInput: standardInput)
+            try await pty.waitForScreen("the document") { $0.row(containing: "Shopping") != nil }
+            let offset = pty.offset
+            try pty.send("e")
+            try await pty.waitForScreen(after: offset, "the notice \(notice)") {
+                $0.statusBar.contains(notice) && $0.row(containing: "Shopping") != nil
+            }
+            try await pty.quit()
+        }
+    }
+
+    @Test("A opens the file in the mdPreview app and F reveals it in Finder, through open")
+    func handOffToTheAppAndFinder() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let pty = try workspace.open([file.path])
+        try await pty.waitForScreen("the document") { $0.statusBar.contains("plan.md") }
+        try pty.send("A")
+        try pty.send("F")
+        try pty.send("?")
+        try await pty.waitForScreen("the keys box") { $0.row(containing: "Show or close this help") != nil }
+        #expect(try workspace.recordedOpens() == [
+            ["/usr/bin/open", "-b", "io.github.jaydenk.mdPreview", file.path],
+            ["/usr/bin/open", "-R", file.path],
+        ])
+        #expect(!pty.outputSoFar.contains("\u{1B}[?1049l"), "open never needs the terminal given up")
+        try pty.send("q")
+        try await pty.quit()
+    }
+
+    @Test("A failed open says the app is not installed; standard input cannot be opened or revealed")
+    func handOffRefusals() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        // An open log that cannot be written stands for an open that fails.
+        let failing = workspace.directory.appendingPathComponent("missing/open-log.jsonl").path
+        for (arguments, environment, standardInput, key, notice) in [
+            ([file.path], ["MDPREVIEW_OPEN_LOG": failing], nil, "A", "The mdPreview app is not installed"),
+            ([file.path], ["MDPREVIEW_OPEN_LOG": failing], nil, "F", "Could not reveal the file in Finder"),
+            (["-"], [:], file as URL?, "A", "Cannot open standard input in the app"),
+            (["-"], [:], file as URL?, "F", "Cannot reveal standard input in Finder"),
+        ] as [([String], [String: String], URL?, String, String)] {
+            let pty = try workspace.open(arguments, environment: environment, standardInput: standardInput)
+            try await pty.waitForScreen("the document") { $0.row(containing: "Shopping") != nil }
+            let offset = pty.offset
+            try pty.send(key)
+            try await pty.waitForScreen(after: offset, "the notice \(notice)") { $0.statusBar.contains(notice) }
+            try await pty.quit()
+        }
+        #expect(try workspace.recordedOpens() == [])
     }
 
     @Test("A Swift code block is drawn plain first, then in colour, without moving the view")

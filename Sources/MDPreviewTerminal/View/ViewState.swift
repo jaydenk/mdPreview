@@ -11,6 +11,13 @@ enum Effect: Sendable, Equatable {
     /// Clear the whole screen and draw the next frame in full (Ctrl-L), for a screen that
     /// something else has written over.
     case repaint
+    /// Open the file in the reader's editor (`VISUAL`, else `EDITOR`) at this source line, with
+    /// the terminal given up until the editor ends.
+    case edit(sourceLine: Int)
+    /// Open the file in the mdPreview app.
+    case openInApp
+    /// Show the file selected in a Finder window.
+    case revealInFinder
     case suspend, quit
 }
 
@@ -330,6 +337,12 @@ struct ViewState: Sendable, Equatable {
             }
         case .character("c"):
             return copy(in: layout)
+        case .character("e"):
+            return [.edit(sourceLine: editLine(document: document, layout: layout))]
+        case .character("A"):
+            return [.openInApp]
+        case .character("F"):
+            return [.revealInFinder]
         case .character("m"):
             isMouseOn.toggle()
             return [.setMouseReporting(isMouseOn)]
@@ -355,6 +368,13 @@ struct ViewState: Sendable, Equatable {
             return []
         }
         return [.toggle(taskIndex: index)]
+    }
+
+    /// The line `e` opens the editor at: the focused stop's source line, else the top line's,
+    /// else (an empty document) 1.
+    private func editLine(document: Document, layout: LaidOutDocument) -> Int {
+        if let focus { return Self.sourceLine(of: focus, in: document) }
+        return layout.lines.isEmpty ? 1 : layout.lines[topLineIndex(in: layout)].sourceLine
     }
 
     private var pageStep: Int { max(1, viewportHeight - 1) }
