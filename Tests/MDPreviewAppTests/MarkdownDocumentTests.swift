@@ -18,6 +18,8 @@ import WebKit
     let services: AppServices
     /// A find pasteboard of the test's own, never the shared one; released by `cleanUp`.
     let findPasteboard = NSPasteboard(name: .init("mdPreview.test.\(UUID().uuidString)"))
+    /// What the window would have VoiceOver announce; nothing reaches the real accessibility system.
+    let announced = AnnouncementLog()
     private(set) var opened: [LinkTarget] = []
     private(set) var clipboard: [String] = []
 
@@ -48,7 +50,7 @@ import WebKit
         let url = url ?? file
         let controller = DocumentWindowController(
             url: url, loaded: try DocumentLoader.load(url), services: services, environment: environment,
-            findPasteboard: findPasteboard,
+            findPasteboard: findPasteboard, announce: { [announced] in announced.items.append($0) },
             // No frame or sidebar autosave: they would write to the test runner's defaults.
             autosaves: false, otherWindows: otherWindows, documentWindows: documentWindows)
         // Counting follows the Find field at once: no test waits in real time for typing to pause.

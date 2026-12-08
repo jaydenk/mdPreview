@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MDPreviewCore
 import WebKit
 import os
 
@@ -99,13 +100,20 @@ public final class DocumentPage: NSObject, PageSink {
     private static let messageHandlerName = "mdp"
 
     private let schemeHandler: SchemeHandler
+    private let announce: @MainActor (String) -> Void
+    /// The remote-image count last announced; 0 while the bar is hidden.
+    private var announcedRemoteImages = 0
     /// Whether the page script has reported ready; calls made before are queued.
     private(set) var isReady = false
     private var loadRequested = false
     private var hasStartedLoading = false
     private var queued: [(body: String, arguments: [String: Any])] = []
 
-    init(server: ResourceServer) {
+    /// `announce` asks VoiceOver to speak a notice or the remote-images bar's words
+    /// (`liveAnnounce` in the app; a recorder in tests, so no test reaches the real accessibility
+    /// system).
+    init(server: ResourceServer, announce: @escaping @MainActor (String) -> Void) {
+        self.announce = announce
         schemeHandler = SchemeHandler(server: server)
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
@@ -250,6 +258,7 @@ public final class DocumentPage: NSObject, PageSink {
             const state = globalThis.mdpFindState;
             if (state) {
                 state.latest = generation;
+                state.releases = (state.releases || 0) + 1;
                 state.text = null;
                 state.stale = true;
                 if (state.observer) { state.observer.disconnect(); state.observer = null; }
@@ -277,6 +286,7 @@ public final class DocumentPage: NSObject, PageSink {
 
     private static let countScript = """
         const state = globalThis.mdpFindState || (globalThis.mdpFindState = { latest: 0, text: null, stale: true });
+        if (!state.releases) state.releases = 0;
         const hooks = state.hooks || null;
         if (hooks) hooks.arrivals += 1;
         const docElement = document.getElementById('doc');
@@ -344,7 +354,8 @@ public final class DocumentPage: NSObject, PageSink {
         let length = 0;
         // Folds `raw` in pieces of at most `chunk` characters (never splitting a letter from its
         // accents), pausing between pieces.
-        const build = async (raw) => {
+        const released = new Error('released');
+        const build = async (raw, token) => {
             const parts = [];
             const marks = new Map();
             let offset = 0;
@@ -360,7 +371,11 @@ public final class DocumentPage: NSObject, PageSink {
                 offset += bare.length;
                 work += end - start;
                 start = end;
-                if (start < raw.length) await pause();
+                if (start < raw.length) {
+                    await pause();
+                    // Counting was released (the search cleared, the window closing): stop here.
+                    if (state.releases !== token) throw released;
+                }
             }
             return { bare: parts.join(''), marks, length: raw.length };
         };
@@ -382,10 +397,19 @@ public final class DocumentPage: NSObject, PageSink {
                 }
                 state.tooLarge = 0;
                 folded = true;
-                state.building = build(raw)
-                    .then((text) => { state.text = text; })
-                    .catch((error) => { state.text = null; state.stale = true; throw error; })
-                    .finally(() => { state.building = null; });
+                const token = state.releases;
+                state.building = build(raw, token)
+                    // Kept only if counting was not released while the fold ran.
+                    .then((text) => { if (state.releases === token) state.text = text; })
+                    .catch((error) => {
+                        state.text = null;
+                        state.stale = true;
+                        if (error !== released) throw error;
+                    })
+                    .finally(() => {
+                        state.building = null;
+                        if (hooks) hooks.settled += 1;
+                    });
             }
             await state.building;
         }
@@ -521,12 +545,40 @@ public final class DocumentPage: NSObject, PageSink {
         call("mdp.setTheme(id, revision)", ["id": id, "revision": revision])
     }
 
+    /// Shows `text` as a notice and announces it. The notice is not a live region (its words are
+    /// generated content, which a live region might or might not notice), so the announcement is
+    /// made once here, in the same neutralised words.
     public func showNotice(_ text: String) {
-        call("mdp.notice(text)", ["text": text])
+        let shown = String(String.UnicodeScalarView(text.unicodeScalars.filter { !ControlCharacters.contains($0) }))
+        announce(shown)
+        call("mdp.notice(text)", ["text": shown])
     }
 
+    /// Shows or hides the remote-images bar. Its words are announced when it appears or its count
+    /// changes, never for the same count again (each render sends the count).
     public func setRemoteImageNotice(count: Int) {
+        let shown = max(count, 0)
+        if shown > 0, shown != announcedRemoteImages { announce(Self.remoteImageText(count: shown)) }
+        announcedRemoteImages = shown
         call("mdp.setRemoteImageNotice(count)", ["count": count])
+    }
+
+    /// The remote-images bar's words, as `page.js` shows them (`setRemoteImageNotice`); the
+    /// announcement uses these, and `theBarsAreAnnouncedOncePerChange` checks the two agree.
+    nonisolated static func remoteImageText(count: Int) -> String {
+        count == 1
+            ? "This document has 1 remote image. Loading it tells its host you opened the document."
+            : "This document has \(count) remote images. Loading them tells their hosts you opened the document."
+    }
+
+    /// Asks VoiceOver (or another assistive app) to speak `text`: an announcement request posted
+    /// for the application element, with the text and a medium priority, so it is spoken without
+    /// cutting off what is being read (`NSAccessibilityAnnouncementRequestedNotification`,
+    /// `NSAccessibilityAnnouncementKey`, `NSAccessibilityPriorityKey`, `NSAccessibilityConstants.h`).
+    static let liveAnnounce: @MainActor (String) -> Void = { text in
+        NSAccessibility.post(
+            element: NSApplication.shared, notification: .announcementRequested,
+            userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
     }
 
     // MARK: Calls

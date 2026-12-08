@@ -1099,16 +1099,48 @@ import WebKit
         }
     }
 
-    /// VoiceOver hears the bar when it appears, as it does a notice, and can find it by name.
-    @Test func remoteImageBarIsALabelledLiveRegion() async throws {
+    /// The bars are not live regions: their words are announced from the app instead
+    /// (`theBarsAreAnnouncedOncePerChange`), so VoiceOver hears each change once, not twice. The
+    /// remote-images bar is still a labelled region VoiceOver can find.
+    @Test func theBarsAreLabelledButNotLiveRegions() async throws {
         try await Self.withPage { h in
             let roles = try await h.jsString("""
                 const bar = document.getElementById('mdp-remote-images');
                 return [bar.getAttribute('role'), bar.getAttribute('aria-label'),
                     bar.querySelector('span').getAttribute('role'),
-                    document.getElementById('mdp-notice').getAttribute('role')].join('|');
+                    document.getElementById('mdp-notice').getAttribute('role'),
+                    document.querySelectorAll('[aria-live], [role=status], [role=alert]').length].join('|');
                 """)
-            #expect(roles == "region|Remote images|status|status")
+            #expect(roles == "region|Remote images|||0")
+        }
+    }
+
+    /// Each notice, and each change of the remote-images bar's count while it shows, is announced
+    /// once, in the neutralised words the bar shows; the same count again announces nothing.
+    @Test func theBarsAreAnnouncedOncePerChange() async throws {
+        try await Self.withPage { (h: WebHarness) async throws in
+            h.page.showNotice("Saved\u{202E} elsewhere")
+            #expect(h.announced.items == ["Saved elsewhere"])
+            #expect(try await h.jsString("return document.getElementById('mdp-notice').getAttribute('data-text')")
+                == "Saved elsewhere")
+            h.page.showNotice("Another notice")
+            #expect(h.announced.items == ["Saved elsewhere", "Another notice"], "a notice replacing a visible one")
+
+            let one = DocumentPage.remoteImageText(count: 1)
+            let three = DocumentPage.remoteImageText(count: 3)
+            h.page.setRemoteImageNotice(count: 1)
+            h.page.setRemoteImageNotice(count: 1)
+            #expect(h.announced.items.dropFirst(2) == [one], "the same count again announces nothing")
+            #expect(try await h.jsString("return document.querySelector('#mdp-remote-images span').getAttribute('data-text')")
+                == one, "the announcement is the bar's own wording")
+            h.page.setRemoteImageNotice(count: 3)
+            #expect(h.announced.items.dropFirst(2) == [one, three], "one to many")
+            #expect(try await h.jsString("return document.querySelector('#mdp-remote-images span').getAttribute('data-text')")
+                == three)
+            h.page.setRemoteImageNotice(count: 0)
+            #expect(h.announced.items.count == 4, "the bar going away is not announced")
+            h.page.setRemoteImageNotice(count: 3)
+            #expect(h.announced.items.last == three, "it is announced again when it comes back")
         }
     }
 
@@ -1277,15 +1309,16 @@ import WebKit
 
     /// Script for the count's own content world: sets up test hooks on the count's state, so a test
     /// can hold a count at its pauses (`gate`, opened by `release()`), see how often it paused
-    /// (`pauses`) and how many counts arrived (`arrivals`), or make the next fold fail (`failFold`).
+    /// (`pauses`), how many counts arrived (`arrivals`) and folds ended (`settled`), or make the next fold
+    /// fail (`failFold`).
     static let installCountHooks = """
         const state = globalThis.mdpFindState || (globalThis.mdpFindState = { latest: 0, text: null, stale: true });
-        const hooks = state.hooks = { pauses: 0, arrivals: 0, failFold: false };
+        const hooks = state.hooks = { pauses: 0, arrivals: 0, settled: 0, failFold: false };
         hooks.gate = new Promise((resolve) => { hooks.release = resolve; });
         """
 
-    @MainActor static func countHook(_ h: WebHarness, _ name: String) async throws -> Int {
-        let value = try await h.page.evaluateInCountWorldForTesting("return globalThis.mdpFindState.hooks.\(name)")
+    @MainActor static func countHook(_ page: DocumentPage, _ name: String) async throws -> Int {
+        let value = try await page.evaluateInCountWorldForTesting("return globalThis.mdpFindState.hooks.\(name)")
         return try #require((value as? NSNumber)?.intValue)
     }
 
@@ -1297,9 +1330,9 @@ import WebKit
             try await h.render(Self.blocks((0..<400).map { "Paragraph \($0) with several words in it" }))
             try await h.page.evaluateInCountWorldForTesting(Self.installCountHooks)
             let first = Task { @MainActor in await h.page.countReport("words") }
-            #expect(await eventuallyAsync { try await Self.countHook(h, "pauses") >= 1 })
+            #expect(await eventuallyAsync { try await Self.countHook(h.page, "pauses") >= 1 })
             let second = Task { @MainActor in await h.page.countReport("paragraph 399 ") }
-            #expect(await eventuallyAsync { try await Self.countHook(h, "arrivals") == 2 })
+            #expect(await eventuallyAsync { try await Self.countHook(h.page, "arrivals") == 2 })
             try await h.page.evaluateInCountWorldForTesting("globalThis.mdpFindState.hooks.release()")
             let older = try #require(await first.value)
             let newer = try #require(await second.value)
@@ -1317,7 +1350,7 @@ import WebKit
             try await h.render(Self.blocks((0..<400).map { "Paragraph \($0) with several words in it" }))
             try await h.page.evaluateInCountWorldForTesting(Self.installCountHooks)
             let counting = Task { @MainActor in await h.page.countReport("newword") }
-            #expect(await eventuallyAsync { try await Self.countHook(h, "pauses") >= 1 })
+            #expect(await eventuallyAsync { try await Self.countHook(h.page, "pauses") >= 1 })
             try await h.render(Self.blocks((0..<400).map { "Paragraph \($0) with several words in it" } + ["A newword"]))
             try await h.page.evaluateInCountWorldForTesting("globalThis.mdpFindState.hooks.release()")
             let report = try #require(await counting.value)
@@ -1394,7 +1427,7 @@ import WebKit
             let report = try #require(await h.page.countReport("absent"))
             #expect(report.count == 0)
             #expect(report.work >= 2 * report.textLength, "the fold and the scan are both charged")
-            #expect(try await Self.countHook(h, "pauses") >= 90, "one line of 100,000 characters pauses every 1,000")
+            #expect(try await Self.countHook(h.page, "pauses") >= 90, "one line of 100,000 characters pauses every 1,000")
         }
     }
 

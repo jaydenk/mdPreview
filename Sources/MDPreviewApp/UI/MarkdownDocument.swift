@@ -112,7 +112,7 @@ public final class MarkdownDocument: MDPDocumentBase {
         }
         addWindowController(DocumentWindowController(
             url: url, loaded: loadedDocument, services: services,
-            findPasteboard: DocumentWindowController.liveFindPasteboard))
+            findPasteboard: DocumentWindowController.liveFindPasteboard, announce: DocumentPage.liveAnnounce))
     }
 
     /// `NSDocument` sets this when the file is moved or renamed while open (possibly off the main

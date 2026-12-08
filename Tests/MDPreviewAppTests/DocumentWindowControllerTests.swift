@@ -931,19 +931,21 @@ private let longDocument = (0..<6).map { section in
         #expect(await eventuallyAsync { await controller.page.countCacheSizeForTesting() == 0 })
     }
 
-    /// A window closing with a count still waiting never starts it.
+    /// A window closing with a count still waiting never starts it: the page receives no count
+    /// and keeps nothing for one. Checked through the real page, after the cancelled wait has
+    /// returned, with a page round trip behind it.
     @Test func closingWithACountPendingStartsNoCount() async throws {
         let fixture = try WindowFixture("# List\n\nbeta\n")
         defer { fixture.cleanUp() }
         let controller = try fixture.makeController()
         defer { controller.window?.orderOut(nil) }
         #expect(await showOffScreen(controller))
+        try await controller.page.evaluateInCountWorldForTesting(DocumentPageTests.installCountHooks + "hooks.release();")
         var waiting: [CheckedContinuation<Void, Never>] = []
-        controller.waitBeforeCount = { _ in await withCheckedContinuation { waiting.append($0) } }
-        var counted = 0
-        controller.countInPage = { _, _ in
-            counted += 1
-            return 1
+        var waitsReturned = 0
+        controller.waitBeforeCount = { _ in
+            await withCheckedContinuation { waiting.append($0) }
+            waitsReturned += 1
         }
         let field = try #require(controller.searchField)
         field.stringValue = "beta"
@@ -951,9 +953,58 @@ private let longDocument = (0..<6).map { section in
         #expect(await eventually { waiting.count == 1 })
         controller.stop()
         for continuation in waiting { continuation.resume() }
+        // The wait returned, and the count task went on (or not) in the same turn; any count it
+        // asked for would reach the page before this script.
+        #expect(await eventually { waitsReturned == 1 })
+        let arrivals = try await controller.page.evaluateInCountWorldForTesting(
+            "return globalThis.mdpFindState.hooks.arrivals") as? Int
+        #expect(arrivals == 0)
         #expect(await controller.page.countCacheSizeForTesting() == 0)
-        #expect(counted == 0)
         #expect(controller.findStatusText == "")
+    }
+
+    /// Clearing the field while the page is still folding the text for a count leaves nothing
+    /// behind: the fold is abandoned and its result is not kept, and no count is shown.
+    @Test func clearingTheFieldDuringAFoldKeepsNothing() async throws {
+        let text = (0..<400).map { "Paragraph \($0) with several words in it" }.joined(separator: "\n\n")
+        let fixture = try WindowFixture("# List\n\n" + text + "\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        controller.page.countChunk = 1_000
+        try await controller.page.evaluateInCountWorldForTesting(DocumentPageTests.installCountHooks)
+        let field = try #require(controller.searchField)
+        field.stringValue = "w"
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        #expect(await eventuallyAsync { try await DocumentPageTests.countHook(controller.page, "pauses") >= 1 })
+        field.stringValue = ""
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        #expect(await eventuallyAsync {
+            try await controller.page.evaluateInCountWorldForTesting("return globalThis.mdpFindState.releases || 0")
+                as? Int == 1
+        })
+        try await controller.page.evaluateInCountWorldForTesting("globalThis.mdpFindState.hooks.release()")
+        #expect(await eventuallyAsync { try await DocumentPageTests.countHook(controller.page, "settled") >= 1 })
+        #expect(await controller.page.countCacheSizeForTesting() == 0)
+        #expect(controller.findStatusText == "")
+    }
+
+    /// The remote-images bar is announced when it appears, and a reload from disk that leaves its
+    /// count as it was announces nothing.
+    @Test func aReloadWithTheSameRemoteImageCountAnnouncesNothing() async throws {
+        let fixture = try WindowFixture("# Pictures\n\n![a](https://example.com/a.png)\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        #expect(await eventually { fixture.announced.items == [DocumentPage.remoteImageText(count: 1)] })
+        try Data("# Pictures\n\n![a](https://example.com/a.png)\n\nMore text\n".utf8).write(to: fixture.file)
+        #expect(await eventuallyAsync {
+            (try await controller.page.evaluateForTesting("return document.getElementById('doc').innerText") as? String)?
+                .contains("More text") == true
+        })
+        #expect(fixture.announced.items == [DocumentPage.remoteImageText(count: 1)])
     }
 
     /// Jump to Selection reaches the window controller from the page: the web view's own version
@@ -1094,7 +1145,7 @@ private let longDocument = (0..<6).map { section in
                 url: fixture.file, loaded: try DocumentLoader.load(fixture.file), services: fixture.services,
                 environment: DocumentSession.Environment(
                     writeClipboard: { _ in }, open: { _ in }, reducesMotion: { reduces }),
-                findPasteboard: fixture.findPasteboard, autosaves: false,
+                findPasteboard: fixture.findPasteboard, announce: { _ in }, autosaves: false,
                 otherWindows: { [] }, documentWindows: { [] })
             #expect(controller.revealDuration == (reduces ? 0 : 0.12))
             controller.stop()

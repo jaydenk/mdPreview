@@ -30,9 +30,9 @@
         else element.removeAttribute('data-text');
     };
 
+    // Neither the bar's words nor the notice is a live region: the app announces each change
+    // itself (DocumentPage.showNotice, setRemoteImageNotice), so VoiceOver hears it once.
     const remoteText = document.createElement('span');
-    // A polite live region, like the notice: VoiceOver reads the bar when it appears.
-    remoteText.setAttribute('role', 'status');
     const remoteButton = document.createElement('button');
     remoteButton.type = 'button';
     showBarText(remoteButton, 'Load Remote Images');
@@ -579,7 +579,6 @@
         },
         setRemoteImageNotice(count) {
             const n = Number.isSafeInteger(count) ? count : 0;
-            // Shown before its text is set, so the change is announced (the text is a live region).
             remoteBar.hidden = n <= 0;
             showBarText(remoteText, n === 1
                 ? 'This document has 1 remote image. Loading it tells its host you opened the document.'

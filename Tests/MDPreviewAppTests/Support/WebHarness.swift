@@ -69,6 +69,11 @@ final class ThemeGate: Sendable {
     }
 }
 
+/// Records the announcements a page or window asks for, in place of the real accessibility system.
+@MainActor final class AnnouncementLog {
+    var items: [String] = []
+}
+
 /// A `DocumentPage` in an off-screen 800 × 600 window, over a `ResourceServer` with a temporary
 /// document folder and a recording `fetch`.
 @MainActor
@@ -80,6 +85,8 @@ final class WebHarness {
     let folder: URL
     let network = HarnessNetwork()
     let heldThemes = ThemeGate()
+    /// What the page would have VoiceOver announce; nothing reaches the real accessibility system.
+    let announced = AnnouncementLog()
 
     private(set) var messages: [PageMessage] = []
     private(set) var links: [String] = []
@@ -112,7 +119,8 @@ final class WebHarness {
             },
             allowRemoteImages: { network.allowRemote.withLock { $0 } },
             fetch: { try await network.fetch($0) })
-        page = DocumentPage(server: server)
+        let announced = announced
+        page = DocumentPage(server: server, announce: { announced.items.append($0) })
         window = NSWindow(
             contentRect: NSRect(x: -20_000, y: -20_000, width: 800, height: 600), styleMask: [.titled],
             backing: .buffered, defer: false)

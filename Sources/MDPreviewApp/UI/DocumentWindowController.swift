@@ -70,6 +70,8 @@ final class PageInputs: Sendable {
     var waitBeforeCount: @MainActor (Duration) async -> Void = { delay in try? await Task.sleep(for: delay) }
     /// The find pasteboard every app shares (`liveFindPasteboard`); a named one of their own in tests.
     let findPasteboard: NSPasteboard
+    /// Asks VoiceOver to speak the page's notices (`DocumentPage.liveAnnounce`; a recorder in tests).
+    private let announce: @MainActor (String) -> Void
     /// The find pasteboard's `changeCount` when this window last took its search or wrote one, so
     /// the same search is not put back over what the reader has typed since.
     private var seenFindPasteboardChange: Int?
@@ -108,11 +110,13 @@ final class PageInputs: Sendable {
     /// which the new window cascades from; `documentWindows` gives every open document window,
     /// whatever its state, which decides whether it takes the saved frame.
     ///
-    /// `findPasteboard` is `liveFindPasteboard` in the app and has no default, so nothing (a test
-    /// least of all) reaches the find pasteboard every app shares without saying so.
+    /// `findPasteboard` is `liveFindPasteboard` in the app and `announce` is
+    /// `DocumentPage.liveAnnounce`; neither has a default, so nothing (a test least of all) reaches
+    /// the find pasteboard every app shares, or the accessibility system, without saying so.
     init(url: URL, loaded: LoadedDocument, services: AppServices,
          environment: DocumentSession.Environment = DocumentWindowController.liveEnvironment,
          findPasteboard: NSPasteboard,
+         announce: @escaping @MainActor (String) -> Void,
          autosaves: Bool = true,
          otherWindows: @MainActor () -> [NSWindow] = AppDelegate.visibleDocumentWindows,
          documentWindows: @MainActor () -> [DocumentWindowController] = AppDelegate.openDocumentWindows)
@@ -120,11 +124,12 @@ final class PageInputs: Sendable {
         self.services = services
         self.environment = environment
         self.findPasteboard = findPasteboard
+        self.announce = announce
         let inputs = PageInputs(documentFolder: url.deletingLastPathComponent())
         self.inputs = inputs
         let server = Self.makeServer(inputs: inputs, themes: services.themes)
         self.server = server
-        let page = Self.makePage(server: server)
+        let page = Self.makePage(server: server, announce: announce)
         self.page = page
         self.session = DocumentSession(
             url: url, loaded: loaded, page: page, settings: services.settings, positions: services.positions,
@@ -207,8 +212,8 @@ final class PageInputs: Sendable {
             fetch: { try await fetcher.fetch($0) })
     }
 
-    private static func makePage(server: ResourceServer) -> DocumentPage {
-        let page = DocumentPage(server: server)
+    private static func makePage(server: ResourceServer, announce: @escaping @MainActor (String) -> Void) -> DocumentPage {
+        let page = DocumentPage(server: server, announce: announce)
         // Shown once it has drawn its first content, so no empty white page flashes in dark mode.
         page.webView.alphaValue = 0
         return page
@@ -326,7 +331,7 @@ final class PageInputs: Sendable {
             // notices any difference from the file and says what happened.
             loaded = session.current
         }
-        let newPage = Self.makePage(server: server)
+        let newPage = Self.makePage(server: server, announce: announce)
         let newSession = DocumentSession(
             url: url, loaded: loaded, page: newPage, settings: services.settings, positions: services.positions,
             highlights: services.highlights, undoManager: ticksUndoManager, environment: environment,

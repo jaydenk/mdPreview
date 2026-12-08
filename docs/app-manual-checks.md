@@ -126,7 +126,7 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] With VoiceOver on (Command-F5), type a word into the Find field → VoiceOver reads what you type and does not announce the count on each keystroke; move the VoiceOver cursor to the count → it reads the count (for example "3 matches"). Turn VoiceOver off.
 - [ ] Open a document with a word inside a collapsed `<details>` section, inside a table cell and inside a code block → the count includes all three, and Command-G highlights each of them in turn (opening the details section).
 - [ ] Make a very large document (run `for i in $(seq 1 30000); do echo "Paragraph $i with some words to search for in it."; done > large.md` in bash, or `for i in (seq 1 30000); echo "Paragraph $i with some words to search for in it."; end > large.md` in fish), open it and search for `words` → no count appears beside the Find field (the document is over a million characters), and Return and Command-G still find and highlight the matches. A small document still shows its count.
-- [ ] Open a document with remote images (the bar offering to load them appears) and search for `remote` → the count and Command-G cover only the document, never the bar's own words; the same for a notice's words while it shows (for example after ticking a box in a read-only file). With VoiceOver on, the bar and the notice are still read out when they appear, and the bar's button is read as "Load Remote Images".
+- [ ] Open a document with remote images (the bar offering to load them appears) and search for `remote` → the count and Command-G cover only the document, never the bar's own words; the same for a notice's words while it shows (for example after ticking a box in a read-only file).
 - [ ] Click into the Find field and press Command-J → the field's own text is scrolled to its insertion point and the page does not move. Click in the page so there is only a caret (no selection) and press Command-J → the app beeps and nothing moves.
 - [ ] Select some text, scroll far away, and press Command-J (Edit > Find > Jump to Selection) → the selection comes back into view, in the middle of the window.
 - [ ] Copy a word in another app, click in the Find field, and choose Edit > Paste → the word is pasted into the field. Edit > Cut also works in the field.
@@ -150,7 +150,9 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Move to a sidebar row → VoiceOver says the heading's text (and, when tasks sit under it, "2 of 5 done"), within the list named Headings.
 - [ ] Open a document whose heading holds a right-to-left override, for example `# abc&#x202E;def` → the sidebar row reads "abcdef" in order, not reversed, and VoiceOver reads the same.
 - [ ] Move to the toolbar's progress text → VoiceOver reads it as, for example, "3 of 12 tasks done", not as the symbols. When a document has no tasks, there is no empty item to land on.
-- [ ] With VoiceOver on and remote images off, open `images.md` → VoiceOver reads the bar's sentence ("This document has 1 remote image…") as it appears, and the rotor lists a region named "Remote images" holding the Load Remote Images button.
+- [ ] With VoiceOver on and remote images off, open `images.md` → VoiceOver reads the bar's sentence ("This document has 1 remote image…") **exactly once** as it appears, and the rotor lists a region named "Remote images" holding the Load Remote Images button (read as "Load Remote Images").
+- [ ] With the bar showing, add a second remote image to `images.md` in another editor and save → VoiceOver reads the new sentence ("This document has 2 remote images…") exactly once. Save the file again without changing the images → nothing is read.
+- [ ] Tick a box in a read-only file, so a notice shows, and tick again while it is still showing → VoiceOver reads each notice exactly once (the second one replacing the first), never twice.
 
 ## Accessibility settings
 
