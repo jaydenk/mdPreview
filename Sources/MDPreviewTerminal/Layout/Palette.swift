@@ -72,7 +72,8 @@ extension Style {
             isUnderlined: isUnderlined || other.isUnderlined,
             isStruckThrough: isStruckThrough || other.isStruckThrough,
             isReversed: isReversed || other.isReversed,
-            link: other.link ?? link
+            link: other.link ?? link,
+            linkOrdinal: other.linkOrdinal ?? linkOrdinal
         )
     }
 }

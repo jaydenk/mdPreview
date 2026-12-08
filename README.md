@@ -70,14 +70,16 @@ swift run mdpreview --color=always README.md | less -R
 |---|---|
 | Tab / Shift-Tab | Next / previous stop: every heading and every checkbox, in document order |
 | `]` / `[` | Next / previous heading, skipping checkboxes |
-| Space or Enter | Tick or untick the focused checkbox; if it has been scrolled out of view, the first press brings it back into view and the next one ticks |
+| `l` / `L` | Next / previous link, in document order; the focused link is drawn reversed. See [Following links](#following-links) |
+| Space or Enter | Tick or untick the focused checkbox, or follow the focused link; if it has been scrolled out of view, the first press brings it back into view and the next one acts |
+| Backspace | Back to the document the last link was followed from, where you left it |
 | ↑ ↓ or `j` `k` | Scroll a line |
 | `d` / `u` | Scroll half a page down / up, as in `less` |
 | Page Up / Page Down (or Ctrl-F / Ctrl-B) | Scroll a page |
 | `g` `G` (or Home / End) | Top / bottom |
 | ← → | Scroll a wide table sideways |
 | `/`, then Enter | Search (Escape cancels); `n` / `N` go to the next / previous match. Matches are highlighted as you type, and the view moves only on Enter. Case is ignored unless the search has a capital letter. The status bar shows which matching line you are on, such as `2/12` |
-| Escape | Clear the search: its highlights and its match count |
+| Escape | Clear the search (its highlights and its match count) and the link focus |
 | `o` | Headings outline: ↑ ↓ to choose, Enter to jump, `o` or Escape to close |
 | `c` | Copy the code block in view to the clipboard (over SSH, through the terminal: see [Copying over SSH and in tmux](#copying-over-ssh-and-in-tmux)); when several are in view, each is labelled with a letter to press |
 | `e` | Edit the file in your editor (`VISUAL`, else `EDITOR`), at the focused heading's or checkbox's line, else the top line's: the viewer gives the terminal to the editor and comes back when it ends, showing what was saved. See [Editing and handing off](#editing-and-handing-off) |
@@ -106,6 +108,17 @@ swift run mdpreview --color=always README.md | less -R
 - `e` runs `VISUAL`, or `EDITOR` when `VISUAL` is unset or empty, as git does: the value is a command line of your choosing, read by `/bin/sh` as the start of the command `<value> "$@"`, so `code -w`, a quoted path with spaces and `~` all work. The file's absolute path follows as a separate argument, never inside that command line, so a file name with spaces, quotes, `$` or a newline in it, or one starting with `-`, reaches the editor as one file name. Editors known to take `+LINE` (`vi`, `vim`, `nvim`, `nano`, `emacs`, `emacsclient`, `micro`, `mg`, `joe`, `ne`, `kak`, matched by the command's name) are also given the line; others open at the top. With neither variable set the status bar says `Set VISUAL or EDITOR to edit`; standard input cannot be edited.
 - While the editor runs, the viewer leaves the alternate screen and raw mode; Ctrl-Z in the editor stops both, and `fg` brings both back. An editor with its own window needs its wait flag (such as `code -w`), or the viewer comes back at once.
 - `A` runs `open -b io.github.jaydenk.mdPreview` on the file; if the app is not installed the status bar says so. `F` runs `open -R`, which selects the file in a Finder window and opens nothing. Both act only on the file being viewed, never on a path from its content, and neither is possible for standard input.
+
+### Following links
+
+`l` moves to the next link and `L` to the previous one, as Tab moves between headings and checkboxes (from nothing focused, `l` starts at the first link and `L` at the last). The link is drawn reversed, and focusing it clears the heading or checkbox focus; Tab, Shift-Tab, `]`, `[` and Escape clear the link focus again. Space or Enter then follows the link:
+
+- A link within the document (`#section`) scrolls to that heading, found by its GitHub-style anchor, as in the app.
+- A link to another Markdown file (`.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, `.mdwn`) opens it in place, relative to the folder of the document it is in: the status bar, the window title and the watching move to it, and Backspace comes back to the previous document where you left it (up to 50 documents back). The place in the document you leave is remembered, as on quitting, and a file you have read before opens where you left it. A link with `#section` opens it at that heading. The file is only ever read, as text, under the same 16 MiB limit as a file named on the command line, and is read-only if it is not valid UTF-8. Only a regular file is read, or a symbolic link to one: a symbolic link named `guide.md` that points at a script shows the script's text and runs nothing.
+- A link to any other local file or folder, including an app or anything inside one, is only revealed in Finder (`open -R`), which selects it and opens nothing. So is a folder or other special file with a Markdown name.
+- Web and email links (`http`, `https`, `mailto`) are passed to `open`, which gives them to your browser or mail app.
+- A link with any other scheme (`ftp:`, `ssh:`, `javascript:`, an app's own scheme, or a `file:` URL naming another computer) is not opened: the status bar says, for example, `Not opened: ftp links`. A missing file gives `Not found:` and its name.
+- From standard input there is no document folder, so local links give a notice; web, email and `#section` links still work.
 
 ### Copying over SSH and in tmux
 
@@ -157,7 +170,8 @@ Rules, table borders, the bars beside quotes and code, list markers, and code co
 - Mouse support is off by default, because capturing the mouse stops the terminal's own text selection.
 - Highlighting covers the languages of the bundled highlight.js; code in other languages, or longer than 100,000 bytes, is shown plain.
 - A task nested deeper than the core's 256-level cap cannot be focused or ticked.
-- In the viewer, links to local files are not clickable, and no link is clickable where terminal hyperlinks are unavailable (`TERM=dumb`): only the link text appears. Printed output lists every destination (see [Printed output](#printed-output)).
+- In the viewer, links to local files are not clickable, and no link is clickable where terminal hyperlinks are unavailable (`TERM=dumb`): only the link text appears, but `l` and Enter follow any link (see [Following links](#following-links)). Printed output lists every destination (see [Printed output](#printed-output)).
+- A link whose text draws nothing (such as `[](notes.md)`) cannot be focused, and an image on its own is not a link.
 - How wide an emoji is drawn depends on the terminal; one that draws it at a different width from the viewer's count can misalign that line.
 - Very large documents (several MB) are slow, because every tick, reload and resize lays the whole document out again.
 - Pasted text is ignored outside search: the viewer turns on bracketed paste, so a paste is never read as keys. In search, the first line of the paste is added to the search text.
@@ -245,7 +259,7 @@ swift test
 
 `swift test` does not launch the Mac app. `Scripts/smoke-app.sh` and the manual checks (see "Mac app") cover that.
 
-The viewer's end-to-end tests run the built `mdpreview` under a pseudo-terminal on temporary copies of their documents. They point `MDPREVIEW_STATE_DIR` at a temporary folder, and set `MDPREVIEW_CLIPBOARD_FILE`, which makes copying write to that file instead of the clipboard (except over SSH, where copying goes through the terminal and the file is not written), and `MDPREVIEW_OPEN_LOG`, which makes `A` and `F` append the `open` command they would run to that file, one JSON array a line, instead of running it (so no test starts the app or Finder). The editor tests set `VISUAL` to a stand-in script named `vim` in their temporary folder, never a real editor. The terminal driver's tests use a hidden `--terminal-check` diagnostic (it can crash on purpose to test the restore path), which the binary accepts only when `MDPREVIEW_TERMINAL_CHECK` is `1`. None of these is needed in normal use.
+The viewer's end-to-end tests run the built `mdpreview` under a pseudo-terminal on temporary copies of their documents. They point `MDPREVIEW_STATE_DIR` at a temporary folder, and set `MDPREVIEW_CLIPBOARD_FILE`, which makes copying write to that file instead of the clipboard (except over SSH, where copying goes through the terminal and the file is not written), and `MDPREVIEW_OPEN_LOG`, which makes `A`, `F` and following a link append the `open` command they would run to that file, one JSON array a line, instead of running it (so no test starts the app, Finder, a browser or a mail app). The editor tests set `VISUAL` to a stand-in script named `vim` in their temporary folder, never a real editor. The terminal driver's tests use a hidden `--terminal-check` diagnostic (it can crash on purpose to test the restore path), which the binary accepts only when `MDPREVIEW_TERMINAL_CHECK` is `1`. None of these is needed in normal use.
 
 To also parse every `.md` file under a folder of your own and check the parser's invariants on each, set `MDPREVIEW_CORPUS`: `MDPREVIEW_CORPUS=~/Documents swift test --filter corpus`. The test is skipped when the variable is unset, it only reads, it skips files over 5 MiB, and it does not descend into `node_modules`, `.git` or `.build`.
 

@@ -11,6 +11,7 @@ enum ScreenFrame {
     static let matchStyle = Style(isReversed: true)
     static let selectionStyle = Style(isReversed: true)
     static let choiceStyle = Style(isBold: true, isReversed: true)
+    static let linkFocusStyle = Style(isReversed: true)
     /// Put at the left end of the status bar when it shows only the title and there is room.
     static let helpHint = " ? help "
 
@@ -44,6 +45,11 @@ enum ScreenFrame {
         guard layout.lines.indices.contains(index) else { return StyledLine(spans: []) }
         let line = layout.lines[index]
         var content = line.content
+        if let ordinal = state.linkFocus?.ordinal {
+            content.spans = content.spans.map { span in
+                span.style.linkOrdinal == ordinal ? Span(text: span.text, style: span.style.adding(linkFocusStyle)) : span
+            }
+        }
         if let searchText = state.activeSearchText {
             content = highlighting(searchText, in: content)
         }

@@ -1324,6 +1324,215 @@ struct ViewStateTests {
         #expect(viewer.state.anchor(in: viewer.layout) == Self.unpositioned)
     }
 
+    // MARK: Links
+
+    /// Two links near the top, one far below them, and the heading that one points at.
+    private static let linksMarkdown = """
+        # Links
+
+        See [the notes](file:///tmp/plan/notes.md) and [the site](https://example.com/).
+
+        \(filler(1...30))
+
+        ## Far
+
+        A [jump](#links) back up.
+        """
+
+    private static func linkLine(_ text: String, in viewer: Viewer) throws -> Int {
+        try #require(viewer.layout.lines.firstIndex { $0.content.plainText.contains(text) })
+    }
+
+    @Test func theLayoutListsEveryLinkInDocumentOrderWithItsFirstLine() throws {
+        let viewer = Viewer(Self.linksMarkdown)
+        let see = try Self.linkLine("the notes", in: viewer)
+        let far = try Self.linkLine("jump", in: viewer)
+        #expect(viewer.layout.links == [
+            LaidOutLink(destination: "file:///tmp/plan/notes.md", line: see),
+            LaidOutLink(destination: "https://example.com/", line: see),
+            LaidOutLink(destination: "#links", line: far),
+        ])
+        let ordinals = viewer.layout.lines[see].content.spans.compactMap(\.style.linkOrdinal)
+        #expect(Set(ordinals) == [0, 1])
+    }
+
+    @Test func linksInATableAreCountedInReadingOrder() {
+        let viewer = Viewer("| A | B |\n|---|---|\n| [one](1.md) | [two](2.md) |\n| [three](3.md) | x |\n")
+        #expect(viewer.layout.links.map(\.destination) == ["1.md", "2.md", "3.md"])
+        #expect(viewer.layout.links.allSatisfy { $0.line != nil })
+    }
+
+    @Test func lFocusesTheNextLinkAndScrollsItIn() throws {
+        var viewer = Viewer(Self.linksMarkdown)
+        let see = try Self.linkLine("the notes", in: viewer)
+        let far = try Self.linkLine("jump", in: viewer)
+        #expect(viewer.press(.character("l")) == [])
+        #expect(viewer.state.linkFocus == LinkFocus(line: see, ordinal: 0, destination: "file:///tmp/plan/notes.md"))
+        #expect(viewer.state.top == 0)
+        viewer.press(.character("l"))
+        #expect(viewer.state.linkFocus == LinkFocus(line: see, ordinal: 1, destination: "https://example.com/"))
+        viewer.press(.character("l"))
+        #expect(viewer.state.linkFocus == LinkFocus(line: far, ordinal: 2, destination: "#links"))
+        #expect(viewer.state.top == min(far - ViewState.focusRow, viewer.maximumTop))
+        // At the last link, as Tab at the last stop: it stays.
+        viewer.press(.character("l"))
+        #expect(viewer.state.linkFocus?.ordinal == 2)
+    }
+
+    @Test func capitalLWalksBackFromTheLastLink() throws {
+        var viewer = Viewer(Self.linksMarkdown)
+        viewer.press(.character("L"))
+        #expect(viewer.state.linkFocus?.ordinal == 2)
+        viewer.press(.character("L"))
+        #expect(viewer.state.linkFocus?.ordinal == 1)
+        #expect(viewer.state.top == max(try Self.linkLine("the notes", in: viewer) - ViewState.focusRow, 0))
+        viewer.press(.character("L"), .character("L"))
+        #expect(viewer.state.linkFocus?.ordinal == 0)
+    }
+
+    @Test func lWithNoLinksSaysSo() {
+        var viewer = Viewer(sectionsMarkdown)
+        #expect(viewer.press(.character("l")) == [])
+        #expect(viewer.state.linkFocus == nil)
+        #expect(viewer.state.notice == "No links")
+    }
+
+    @Test func enterOnAFocusedLinkFollowsIt() {
+        var viewer = Viewer(Self.linksMarkdown)
+        viewer.press(.character("l"))
+        #expect(viewer.press(.enter) == [.followLink("file:///tmp/plan/notes.md")])
+        viewer.press(.character("l"))
+        #expect(viewer.press(.character(" ")) == [.followLink("https://example.com/")])
+        // Following leaves the focus where it was, for when the reader comes back.
+        #expect(viewer.state.linkFocus?.ordinal == 1)
+    }
+
+    @Test func enterOnAFocusedLinkScrolledAwayBringsItBackFirst() throws {
+        var viewer = Viewer(Self.linksMarkdown)
+        viewer.press(.character("l"), .character("G"))
+        #expect(viewer.state.top > 0)
+        #expect(viewer.press(.enter) == [])
+        #expect(viewer.state.visibleLines(in: viewer.layout).contains(try Self.linkLine("the notes", in: viewer)))
+        #expect(viewer.press(.enter) == [.followLink("file:///tmp/plan/notes.md")])
+    }
+
+    /// A task whose text is a link: Tab can focus the task and `l` the link on the same line.
+    private static let taskWithLink = "# Plan\n\n- [ ] Read [the notes](notes.md)\n"
+
+    @Test func lClearsTheStopFocusSoEnterFollowsTheLink() {
+        var viewer = Viewer(Self.taskWithLink)
+        viewer.press(.tab, .tab)
+        #expect(viewer.state.focus == .task(0))
+        viewer.press(.character("l"))
+        #expect(viewer.state.focus == nil)
+        #expect(viewer.state.linkFocus?.destination == "notes.md")
+        #expect(viewer.press(.enter) == [.followLink("notes.md")])
+    }
+
+    @Test func tabClearsLinkFocusSoEnterTicks() {
+        var viewer = Viewer(Self.taskWithLink)
+        viewer.press(.character("l"), .tab)
+        #expect(viewer.state.linkFocus == nil)
+        #expect(viewer.state.focus == .heading(0))
+        viewer.press(.tab)
+        #expect(viewer.press(.enter) == [.toggle(taskIndex: 0)])
+    }
+
+    @Test(arguments: [Key.backTab, .character("]"), .character("["), .escape])
+    func otherKeysClearLinkFocus(key: Key) {
+        var viewer = Viewer(Self.taskWithLink)
+        viewer.press(.character("l"))
+        #expect(viewer.state.linkFocus != nil)
+        viewer.press(key)
+        #expect(viewer.state.linkFocus == nil)
+    }
+
+    @Test func clickingAStopClearsLinkFocus() throws {
+        var viewer = Viewer(Self.taskWithLink)
+        viewer.press(.character("l"))
+        let row = try viewer.line(of: .task(0)) - viewer.state.top
+        // On the task's text, past its mark: focuses it without ticking.
+        #expect(viewer.press(.mouseDown(column: 20, row: row)) == [])
+        #expect(viewer.state.focus == .task(0))
+        #expect(viewer.state.linkFocus == nil)
+    }
+
+    @Test func choosingAHeadingInTheOutlineClearsLinkFocus() {
+        var viewer = Viewer(Self.linksMarkdown)
+        viewer.press(.character("l"), .character("o"), .down, .enter)
+        #expect(viewer.state.focus == .heading(1))
+        #expect(viewer.state.linkFocus == nil)
+    }
+
+    @Test func backspaceGoesBack() {
+        var viewer = Viewer(Self.linksMarkdown)
+        #expect(viewer.press(.backspace) == [.goBack])
+    }
+
+    @Test func showingAHeadingByItsAnchorFocusesIt() throws {
+        var viewer = Viewer(Self.linksMarkdown)
+        viewer.press(.character("l"))
+        let (document, layout) = (viewer.document, viewer.layout)
+        let far = viewer.state.showHeading(anchor: "far", document: document, layout: layout)
+        #expect(far)
+        #expect(viewer.state.focus == .heading(1))
+        #expect(viewer.state.linkFocus == nil)
+        #expect(viewer.state.top == min(try viewer.line(of: .heading(1)) - ViewState.focusRow, viewer.maximumTop))
+        // As the app does: exactly first, then ignoring case.
+        let links = viewer.state.showHeading(anchor: "LINKS", document: document, layout: layout)
+        #expect(links)
+        #expect(viewer.state.focus == .heading(0))
+        let nowhere = viewer.state.showHeading(anchor: "nowhere", document: document, layout: layout)
+        #expect(!nowhere)
+        #expect(viewer.state.focus == .heading(0))
+    }
+
+    @Test func adoptKeepsTheLinkFocusAtANewWidth() throws {
+        var viewer = Viewer(Self.linksMarkdown)
+        viewer.press(.character("l"), .character("l"), .character("l"))
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        viewer.layout = Viewer.layOut(viewer.document, columns: 24)
+        viewer.state.size = TerminalSize(columns: 24, rows: 20)
+        viewer.state.adopt(layout: viewer.layout, document: viewer.document, keeping: anchor, previousFocus: nil)
+        let far = try Self.linkLine("jump", in: viewer)
+        #expect(viewer.state.linkFocus == LinkFocus(line: far, ordinal: 2, destination: "#links"))
+    }
+
+    @Test func adoptFollowsAFocusedLinkWhenALinkIsInsertedAboveIt() {
+        var viewer = Viewer(Self.linksMarkdown)
+        viewer.press(.character("l"), .character("l"))
+        let edited = MarkdownParser.parse(Data(("[new](new.md)\n\n" + Self.linksMarkdown).utf8))
+        viewer.layout = Viewer.layOut(edited, columns: 60)
+        viewer.state.adopt(layout: viewer.layout, document: edited, keeping: Self.unpositioned, previousFocus: nil)
+        #expect(viewer.state.linkFocus?.ordinal == 2)
+        #expect(viewer.state.linkFocus?.destination == "https://example.com/")
+    }
+
+    @Test func adoptDropsALinkFocusWhoseLinkIsGone() {
+        var viewer = Viewer(Self.linksMarkdown)
+        viewer.press(.character("l"))
+        let edited = MarkdownParser.parse(Data("# Links\n\nNo links now.\n".utf8))
+        viewer.layout = Viewer.layOut(edited, columns: 60)
+        viewer.state.adopt(layout: viewer.layout, document: edited, keeping: Self.unpositioned, previousFocus: nil)
+        #expect(viewer.state.linkFocus == nil)
+    }
+
+    @Test func theFocusedLinkIsDrawnReversedOnEveryLineItWrapsTo() throws {
+        var viewer = Viewer("Start [a link whose text wraps over lines](x.md) end [other](y.md).", columns: 22)
+        viewer.press(.character("l"))
+        // The status bar is reversed too; only the document rows are looked at.
+        let documentRows = viewer.frame().dropLast()
+        let rowsWithReversedText = documentRows.map { row in
+            row.spans.filter(\.style.isReversed).map(\.text).joined()
+        }.filter { !$0.isEmpty }
+        #expect(rowsWithReversedText.count >= 2)
+        #expect(rowsWithReversedText.joined(separator: " ").split(separator: " ").joined(separator: " ")
+                == "a link whose text wraps over lines")
+        viewer.press(.character("l"))
+        let other = viewer.frame().dropLast().flatMap(\.spans).filter(\.style.isReversed).map(\.text).joined()
+        #expect(other == "other")
+    }
+
     // MARK: Sizes
 
     static let everyKey: [Key] = [
@@ -1332,13 +1541,15 @@ struct ViewStateTests {
         .character("g"), .character("G"), .character("/"), .character("n"), .character("N"), .character("o"),
         .character("c"), .character("m"), .character("]"), .character("["), .mouseDown(column: 0, row: 0),
         .control("l"), .control("f"), .control("b"), .character("d"), .character("u"), .character("?"),
+        .character("l"), .character("L"),
     ]
 
     @Test(arguments: [TerminalSize(columns: 1, rows: 1), TerminalSize(columns: 10, rows: 3),
                       TerminalSize(columns: 0, rows: 0)])
     func everyKeyIsSafeAtTinySizes(size: TerminalSize) {
-        #expect(Self.everyKey.count == 35)
-        var viewer = Viewer(sectionsMarkdown + "\n\n" + codeMarkdown, columns: size.columns, rows: size.rows)
+        #expect(Self.everyKey.count == 37)
+        var viewer = Viewer(sectionsMarkdown + "\n\n" + codeMarkdown + "\n\n" + Self.linksMarkdown,
+                            columns: size.columns, rows: size.rows)
         viewer.state.searchText = "filler"
         for _ in 0..<3 {
             for key in Self.everyKey {

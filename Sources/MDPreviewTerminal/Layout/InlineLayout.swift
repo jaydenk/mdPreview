@@ -25,9 +25,13 @@ enum InlineLayout {
     /// With `options.linkNumbers`, each one whose `LinkResolver.listedText` is listed there is
     /// followed by its number, `[n]`, also in the surrounding style.
     ///
+    /// Each link's destination, as written, is appended to `links`, and its text is styled with
+    /// that index as its `linkOrdinal`, so links are numbered in the order they are laid out.
+    ///
     /// The walk keeps its own stack of open inline sequences rather than recursing, so nesting as
     /// deep as the core allows cannot exhaust the thread's stack.
-    static func rows(_ inlines: [Inline], style: Style, options: LayoutOptions) -> [[StyledCharacter]] {
+    static func rows(_ inlines: [Inline], style: Style, options: LayoutOptions,
+                     links: inout [String]) -> [[StyledCharacter]] {
         func marker(for destination: String) -> String? {
             guard let numbers = options.linkNumbers,
                   let listed = LinkResolver.listedText(destination, documentURL: options.documentURL,
@@ -73,6 +77,8 @@ enum InlineLayout {
             case .link(let destination, _, let content):
                 var linkStyle = style.adding(Palette.link)
                 linkStyle.link = LinkResolver.hyperlinkAddress(destination)
+                linkStyle.linkOrdinal = links.count
+                links.append(destination)
                 if let marker = marker(for: destination) {
                     // As with `~~`, the number waits beneath the content, so it comes after it.
                     open.append(([Inline.text(marker)][...], style))

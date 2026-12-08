@@ -18,7 +18,22 @@ enum Effect: Sendable, Equatable {
     case openInApp
     /// Show the file selected in a Finder window.
     case revealInFinder
+    /// Follow a link: its destination as written in the document. The controller resolves it
+    /// (`LinkResolver.target`) and decides what, if anything, may happen.
+    case followLink(String)
+    /// Return to the document shown before the last link was followed.
+    case goBack
     case suspend, quit
+}
+
+/// The link the reader has moved to with `l` or `L`.
+struct LinkFocus: Sendable, Equatable {
+    /// The first rendered line of the link's text.
+    var line: Int
+    /// Its index in `LaidOutDocument.links`.
+    var ordinal: Int
+    /// Its destination as written, for following it and for finding it again in a new layout.
+    var destination: String
 }
 
 /// What keys currently mean.
@@ -66,7 +81,11 @@ struct ViewState: Sendable, Equatable {
 
     /// Index of the first visible rendered line.
     var top = 0
+    /// The focused heading or checkbox. Never set together with `linkFocus`.
     var focus: Stop?
+    /// The focused link. Never set together with `focus`: `l` and `L` clear the stop focus, and
+    /// anything that focuses a stop clears this.
+    var linkFocus: LinkFocus?
     /// Cells scrolled for sideways tables.
     var sideways = 0
     var mode: Mode = .reading
@@ -168,6 +187,10 @@ struct ViewState: Sendable, Equatable {
     ///    the first line after it when that source line has no lines now.
     /// `top` is then clamped. A focus found only by the fallback never moves the view.
     ///
+    /// A focused link is kept on the link of the same destination nearest its old place among
+    /// the links (see `refind(_:in:)`), and dropped when no drawn link has that destination; it
+    /// never moves the view.
+    ///
     /// An open outline is kept (its selection limited to the headings there are) and an open copy
     /// choice is closed, since its blocks may now be others. The search's matching lines are found
     /// again, and the current match among them. With `keepsMode`, for a new layout of the same
@@ -189,6 +212,7 @@ struct ViewState: Sendable, Equatable {
         } else {
             focus = nil
         }
+        linkFocus = linkFocus.flatMap { Self.refind($0, in: layout) }
 
         if layout.lines.isEmpty {
             top = 0
@@ -244,6 +268,18 @@ struct ViewState: Sendable, Equatable {
         return nil
     }
 
+    /// The drawn link with the same destination as `focus` whose ordinal is nearest the old one,
+    /// the earlier on a tie; nil when there is none.
+    private static func refind(_ focus: LinkFocus, in layout: LaidOutDocument) -> LinkFocus? {
+        var best: (ordinal: Int, line: Int)?
+        for (ordinal, link) in layout.links.enumerated() {
+            guard link.destination == focus.destination, let line = link.line else { continue }
+            if let current = best, abs(current.ordinal - focus.ordinal) <= abs(ordinal - focus.ordinal) { continue }
+            best = (ordinal, line)
+        }
+        return best.map { LinkFocus(line: $0.line, ordinal: $0.ordinal, destination: focus.destination) }
+    }
+
     /// Where the view is, for putting it back after a new layout with `adopt`.
     func anchor(in layout: LaidOutDocument) -> ViewAnchor {
         guard !layout.lines.isEmpty else { return ViewAnchor(sourceLine: 1, offset: 0, focusRow: nil) }
@@ -288,15 +324,25 @@ struct ViewState: Sendable, Equatable {
     private mutating func handleReading(_ key: Key, document: Document, layout: LaidOutDocument) -> [Effect] {
         switch key {
         case .tab:
+            linkFocus = nil
             moveFocus(forward: true, headingsOnly: false, document: document, layout: layout)
         case .backTab:
+            linkFocus = nil
             moveFocus(forward: false, headingsOnly: false, document: document, layout: layout)
         case .character("]"):
+            linkFocus = nil
             moveFocus(forward: true, headingsOnly: true, document: document, layout: layout)
         case .character("["):
+            linkFocus = nil
             moveFocus(forward: false, headingsOnly: true, document: document, layout: layout)
+        case .character("l"):
+            moveLinkFocus(forward: true, in: layout)
+        case .character("L"):
+            moveLinkFocus(forward: false, in: layout)
         case .character(" "), .enter:
-            return toggleFocusedTask(in: layout)
+            return linkFocus == nil ? toggleFocusedTask(in: layout) : followFocusedLink(in: layout)
+        case .backspace:
+            return [.goBack]
         case .down, .character("j"):
             scroll(by: 1, in: layout)
         case .up, .character("k"):
@@ -325,6 +371,7 @@ struct ViewState: Sendable, Equatable {
             mode = .search(text: "")
         case .escape:
             clearSearch()
+            linkFocus = nil
         case .character("n"):
             stepThroughMatches(forward: true, in: layout)
         case .character("N"):
@@ -368,6 +415,17 @@ struct ViewState: Sendable, Equatable {
             return []
         }
         return [.toggle(taskIndex: index)]
+    }
+
+    /// Follows the focused link only while the reader can see it; one scrolled out of view is
+    /// first brought back into view, as a focused task is.
+    private mutating func followFocusedLink(in layout: LaidOutDocument) -> [Effect] {
+        guard let linkFocus else { return [] }
+        guard visibleLines(in: layout).contains(linkFocus.line) else {
+            scrollIntoView(linkFocus.line, in: layout)
+            return []
+        }
+        return [.followLink(linkFocus.destination)]
     }
 
     /// The line `e` opens the editor at: the focused stop's source line, else the top line's,
@@ -419,8 +477,47 @@ struct ViewState: Sendable, Equatable {
     /// Focuses `stop`, scrolling so `line` sits on the focus row when it is out of view.
     private mutating func focus(_ stop: Stop, line: Int?, in layout: LaidOutDocument) {
         focus = stop
-        guard let line, line < top || line >= top + viewportHeight else { return }
+        linkFocus = nil
+        guard let line else { return }
+        scrollIntoView(line, in: layout)
+    }
+
+    /// Scrolls so `line` sits on the focus row, when it is out of view.
+    private mutating func scrollIntoView(_ line: Int, in layout: LaidOutDocument) {
+        guard line < top || line >= top + viewportHeight else { return }
         top = clampedTop(line - Self.focusRow, in: layout)
+    }
+
+    /// Moves the link focus to the next or previous drawn link in document order, as Tab moves
+    /// between stops: from no link focus, to the first or the last; at the end, it stays. Clears
+    /// the stop focus, so Space and Enter then follow the link.
+    private mutating func moveLinkFocus(forward: Bool, in layout: LaidOutDocument) {
+        let drawn = layout.links.indices.filter { layout.links[$0].line != nil }
+        guard !drawn.isEmpty else {
+            notice = "No links"
+            return
+        }
+        focus = nil
+        let next: Int?
+        if let current = linkFocus?.ordinal {
+            next = forward ? drawn.first { $0 > current } : drawn.last { $0 < current }
+        } else {
+            next = forward ? drawn.first : drawn.last
+        }
+        guard let ordinal = next, let line = layout.links[ordinal].line else { return }
+        linkFocus = LinkFocus(line: line, ordinal: ordinal, destination: layout.links[ordinal].destination)
+        scrollIntoView(line, in: layout)
+    }
+
+    /// Focuses the heading whose anchor is `anchor`, compared exactly and then ignoring case (as
+    /// the app does), scrolling to it as Tab does; false, changing nothing, when no drawn heading
+    /// has it. For a link to a heading.
+    mutating func showHeading(anchor: String, document: Document, layout: LaidOutDocument) -> Bool {
+        let heading = document.headings.first { $0.anchor == anchor }
+            ?? document.headings.first { $0.anchor.caseInsensitiveCompare(anchor) == .orderedSame }
+        guard let heading, let line = StopLines(layout).index(of: .heading(heading.index)) else { return false }
+        focus(.heading(heading.index), line: line, in: layout)
+        return true
     }
 
     /// The rendered stop of the same kind as `previous.stop` whose text matches `previous.text`:
@@ -674,6 +771,7 @@ struct ViewState: Sendable, Equatable {
         let index = top + row
         guard layout.lines.indices.contains(index), let stop = layout.lines[index].stop else { return [] }
         focus = stop
+        linkFocus = nil
         guard case .task(let task) = stop, let markEnd = layout.lines[index].taskMarkEnd,
               column < LayoutOptions.gutterWidth + markEnd else { return [] }
         return [.toggle(taskIndex: task)]

@@ -59,7 +59,7 @@ enum LinkResolver {
 
     /// False when the raw destination holds a control or bidirectional character. Checked before
     /// classifying, since `LinkTarget.classify` drops controls as a browser would. Spaces are fine.
-    private static func isSafe(_ raw: String) -> Bool {
+    static func isSafe(_ raw: String) -> Bool {
         !raw.unicodeScalars.contains(where: ControlCharacters.contains)
     }
 

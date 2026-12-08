@@ -285,7 +285,8 @@ struct ViewerTests {
         offset = pty.offset
         try pty.send("?")
         try await pty.waitForScreen(after: offset, "the keys box") {
-            $0.row(containing: "Show or close this help") != nil && $0.row(containing: "Redraw the screen") != nil
+            // At 24 rows the box shows its first 20 entries; Ctrl-L's is further down.
+            $0.row(containing: "Show or close this help") != nil && $0.row(containing: "Headings outline") != nil
         }
         offset = pty.offset
         try pty.send("q")
@@ -1105,6 +1106,253 @@ struct ViewerTests {
             try await pty.quit()
         }
         #expect(try workspace.recordedOpens() == [])
+    }
+
+    // MARK: Following links
+    //
+    // Every open these tests cause goes to the workspace's open log (`MDPREVIEW_OPEN_LOG`): none
+    // starts a browser, Finder, Mail or the app.
+
+    @Test("A relative Markdown link opens in place and Backspace comes back")
+    func linkOpensMarkdownInPlaceAndBackspaceComesBack() async throws {
+        let workspace = try Workspace()
+        let plan = try workspace.write("plan.md", sections + "\nRead [the notes](notes.md) next.\n")
+        try workspace.write("notes.md", "# Notes\n\nNotes body.\n")
+        let pty = try workspace.open([plan.path])
+        try await pty.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
+
+        var offset = pty.offset
+        try pty.send("l")
+        let before = try await pty.waitForScreen(after: offset, "the link scrolled into view") {
+            $0.row(containing: "Read the notes next.") != nil
+        }
+        offset = pty.offset
+        try pty.send("\r")
+        try await pty.waitForScreen(after: offset, "the notes in place") {
+            $0.statusBar.contains("notes.md") && $0.row(containing: "Notes body.") != nil
+        }
+        offset = pty.offset
+        try pty.send("\u{7F}")
+        let after = try await pty.waitForScreen(after: offset, "the plan again") { $0.statusBar.contains("plan.md") }
+        #expect(after[0] == before[0], "the plan should come back at the same top line")
+        #expect(try workspace.recordedOpens() == [])
+        try await pty.quit()
+    }
+
+    @Test("A web link and a mail link are passed to open as they are written, and nothing else is run")
+    func linkToTheWebIsPassedToOpen() async throws {
+        let workspace = try Workspace()
+        let plan = try workspace.write(
+            "plan.md", "# Plan\n\nSee [the site](https://example.com/) or [write](mailto:someone@example.com).\n")
+        let pty = try workspace.open([plan.path])
+        try await pty.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
+        try pty.send("l\rl\r?")
+        try await pty.waitForScreen("the keys box") { $0.row(containing: "Show or close this help") != nil }
+        #expect(try workspace.recordedOpens() == [
+            ["/usr/bin/open", "https://example.com/"],
+            ["/usr/bin/open", "mailto:someone@example.com"],
+        ])
+        #expect(!pty.outputSoFar.contains("\u{1B}[?1049l"), "open never needs the terminal given up")
+        try pty.send("q")
+        try await pty.quit()
+    }
+
+    @Test("A symbolic link named guide.md to a script is only read as text, never run")
+    func linkThroughASymbolicLinkIsReadAsTextAndNeverRun() async throws {
+        let workspace = try Workspace()
+        let marker = workspace.directory.appendingPathComponent("launched")
+        let script = try workspace.write("run.command", "#!/bin/sh\necho launched > '\(marker.path)'\n")
+        #expect(chmod(script.path, 0o755) == 0)
+        let guide = workspace.directory.appendingPathComponent("guide.md")
+        try FileManager.default.createSymbolicLink(at: guide, withDestinationURL: script)
+        let plan = try workspace.write("plan.md", "# Plan\n\nRead [the guide](guide.md).\n")
+        let pty = try workspace.open([plan.path])
+        try await pty.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
+        let offset = pty.offset
+        try pty.send("l\r")
+        try await pty.waitForScreen(after: offset, "the script shown as text") {
+            $0.statusBar.contains("guide.md") && $0.row(containing: "echo launched") != nil
+        }
+        #expect(try workspace.recordedOpens() == [])
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+        try await pty.quit()
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+    }
+
+    @Test("A file inside a package, a package and a folder named notes.md are only revealed in Finder")
+    func linkToAPackageOrAFolderIsOnlyRevealed() async throws {
+        let workspace = try Workspace()
+        let package = workspace.directory.appendingPathComponent("Evil.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+        try workspace.write("Evil.app/x", "#!/bin/sh\n")
+        let folder = workspace.directory.appendingPathComponent("notes.md", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let plan = try workspace.write("plan.md", "# Plan\n\n[inside](Evil.app/x) [package](Evil.app) [folder](notes.md)\n")
+        let pty = try workspace.open([plan.path])
+        try await pty.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
+        try pty.send("l\rl\rl\r?")
+        try await pty.waitForScreen("the keys box") { $0.row(containing: "Show or close this help") != nil }
+        let base = workspace.directory.path
+        #expect(try workspace.recordedOpens() == [
+            ["/usr/bin/open", "-R", "--", base + "/Evil.app/x"],
+            ["/usr/bin/open", "-R", "--", base + "/Evil.app"],
+            ["/usr/bin/open", "-R", "--", base + "/notes.md"],
+        ])
+        try pty.send("q")
+        let rows = try await pty.waitForScreen("the plan still shown") { $0.row(containing: "Show or close") == nil }
+        #expect(rows.statusBar.contains("plan.md"))
+        try await pty.quit()
+    }
+
+    @Test("A Markdown link to a file over 16 MiB, or to a missing file, gives a notice and stays")
+    func linkToATooLargeOrMissingFileGivesANotice() async throws {
+        let workspace = try Workspace()
+        let big = try workspace.write("big.md", "# Big\n")
+        let handle = try FileHandle(forWritingTo: big)
+        try handle.truncate(atOffset: UInt64(DocumentLoader.maximumByteCount) + 1)
+        try handle.close()
+        let plan = try workspace.write("plan.md", "# Plan\n\n[big](big.md) [gone](gone.md) [gone too](gone.txt)\n")
+        let pty = try workspace.open([plan.path])
+        try await pty.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
+        for notice in ["Not opened: big.md is larger than 16 MiB", "Not found: gone.md", "Not found: gone.txt"] {
+            let offset = pty.offset
+            try pty.send("l\r")
+            try await pty.waitForScreen(after: offset, "the notice \(notice)") {
+                $0.statusBar.contains(notice) && $0.row(containing: "Plan") != nil
+            }
+        }
+        #expect(try workspace.recordedOpens() == [])
+        try await pty.quit()
+    }
+
+    @Test("A link followed from a followed document resolves against its folder; Backspace goes back level by level")
+    func linkFromAFollowedDocumentAndBackSeveralLevels() async throws {
+        let workspace = try Workspace()
+        let sub = workspace.directory.appendingPathComponent("sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        let plan = try workspace.write("plan.md", sections + "\nRead [the notes](sub/notes.md).\n")
+        try workspace.write("sub/notes.md", "# Notes\n\n" + filler(1...30) + "\n\nGo [deeper](deeper.md).\n")
+        try workspace.write("sub/deeper.md", "# Deeper in sub\n")
+        // A decoy beside the plan: the link must not resolve against the first document's folder.
+        try workspace.write("deeper.md", "# Wrong deeper\n")
+        let pty = try workspace.open([plan.path])
+        try await pty.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
+
+        var offset = pty.offset
+        try pty.send("l")
+        let planTop = try await pty.waitForScreen(after: offset, "the plan's link in view") {
+            $0.row(containing: "Read the notes.") != nil
+        }[0]
+        offset = pty.offset
+        try pty.send("\rl")
+        let notesTop = try await pty.waitForScreen(after: offset, "the notes' link in view") {
+            // Scrolled: the heading has gone above the top (the status bar still names it).
+            $0.statusBar.contains("notes.md") && $0.row(containing: "Go deeper.") != nil
+                && !$0.dropLast().contains { $0.contains("Notes") }
+        }[0]
+        offset = pty.offset
+        try pty.send("\r")
+        try await pty.waitForScreen(after: offset, "the deeper document in sub") {
+            $0.statusBar.contains("deeper.md") && $0.row(containing: "Deeper in sub") != nil
+        }
+        offset = pty.offset
+        try pty.send("\u{7F}")
+        let notes = try await pty.waitForScreen(after: offset, "the notes again") { $0.statusBar.contains("notes.md") }
+        #expect(notes[0] == notesTop)
+        offset = pty.offset
+        try pty.send("\u{7F}")
+        let back = try await pty.waitForScreen(after: offset, "the plan again") { $0.statusBar.contains("plan.md") }
+        #expect(back[0] == planTop)
+        offset = pty.offset
+        try pty.send("\u{7F}")
+        try await pty.waitForScreen(after: offset, "nothing further back") { $0.statusBar.contains("Nothing to go back to") }
+        try await pty.quit()
+    }
+
+    @Test("A link with an anchor opens the file at that heading, and a link within the document scrolls to its heading")
+    func linkWithAnAnchorShowsItsHeading() async throws {
+        let workspace = try Workspace()
+        let plan = try workspace.write("plan.md", "# Plan\n\n[later notes](notes.md#later) [this one](#plan)\n")
+        try workspace.write("notes.md", "# Notes\n\n" + filler(1...30) + "\n\n## Later\n\nThe end.\n")
+        let pty = try workspace.open([plan.path])
+        try await pty.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
+        var offset = pty.offset
+        try pty.send("l\r")
+        try await pty.waitForScreen(after: offset, "the notes at Later") {
+            $0.statusBar.contains("notes.md") && $0.row(containing: "Later")?.hasPrefix("> ") == true
+        }
+        offset = pty.offset
+        try pty.send("\u{7F}ll\r")
+        try await pty.waitForScreen(after: offset, "the plan's heading focused") {
+            $0.statusBar.contains("plan.md") && $0.row(containing: "Plan")?.hasPrefix("> ") == true
+        }
+        try await pty.quit()
+    }
+
+    @Test("From standard input, local links give a notice; web links and links within the document still work")
+    func linksFromStandardInput() async throws {
+        let workspace = try Workspace()
+        try workspace.write("notes.md", "# Notes\n")
+        let input = try workspace.write("input.md", shopping + "\n[notes](notes.md) [site](https://example.com/) [top](#shopping)\n")
+        let pty = try workspace.open(["-"], standardInput: input)
+        try await pty.waitForScreen("the document") { $0.statusBar.contains("standard input") }
+        var offset = pty.offset
+        try pty.send("l\r")
+        try await pty.waitForScreen(after: offset, "the notice") {
+            $0.statusBar.contains("Cannot follow local links from standard input")
+        }
+        offset = pty.offset
+        try pty.send("l\rl\r")
+        try await pty.waitForScreen(after: offset, "the heading focused") {
+            $0.row(containing: "Shopping")?.hasPrefix("> ") == true
+        }
+        #expect(try workspace.recordedOpens() == [["/usr/bin/open", "https://example.com/"]])
+        try await pty.quit()
+    }
+
+    @Test("Links with any other scheme, or a file: URL with a remote host, run nothing and say so")
+    func linkWithAnotherSchemeIsNotOpened() async throws {
+        let workspace = try Workspace()
+        let plan = try workspace.write("plan.md", """
+            # Plan
+
+            [a](ftp://example.com/x) [b](javascript:alert(1)) [c](things:///show) [d](ssh://host) [e](file://server/share/notes.md)
+
+            """)
+        let pty = try workspace.open([plan.path])
+        try await pty.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
+        for notice in ["Not opened: ftp links", "Not opened: javascript links", "Not opened: things links",
+                       "Not opened: ssh links", "Not opened: file links"] {
+            let offset = pty.offset
+            try pty.send("l\r")
+            try await pty.waitForScreen(after: offset, "the notice \(notice)") { $0.statusBar.contains(notice) }
+        }
+        #expect(try workspace.recordedOpens() == [])
+        try await pty.quit()
+    }
+
+    @Test("Opening a link in place retitles the window, neutralising the name, and quitting puts the title back once")
+    func linkOpenedInPlaceRetitlesTheWindow() async throws {
+        let workspace = try Workspace()
+        let hostile = "evil\u{1B}]2;pwned\u{07}.md"
+        try workspace.write(hostile, "# Evil\n")
+        try workspace.write("notes.md", "# Notes\n\n[evil](evil%1B%5D2;pwned%07.md)\n")
+        let plan = try workspace.write("plan.md", "# Plan\n\n[notes](notes.md)\n")
+        let pty = try workspace.open([plan.path], environment: ["TERM_PROGRAM": "iTerm.app"])
+        try await pty.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
+        var offset = pty.offset
+        try pty.send("l\r")
+        try await pty.waitForScreen(after: offset, "the notes") { $0.statusBar.contains("notes.md") }
+        #expect(occursInOrder(["\u{1B}]2;notes.md\u{1B}\\"], in: pty.outputSoFar, afterOffset: offset))
+        offset = pty.offset
+        try pty.send("l\r")
+        try await pty.waitForScreen(after: offset, "the hostile file") { $0.row(containing: "Evil") != nil }
+        let output = pty.outputSoFar
+        #expect(occursInOrder(["\u{1B}]2;evil]2;pwned.md\u{1B}\\"], in: output, afterOffset: offset))
+        #expect(!output.contains("\u{1B}]2;pwned"))
+        #expect(!output.contains("pwned\u{07}"))
+        try await pty.quit()
+        #expect(pty.outputSoFar.components(separatedBy: "\u{1B}[23;0t").count == 2, "the title should be popped once")
     }
 
     @Test("A Swift code block is drawn plain first, then in colour, without moving the view")

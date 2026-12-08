@@ -50,6 +50,15 @@ struct CodeBlock: Sendable, Equatable {
     var text: String
 }
 
+/// A link of the document as laid out, for focusing and following it from the keyboard.
+struct LaidOutLink: Sendable, Equatable {
+    /// The destination as written in the document, not resolved or cleaned. Never written to the
+    /// terminal: following it goes through `LinkResolver`.
+    var destination: String
+    /// The first rendered line holding the link's text; nil when its text drew nothing.
+    var line: Int?
+}
+
 /// A document laid out for one width.
 struct LaidOutDocument: Sendable, Equatable {
     var lines: [RenderedLine]
@@ -57,6 +66,9 @@ struct LaidOutDocument: Sendable, Equatable {
     var codeBlocks: [CodeBlock]
     /// Cells the widest sideways-scrolling table exceeds the width by.
     var widestTableOverflow: Int
+    /// Every link, in document order; `Style.linkOrdinal` on the spans of its text indexes this.
+    /// Images are not links, but an image inside a link's text is part of that link.
+    var links: [LaidOutLink] = []
 
     /// The line carrying `stop`, or nil when no line does (such as a task nested deeper than
     /// the core's nesting cap, which has no block).

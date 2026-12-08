@@ -33,6 +33,10 @@ struct Style: Sendable, Equatable {
     var isStruckThrough = false, isReversed = false
     /// An already cleaned destination (see `Sanitiser.cleanLinkDestination`).
     var link: String?
+    /// Which link of the layout this text belongs to: its index in `LaidOutDocument.links`. Set on
+    /// every link's text, whatever its destination, so the viewer can focus and follow it; never
+    /// written to the terminal.
+    var linkOrdinal: Int?
 
     static let plain = Style()
 }
