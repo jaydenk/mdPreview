@@ -20,6 +20,8 @@
 #   export/mdPreview.app, tool/mdpreview         both tools, signed with Developer ID (the app stapled)
 #   signing-report.txt                           the output of every check, which must all pass
 #   notary-*.json                                each submission's reply and the notary service's log
+#   syspolicy-*.json, syspolicy-*.err            syspolicy_check's JSON and its other output, for the stapled app, the
+#                                                DMG and, when one was needed, the control image (dmg_syspolicy_passes)
 # plus the archive, export and Swift build logs. With RELEASE_SKIP_NOTARY=1 nothing is submitted or stapled, the two
 # artefacts and notes carry "-unnotarised" in their names, and the checks that need a notarised file are skipped.
 # The files with release names are built and checked in build/release/work and moved up as the last act, so a run that
@@ -655,16 +657,122 @@ tool_is_notarised() {
   gatekeeper_accepts -a -t install -vvv "$1"
 }
 
-# syspolicy_passes <path>: syspolicy_check distribution, the checks macOS runs on a file at launch, read from its JSON
-# (it never prints spctl's "accepted" or "source="). With --json its human-readable text goes to standard error.
-syspolicy_passes() {
-  local json status=0
-  json=$(mktemp "${TMPDIR:-/tmp}/mdpreview-syspolicy.XXXXXX")
-  syspolicy_check distribution "$1" --json >"$json" 2>/dev/null || true
-  syspolicy_findings_pass "$json" || status=$?
-  rm -f "$json"
-  return "$status"
+# syspolicy_run <path> <name>: syspolicy_check distribution, the checks macOS runs on a file at launch (Gatekeeper,
+# XProtect and more). Its JSON goes to build/release/syspolicy-<name>.json and everything else it says (with --json,
+# its human-readable text) to syspolicy-<name>.err; both are kept, and the workflow uploads them with the report. Its
+# exit status is not the verdict (it exits 70 when it has findings, Warnings included): the JSON is.
+syspolicy_run() {
+  syspolicy_check distribution "$1" --json --verbose >"$OUT/syspolicy-$2.json" 2>"$OUT/syspolicy-$2.err" || true
 }
+
+# syspolicy_show <name>: the two files syspolicy_run kept, in full, for the report.
+syspolicy_show() {
+  local file
+  for file in "$OUT/syspolicy-$1.json" "$OUT/syspolicy-$1.err"; do
+    echo "kept as $file:"
+    if [[ -s "$file" ]]; then sed 's/^/  /' "$file"; else echo "  (empty)"; fi
+  done
+}
+
+# syspolicy_passes <path> <name>: syspolicy_check on the path, strictly: anything above Warning fails, "Internal Xprotect
+# Error" included. Its output is kept under the name (syspolicy_run) and shown.
+syspolicy_passes() {
+  syspolicy_run "$1" "$2"
+  syspolicy_show "$2"
+  syspolicy_findings_pass "$OUT/syspolicy-$2.json"
+}
+
+# The short error syspolicy_check gives when XProtect itself fails, not when it finds malware ("Known Malware"): its own
+# advice for it is "Please take a sysdiagnose and file a Feedback using Feedback Assistant.app".
+XPROTECT_INTERNAL_ERROR="Internal Xprotect Error"
+# What the report says when the control shows that XProtect cannot assess a disk image here (dmg_syspolicy_passes).
+XPROTECT_CANNOT_ASSESS="XProtect cannot assess disk images on this machine: a throwaway disk image made on the spot gets the same \"$XPROTECT_INTERNAL_ERROR\", so the DMG's syspolicy_check was not a test of the release. syspolicy_check on the stapled app (above) and the desk check in docs/release-checklist.md cover it."
+
+# dmg_syspolicy_passes <dmg>: syspolicy_check on the DMG (kept as syspolicy-dmg). It passes as syspolicy_passes does,
+# with one exception. On 8 December 2026 GitHub's hosted runner (image xcode-27-arm64 20261123, macOS 27.0.1, a virtual
+# Mac with system integrity protection off, XProtect 5287) gave "Internal Xprotect Error" for every disk image: other
+# vendors' notarised, stapled DMGs that Gatekeeper accepts got it as their only finding, so did an ad hoc DMG made there,
+# and the runner's log showed XProtect failing on the disk-image type before reading any content. Apps on that runner,
+# and this DMG on a Mac with XProtect 5377, gave no findings. So when the DMG's only findings above Warning are that
+# error, a throwaway disk image is checked the same way (syspolicy_control_has_internal_error): if it gets the error too,
+# the tool can't assess disk images here, and the report says so and the check passes. Any other finding, a control that
+# doesn't get the error or can't be made, or output that isn't JSON, fails.
+dmg_syspolicy_passes() {
+  syspolicy_passes "$1" dmg && return 0
+  syspolicy_only_internal_error "$OUT/syspolicy-dmg.json" || return 1
+  echo "the DMG's only finding above Warning is \"$XPROTECT_INTERNAL_ERROR\"; checking a throwaway disk image the same way"
+  if ! syspolicy_control_has_internal_error; then
+    echo "the control did not show XProtect failing on every disk image here, so the DMG's finding stands"
+    return 1
+  fi
+  echo "$XPROTECT_CANNOT_ASSESS"
+}
+
+# syspolicy_only_internal_error <json>: pure. Every finding above Warning is a Fatal "Internal Xprotect Error", and there
+# is at least one.
+syspolicy_only_internal_error() {
+  local json="$1" i=0 level internal=0
+  json_has "$json" output || return 1
+  while json_has "$json" "output.$i"; do
+    level=$(json_value "$json" "output.$i.SyspolicyCheckErrorLevel")
+    if [[ "$level" != Warning ]]; then
+      [[ "$level" == Fatal && "$(json_value "$json" "output.$i.SyspolicyCheckShortError")" == "$XPROTECT_INTERNAL_ERROR" ]] || return 1
+      internal=$((internal + 1))
+    fi
+    i=$((i + 1))
+  done
+  (( internal > 0 ))
+}
+
+# syspolicy_has_internal_error <json>: pure. One of the findings is a Fatal "Internal Xprotect Error" (others may be
+# there too: the control is signed ad hoc and not notarised).
+syspolicy_has_internal_error() {
+  local json="$1" i=0
+  while json_has "$json" "output.$i"; do
+    if [[ "$(json_value "$json" "output.$i.SyspolicyCheckErrorLevel")" == Fatal \
+      && "$(json_value "$json" "output.$i.SyspolicyCheckShortError")" == "$XPROTECT_INTERNAL_ERROR" ]]; then
+      return 0
+    fi
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# syspolicy_control_has_internal_error: the control. Makes a small disk image with make-dmg.sh from a scratch folder
+# holding one text file, signs it ad hoc (as the image seen on the runner was), runs syspolicy_check on it (kept as
+# syspolicy-control) and succeeds only if it gets "Internal Xprotect Error". A subshell with its own traps, so on every
+# exit, an interruption included, the image is released and the scratch folder removed.
+syspolicy_control_has_internal_error() (
+  scratch=""
+  # shellcheck disable=SC2329 # run by the EXIT trap
+  release_control() {
+    [[ -n "$scratch" ]] || return 0
+    if [[ -e "$scratch/control.dmg" ]] && ! eject_image "$scratch/control.dmg"; then
+      echo "error: the control image $scratch/control.dmg is still attached; left in place"
+      exit 1
+    fi
+    rm -rf "$scratch"
+  }
+  trap release_control EXIT
+  trap 'exit 130' INT TERM
+  scratch=$(mktemp -d "${TMPDIR:-/tmp}/mdpreview-control.XXXXXX") || { echo "couldn't make the control: no scratch folder"; exit 1; }
+  mkdir "$scratch/content"
+  echo "A throwaway disk image for syspolicy_check, made by Scripts/release.sh." >"$scratch/content/README.txt"
+  if ! "$SCRIPTS_DIR/make-dmg.sh" "$scratch/content" "$scratch/control.dmg" >"$scratch/make.log" 2>&1 \
+    || ! codesign --force --sign - "$scratch/control.dmg" >>"$scratch/make.log" 2>&1; then
+    echo "couldn't make the control disk image:"
+    sed 's/^/  /' "$scratch/make.log"
+    exit 1
+  fi
+  syspolicy_run "$scratch/control.dmg" control
+  echo "control: syspolicy_check distribution on a throwaway disk image"
+  syspolicy_show control
+  if ! json_has "$OUT/syspolicy-control.json" output; then
+    echo "syspolicy_check gave no readable findings for the control"
+    exit 1
+  fi
+  syspolicy_has_internal_error "$OUT/syspolicy-control.json"
+)
 
 # syspolicy_findings_pass <json>: the verdict on syspolicy_check's JSON, separate so it can be tried on canned output.
 # A pass is {"output": []}, or findings that are all Warnings; anything above Warning fails, "Notary Ticket Missing"
@@ -705,7 +813,7 @@ final_checks() {
     report "app in the DMG: Gatekeeper, $NOTARISED_SOURCE" spctl_exec "$MOUNT/mdPreview.app" || die "Gatekeeper doesn't accept the app in the DMG as notarised Developer ID"
     validate_ticket "$MOUNT/mdPreview.app" "the app in the DMG"
     validate_ticket "$dmg" "the DMG"
-    report "DMG: syspolicy_check distribution" syspolicy_passes "$dmg" || die "syspolicy_check distribution found a problem with the DMG"
+    report "DMG: syspolicy_check distribution" dmg_syspolicy_passes "$dmg" || die "syspolicy_check distribution found a problem with the DMG (its output is kept in $OUT/syspolicy-dmg.json and .err)"
   else
     echo "RELEASE_SKIP_NOTARY=1: Gatekeeper's source, the stapled tickets and syspolicy_check were not checked"
   fi
@@ -738,6 +846,7 @@ notarise_app() {
   xcrun stapler staple "$APP"
   validate_ticket "$APP" "the stapled app"
   report "mdPreview.app: signature still verifies after stapling" signature_verifies "$APP" || die "stapling broke the app's signature"
+  report "mdPreview.app: syspolicy_check distribution" syspolicy_passes "$APP" app || die "syspolicy_check distribution found a problem with the stapled app (its output is kept in $OUT/syspolicy-app.json and .err)"
 }
 
 # package_dmg <dmg>: the disk image of the (stapled) app, signed, notarised and stapled itself.

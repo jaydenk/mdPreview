@@ -347,11 +347,14 @@ changing the workflow or a script.
 1. The workflow file must be on `main` first, because GitHub lists "Run workflow" only for workflows on the default
    branch. On GitHub, go to Actions ▸ Release ▸ Run workflow, choose the `main` branch and run it.
 2. When it finishes, open the run. It keeps the signing report and Apple's notary replies and logs for 7 days, in the
-   `dry-run-logs` artefact (`signing-report.txt` and `notary-*.json`). A good dry run is green, creates no release
+   `dry-run-logs` artefact (`signing-report.txt`, `notary-*.json`, and `syspolicy_check`'s full output as
+   `syspolicy-*.json` and `syspolicy-*.err`). A good dry run is green, creates no release
    (`gh release list --repo jaydenk/mdPreview` shows none new), and its `signing-report.txt` holds a passing line for
    every check `Scripts/release.sh` makes: both tools' signatures, identifiers, hardened runtime and secure timestamps, no
    entitlements, arm64 only, versions, the app's notices, both stapled tickets, `source=Notarized Developer ID` for the
-   DMG, the app inside it and the extracted terminal tool, `syspolicy_check`, and the archive's contents.
+   DMG, the app inside it and the extracted terminal tool, `syspolicy_check` on the stapled app and on the DMG, and the
+   archive's contents. On GitHub's runner the DMG's `syspolicy_check` passes by way of a control image ("syspolicy_check
+   and XProtect" below), so the report says the DMG's check was not a test of the release; that is expected there.
 3. It never keeps the DMG or the archive. The repository is public, and any signed-in GitHub user can download a
    workflow artefact, which would put a notarised build out before it passed its checklist.
 
@@ -380,6 +383,11 @@ Failures this pipeline is built to name:
   can pass there, whatever Apple said: the run stops at the first, the DMG, and the other two are never reached. See
   "What a dry run cannot prove" below for what to do. If assessments are enabled, see that section for the terminal
   tool; for the DMG or the app, the report's `spctl` output says what Gatekeeper said.
+- **"syspolicy_check distribution found a problem with the stapled app" or "… with the DMG".** The report shows each
+  finding, and the tool's own JSON and messages in full; they are also kept as `syspolicy-app.json` and
+  `syspolicy-app.err`, or `syspolicy-dmg.json` and `syspolicy-dmg.err` (and `syspolicy-control.*` if a control image was
+  checked), in the `dry-run-logs` artefact. The app's check fails on any finding above Warning. For the DMG, see
+  "syspolicy_check and XProtect" below for the one finding that is checked against a control image, and what fails.
 - **The DMG can't be made or attached.** `Scripts/make-dmg.sh` stops with "still attached" or "still holds the lock" if
   the new image isn't free when it is made, and the final checks stop with "couldn't attach … read-only:" followed by
   `diskutil image attach`'s own message, which is also in the signing report. Either way the script has already
@@ -388,6 +396,48 @@ Failures this pipeline is built to name:
   whether it happens here too.
 
 Change the pipeline through a pull request, as for any change, then run the dry run again.
+
+### syspolicy_check and XProtect
+
+`syspolicy_check distribution` runs on a file the checks macOS makes before it lets the file run: Gatekeeper, XProtect
+(Apple's malware scan) and more. `Scripts/release.sh` runs it twice, and reads its JSON, never its exit status.
+
+- **On the stapled app**, straight after stapling and before the DMG is made, so a problem stops the run before the
+  DMG's notary submission. Any finding above Warning fails it, `Internal Xprotect Error` included. The DMG holds a copy
+  of this same app, and the app in the DMG is checked again in the final checks by `codesign`, `spctl` and `stapler`.
+- **On the DMG**, in the final checks. Any finding above Warning fails it, with one exception, explained below.
+
+What was seen on 8 December 2026. The dry run 47984039235 failed only at the DMG's `syspolicy_check`, on the finding
+`Fatal: Internal Xprotect Error`; every other check passed. On GitHub's hosted runner (image `xcode-27-arm64`
+20261123, macOS 27.0.1, a virtual Mac with system integrity protection off, XProtect 5287) the tool gives that finding
+for every disk image: other vendors' Developer ID signed, notarised and stapled DMGs that Gatekeeper accepts (Chrome's,
+Raycast's) get it as their only finding, and so does an ad hoc DMG made on the runner. The runner's log shows XProtect
+failing on the disk-image type before it reads any content ("Expected assessment class 0 but got 2", "Failed to create
+a gatekeeper assessment"). On the same runner, notarised, stapled apps (Firefox, Chrome) get no findings and XProtect
+really scans them. On this Mac (macOS 27.2.1, XProtect 5377, system integrity protection on) the same check on the
+release's DMG gives no findings. The tool's own advice for `Internal Xprotect Error` is to take a sysdiagnose and file
+a Feedback: it means the tool failed, not that it found malware (that finding is `Known Malware`).
+
+How the script now behaves. When the DMG's only findings above Warning are `Fatal: Internal Xprotect Error` (matched on
+`SyspolicyCheckShortError` in the JSON), it makes a small throwaway disk image on the spot, with `Scripts/make-dmg.sh`
+from a scratch folder holding one text file, signs it ad hoc and runs the same check on it. The image is released and
+the scratch folder removed whatever happens. Then:
+
+- If the control gets `Internal Xprotect Error` too, the tool cannot assess disk images on that machine. The report, and
+  the run's standard error, say: "XProtect cannot assess disk images on this machine: a throwaway disk image made on the
+  spot gets the same "Internal Xprotect Error", so the DMG's syspolicy_check was not a test of the release.
+  syspolicy_check on the stapled app (above) and the desk check in docs/release-checklist.md cover it." The run carries
+  on. Above that line the report shows the DMG's findings and the control's, and both JSON files.
+- In every other case the check fails as before: any other finding above Warning on the DMG, alone or beside the
+  internal error (no control is made then); a control that gets no findings, or other findings without the internal
+  error; a control that can't be made; output from either that isn't JSON.
+
+Because the runner cannot check the DMG itself, the [release checklist](release-checklist.md) has a step before
+publishing: download the draft's DMG and run `syspolicy_check distribution` on it on this Mac, expecting no findings.
+
+Every run of the tool keeps its JSON and its standard error in `build/release`: `syspolicy-app.json` and
+`syspolicy-app.err`, `syspolicy-dmg.json` and `syspolicy-dmg.err`, and, when a control was needed,
+`syspolicy-control.json` and `syspolicy-control.err`. The report holds their contents too.
 
 ### What a dry run cannot prove
 
@@ -451,7 +501,8 @@ stored in your login keychain. It needs no exported secret and takes no argument
    `.sha256` file, and `notes.md` (the version's changelog section, both checksums and the two Homebrew commands). It
    prints the two artefacts' absolute paths, one per line, and nothing else on standard output. Everything else goes to
    standard error. Beside them stay `signing-report.txt` (the output of every check), `notary-*.json` (Apple's reply and
-   log for each submission, kept whatever the verdict) and the archive, export and build logs.
+   log for each submission, kept whatever the verdict), `syspolicy-*.json` and `syspolicy-*.err` (`syspolicy_check`'s
+   full output for each file it checked) and the archive, export and build logs.
 4. The files with release names are built and checked in `build/release/work` and moved up only when every check has
    passed, so a run that stops leaves none of them. The script empties `build/release` at the start. It stops with a
    message at the first check that fails.

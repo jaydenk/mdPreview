@@ -318,6 +318,117 @@ expect 0 "Adhoc Signed App" "syspolicy_findings_pass: a Warning alone passes, an
 expect 1 "Notary Ticket Missing" "syspolicy_findings_pass: a Fatal finding fails" syspolicy_findings_pass "$sp_fatal"
 expect 1 "no readable findings" "syspolicy_findings_pass: output that isn't JSON fails" syspolicy_findings_pass "$truncated"
 
+echo "release.sh syspolicy_check on the app and the DMG (syspolicy_check, codesign and make-dmg.sh stubbed):" >&2
+# The shapes syspolicy_check distribution --json printed on 8 December 2026: "Internal Xprotect Error" is what GitHub's
+# hosted runner gave for every disk image, Developer ID or ad hoc; the control here also carries the findings an ad hoc,
+# unnotarised image would.
+sp_internal_finding='{"SyspolicyCheckErrorLevel" : "Fatal", "SyspolicyCheckShortError" : "Internal Xprotect Error", "SyspolicyCheckLongError" : "One or more files in your application triggered an Xprotect error.", "SyspolicyCheckAdvice" : "Please take a sysdiagnose and file a Feedback using Feedback Assistant.app.", "SyspolicyCheckErrorFile" : "/somewhere/image.dmg", "SyspolicyCheckDocumentationLink" : "", "SyspolicyCheckAdditionalInformation" : ""}'
+sp_ticket_finding='{"SyspolicyCheckErrorLevel" : "Fatal", "SyspolicyCheckShortError" : "Notary Ticket Missing", "SyspolicyCheckLongError" : "A Notarization ticket is not stapled to this application.", "SyspolicyCheckAdditionalInformation" : ""}'
+sp_internal=$(canned sp-internal.json "{\"output\": [$sp_internal_finding]}")
+sp_internal_and_ticket=$(canned sp-internal-and-ticket.json "{\"output\": [$sp_internal_finding,$sp_ticket_finding]}")
+sp_control_internal=$(canned sp-control-internal.json "{\"output\": [$sp_ticket_finding,$sp_internal_finding]}")
+sp_scripts="$work/sp-scripts"; sp_tmp="$work/sp-tmp"; sp_calls="$work/sp-calls"; sp_report="$work/sp-report.txt"
+mkdir -p "$sp_scripts" "$sp_tmp"
+# make-dmg.sh replaced by one that records its arguments and writes a file in place of an image (or, with
+# STUB_MAKE_DMG=fail, makes nothing and fails).
+cat >"$sp_scripts/make-dmg.sh" <<'STUB'
+#!/bin/bash
+echo "make-dmg.sh $*" >>"$SP_CALLS"
+[[ "${STUB_MAKE_DMG:-ok}" == ok ]] || { echo "stub make-dmg.sh: no image made" >&2; exit 1; }
+echo "an image of $(ls "$1")" >"$2"
+STUB
+chmod +x "$sp_scripts/make-dmg.sh"
+# syspolicy_check prints the control's JSON for the control image and the target's for anything else, and a line on
+# standard error, as the real one does.
+# shellcheck disable=SC2329 # called by syspolicy_run
+syspolicy_check() {
+  echo "syspolicy_check $*" >>"$sp_calls"
+  echo "syspolicy_check's own messages about $2" >&2
+  case "$2" in
+    */control.dmg) cat "$SP_CONTROL" ;;
+    *) cat "$SP_TARGET" ;;
+  esac
+}
+# shellcheck disable=SC2329 # called to sign the control image ad hoc
+codesign() { echo "codesign $*" >>"$sp_calls"; }
+# sp_run <target JSON> <control JSON> [NAME=value...] <command...>: a check as the release runs it (through report), with
+# the stubs, a clean calls file, report and syspolicy files, and temporary files in a folder of their own.
+sp_run() {
+  local target="$1" control="$2"; shift 2
+  : >"$sp_calls"; : >"$sp_report"; rm -f "$OUT"/syspolicy-*
+  env_call SCRIPTS_DIR="$sp_scripts" TMPDIR="$sp_tmp" REPORT="$sp_report" SP_CALLS="$sp_calls" SP_TARGET="$target" \
+    SP_CONTROL="$control" "$@"
+}
+sp_dmg() { local target="$1" control="$2"; shift 2; sp_run "$target" "$control" "$@" report "DMG: syspolicy_check distribution" dmg_syspolicy_passes "$work/sp-target.dmg"; }
+sp_app() { sp_run "$1" "$sp_clean" report "mdPreview.app: syspolicy_check distribution" syspolicy_passes "$work/sp-app" app; }
+sp_nothing_left() { expect 0 "" "$1: leaves no scratch folder or control image" test -z "$(ls -A "$sp_tmp")"; }
+cannot_assess="XProtect cannot assess disk images on this machine"
+
+expect 0 "no findings" "app check: no findings passes" sp_app "$sp_clean"
+expect 0 "" "app check: keeps syspolicy_check's JSON as syspolicy-app.json" test -s "$OUT/syspolicy-app.json"
+expect 0 "own messages" "app check: keeps its standard error as syspolicy-app.err" cat "$OUT/syspolicy-app.err"
+expect 0 "--json" "app check: asks for JSON" cat "$sp_calls"
+expect 1 "Internal Xprotect Error" "app check: the internal XProtect error fails it" sp_app "$sp_internal"
+expect_absent "app check: never makes a control image" "make-dmg.sh" cat "$sp_calls"
+expect 1 "Notary Ticket Missing" "app check: any other Fatal finding fails it" sp_app "$sp_fatal"
+expect 1 "no readable findings" "app check: output that isn't JSON fails it" sp_app "$truncated"
+sp_nothing_left "app check"
+
+expect 0 "no findings" "DMG check: no findings passes" sp_dmg "$sp_clean" "$sp_control_internal"
+expect_absent "DMG check: no findings makes no control image" "make-dmg.sh" cat "$sp_calls"
+expect_absent "DMG check: no findings says nothing about XProtect" "$cannot_assess" cat "$sp_report"
+
+expect 0 "$cannot_assess" "DMG check: only the internal error, and the control has it too: passes, saying so" \
+  sp_dmg "$sp_internal" "$sp_control_internal"
+expect 0 "$cannot_assess" "DMG check: that line is in the signing report" cat "$sp_report"
+expect 0 "not a test of the release" "DMG check: the report says the DMG's check tested nothing" cat "$sp_report"
+expect 0 "control.dmg --json" "DMG check: the control image is checked the same way" cat "$sp_calls"
+expect 0 "codesign --force --sign - " "DMG check: the control image is signed ad hoc" cat "$sp_calls"
+for kept in syspolicy-dmg.json syspolicy-dmg.err syspolicy-control.json syspolicy-control.err; do
+  expect 0 "" "DMG check: keeps $kept" test -s "$OUT/$kept"
+done
+expect 0 "own messages about $work/sp-target.dmg" "DMG check: the DMG's standard error is in the report" cat "$sp_report"
+expect 0 "One or more files in your application" "DMG check: the DMG's JSON is in the report" cat "$sp_report"
+expect 0 "syspolicy-control.json" "DMG check: the report names the control's kept JSON" cat "$sp_report"
+sp_nothing_left "DMG check with the control used"
+
+expect 1 "the control" "DMG check: only the internal error, but the control has no findings: fails" sp_dmg "$sp_internal" "$sp_clean"
+expect_absent "DMG check: a clean control is not taken as XProtect failing" "$cannot_assess" cat "$sp_report"
+sp_nothing_left "DMG check with a clean control"
+expect 1 "the control" "DMG check: a control with other findings but not the internal error fails" sp_dmg "$sp_internal" "$sp_fatal"
+
+expect 1 "Notary Ticket Missing" "DMG check: the internal error with another Fatal finding fails" \
+  sp_dmg "$sp_internal_and_ticket" "$sp_control_internal"
+expect_absent "DMG check: and makes no control image" "make-dmg.sh" cat "$sp_calls"
+expect_absent "DMG check: and checks no control image" "control.dmg" cat "$sp_calls"
+
+expect 1 "Notary Ticket Missing" "DMG check: another Fatal finding alone fails" sp_dmg "$sp_fatal" "$sp_control_internal"
+expect_absent "DMG check: and makes no control image" "make-dmg.sh" cat "$sp_calls"
+
+expect 1 "couldn't make the control" "DMG check: a control that can't be made fails" \
+  sp_dmg "$sp_internal" "$sp_control_internal" STUB_MAKE_DMG=fail
+expect 0 "no image made" "DMG check: and shows make-dmg.sh's message" cat "$sp_report"
+sp_nothing_left "DMG check with a control that can't be made"
+
+expect 1 "no readable findings" "DMG check: output that isn't JSON fails" sp_dmg "$truncated" "$sp_control_internal"
+expect_absent "DMG check: and makes no control image" "make-dmg.sh" cat "$sp_calls"
+expect 1 "no readable findings" "DMG check: a control whose output isn't JSON fails" sp_dmg "$sp_internal" "$truncated"
+sp_nothing_left "DMG check with a control whose output isn't JSON"
+
+# Once with the real make-dmg.sh (one small image, as the make-dmg.sh tests above make): the control image is made,
+# released and removed, and no image is left attached.
+sp_listed_before=$(hdiutil info | grep -c image-path || true)
+unset -f codesign
+expect 0 "$cannot_assess" "DMG check: with a real control image, passes when it has the internal error too" \
+  sp_dmg "$sp_internal" "$sp_control_internal" SCRIPTS_DIR="$scripts"
+expect 1 "the control" "DMG check: with a real control image, fails when it has no findings" \
+  sp_dmg "$sp_internal" "$sp_clean" SCRIPTS_DIR="$scripts"
+sp_nothing_left "DMG check with a real control image"
+sp_listed_after=$(hdiutil info | grep -c image-path || true)
+expect 0 "" "DMG check: a real control image leaves nothing attached ($sp_listed_before before, $sp_listed_after after)" \
+  test "$sp_listed_before" == "$sp_listed_after"
+unset -f syspolicy_check
+
 echo "release.sh gatekeeper_status (spctl stubbed):" >&2
 # shellcheck disable=SC2329 # called by gatekeeper_status
 spctl() { [[ "$1" == --status ]] || return 2; echo "assessments disabled"; return 1; }

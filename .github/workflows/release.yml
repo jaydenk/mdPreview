@@ -118,11 +118,12 @@ jobs:
             --title "mdPreview $TAG_VERSION" --notes-file build/release/notes.md \
             "$DMG" "$DMG.sha256" "$ARCHIVE" "$ARCHIVE.sha256"
 
-      # A dry run keeps no artefact of the build, only what shows whether it worked: the report of every check and the
-      # notary service's replies and logs. Neither can hold a credential: the report is the output of codesign, spctl,
-      # stapler, syspolicy_check and similar checks on the built files (release.sh's report function), and the logs are
-      # the notary service's JSON about the submissions (hashes, paths inside the archive, issues); notarytool reaches
-      # the service through the keychain profile, so the Apple ID and password are never in either. Also after a failure. The repository is public and any
+      # A dry run keeps no artefact of the build, only what shows whether it worked: the report of every check, the
+      # notary service's replies and logs, and syspolicy_check's JSON and messages. None can hold a credential: the report
+      # is the output of codesign, spctl, stapler, syspolicy_check and similar checks on the built files (release.sh's
+      # report function), the syspolicy files are that tool's findings about the same files (paths, levels, advice), and
+      # the logs are the notary service's JSON about the submissions (hashes, paths inside the archive, issues); notarytool reaches
+      # the service through the keychain profile, so the Apple ID and password are never in any of them. Also after a failure. The repository is public and any
       # signed-in GitHub user can download a workflow artefact, so never the DMG, the archive or the export.
       - name: Keep the signing report and the notary logs
         if: always() && github.event_name == 'workflow_dispatch'
@@ -133,6 +134,8 @@ jobs:
           path: |
             build/release/signing-report.txt
             build/release/notary-*.json
+            build/release/syspolicy-*.json
+            build/release/syspolicy-*.err
           retention-days: 7
 
       # Whatever happened above, after a failure or a cancellation too: nothing signing-related stays on the runner.
