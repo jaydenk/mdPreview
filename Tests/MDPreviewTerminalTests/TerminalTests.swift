@@ -76,6 +76,44 @@ struct TerminalTests {
                 == "\(escape)[?2026h\(escape)[2J\(escape)[Hone\(escape)[K\(escape)[?2026l")
     }
 
+    // MARK: - The window title
+
+    @Test("The title is set only in terminals that push and pop it, never in tmux or with TERM=dumb")
+    func titleSequencesOnlyForTerminalsThatPushAndPop() throws {
+        let iTerm = try #require(TerminalTitle.sequences(forFileName: "plan.md", environment: ["TERM_PROGRAM": "iTerm.app"]))
+        #expect(iTerm.enter == "\u{1B}[22;0t\u{1B}]2;plan.md\u{1B}\\")
+        #expect(iTerm.leave == "\u{1B}[23;0t")
+        #expect(TerminalTitle.sequences(forFileName: "plan.md", environment: ["TERM": "xterm-kitty"]) != nil)
+        for environment: [String: String] in [
+            [:],
+            ["TERM_PROGRAM": "Apple_Terminal"],
+            // Both parse the push and pop but ignore them (Ghostty's `stream_handler.zig` lists
+            // `title_push` and `title_pop` as unimplemented; WezTerm's `terminalstate` drops
+            // `PushWindowTitle` and `PopWindowTitle`), so the file name would outlive the viewer.
+            ["TERM_PROGRAM": "ghostty"],
+            ["TERM_PROGRAM": "WezTerm"],
+            ["TERM_PROGRAM": "iTerm.app", "TMUX": "/tmp/tmux-501/default,1,0"],
+            ["TERM_PROGRAM": "iTerm.app", "TERM": "dumb"],
+            ["TERM": "xterm-kitty", "TMUX": ""],
+        ] {
+            #expect(TerminalTitle.sequences(forFileName: "plan.md", environment: environment) == nil, "\(environment)")
+        }
+    }
+
+    @Test("The title drops control and bidirectional characters and keeps at most 200 characters")
+    func titleDropsControlAndBidiCharacters() {
+        #expect(TerminalTitle.text(forFileName: "a\u{1B}]2;x\u{07}\u{202E}b.md") == "a]2;xb.md")
+        #expect(TerminalTitle.text(forFileName: "\u{200F}\u{9B}c\u{2066}.md\u{2028}") == "c.md")
+        let long = String(repeating: "界", count: 250) + ".md"
+        #expect(TerminalTitle.text(forFileName: long) == String(repeating: "界", count: 200))
+        #expect(TerminalTitle.set("a\u{1B}\\b.md") == "\u{1B}]2;a\\b.md\u{1B}\\")
+    }
+
+    @Test("Setting a new title sends only OSC 2, with no second push")
+    func titleSetIsOSC2Only() {
+        #expect(TerminalTitle.set("notes.md") == "\u{1B}]2;notes.md\u{1B}\\")
+    }
+
     @Test(
         "Colour follows the flag, then NO_COLOR, then CLICOLOR_FORCE, then CLICOLOR, then the terminal",
         arguments: [

@@ -5,7 +5,14 @@ import Foundation
 public enum ColourChoice: Sendable, Equatable { case auto, always, never }
 
 /// Where the document comes from.
-public enum Input: Sendable, Equatable { case file(URL), standardInput }
+public enum Input: Sendable, Equatable {
+    case file(URL)
+    /// Standard input, asked for with `-`. Empty, it is an empty document.
+    case standardInput
+    /// Standard input, read because no file was named and it is not a terminal
+    /// (`cat plan.md | mdpreview`). Empty, it is a usage error: nothing was asked for.
+    case impliedStandardInput
+}
 
 /// What the command line asks the tool to do.
 public enum Command: Sendable, Equatable {
@@ -24,6 +31,9 @@ public struct UsageError: Error, Equatable {
 
 public enum Arguments {
     public static let version = "0.1.0"
+
+    /// The line that follows every usage error on standard error.
+    static let usageHint = "Try 'mdpreview --help' for usage."
 
     private static let widthMessage = "--width needs a whole number of 1 or more"
     private static let colourMessage = "--color must be auto, always or never"
@@ -73,7 +83,7 @@ public enum Arguments {
             }
         }
 
-        if input == nil, !standardInputIsTerminal { input = .standardInput }
+        if input == nil, !standardInputIsTerminal { input = .impliedStandardInput }
         guard let input else { throw UsageError(message: "no file given") }
         return .view(input: input, colour: colour, width: width)
     }
@@ -132,7 +142,8 @@ public enum Arguments {
             "",
             "EXIT STATUS",
             helpRow("0", "Success, also when a pipe's reader stops early"),
-            helpRow("64", "The command line is wrong"),
+            helpRow("64", "The command line is wrong, or names no file"),
+            helpRow("", "and standard input is empty"),
             helpRow("66", "The file or standard input cannot be read"),
             helpRow("70", "No terminal to read keys from"),
             helpRow("74", "The output cannot be written"),

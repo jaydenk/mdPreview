@@ -95,6 +95,8 @@ swift run mdpreview --color=always README.md | less -R
 - The place in each file (top line and focus) is remembered between runs, in `~/Library/Application Support/mdPreview/terminal-positions.json`, or in `terminal-positions.json` inside `MDPREVIEW_STATE_DIR` when that is set. Nothing is remembered for standard input.
 - Colour: see [Colour](#colour) below. Without colour, the viewer still uses bold, dim, italic, underline, strikethrough and reverse. Links are terminal hyperlinks unless `TERM` is `dumb`.
 - Text wraps to the window, or to `--width` columns if that is narrower, and never wider than 100 columns of text. A table too wide to fit keeps its shape and scrolls sideways.
+- In iTerm2 and kitty the window title is the file's name while the viewer is open (control and bidirectional characters removed, at most 200 characters), and the title from before comes back when it closes, is suspended or crashes. Other terminals, tmux, `TERM=dumb` and standard input leave the title alone: the title is set only where the terminal can put the old one back (xterm's title stack, `CSI 22 t` and `CSI 23 t`), which Ghostty and WezTerm ignore and Terminal.app is not known to support.
+- A stop from outside (`kill -TSTP`) is handled like Ctrl-Z: the viewer puts the terminal back before it stops, and takes it again when continued with `fg`.
 
 ### Colour
 
@@ -117,7 +119,7 @@ Rules, table borders, the bars beside quotes and code, list markers, and code co
 ### Errors and exit status
 
 - Success is status 0.
-- A mistake in the command line is reported on standard error with status 64.
+- A mistake in the command line is reported on standard error with status 64. So is naming no file when standard input is empty, as in `mdpreview </dev/null`: `mdpreview: no file given and standard input is empty`. An explicit `-` with empty input shows an empty document.
 - A file that cannot be read is reported on standard error with status 66, before the terminal is touched; nothing is printed to standard output. Closing the reader early, as in `| head -1`, ends quietly with status 0.
 - With output to a terminal but no controlling terminal to read keys from, `mdpreview: no terminal available` and status 70.
 - Printed output that cannot be written, `mdpreview: cannot write output` and status 74.

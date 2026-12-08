@@ -246,6 +246,83 @@ struct ViewerTests {
         #expect(pty.isInCanonicalEchoMode)
     }
 
+    @Test("Where the terminal can put the title back, the file name is the window title until quitting")
+    func windowTitle() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let pty = try workspace.open([file.path], environment: ["TERM_PROGRAM": "iTerm.app"])
+        try await pty.waitForScreen("the status bar") { $0.statusBar.contains("plan.md") }
+        let opened = pty.outputSoFar
+        let push = "\u{1B}[22;0t\u{1B}]2;plan.md\u{1B}\\"
+        let pushAt = try #require(opened.range(of: push), "the title should be pushed and set")
+        #expect(opened.range(of: alternateScreenOn)!.upperBound <= pushAt.lowerBound)
+        try await pty.quit()
+        let output = pty.outputSoFar
+        #expect(output.components(separatedBy: "\u{1B}[23;0t").count == 2, "the title should be popped once")
+        #expect(output.range(of: "\u{1B}[23;0t")!.lowerBound > output.range(of: "\u{1B}[?2026l", options: .backwards)!.lowerBound)
+    }
+
+    @Test("Standard input, or a terminal that cannot put the title back, sets no title")
+    func windowTitleNotSet() async throws {
+        let workspace = try Workspace()
+        let input = try workspace.write("input.md", shopping)
+        for (arguments, environment, standardInput) in [
+            (["-"], ["TERM_PROGRAM": "iTerm.app"], input as URL?),
+            ([input.path], ["TERM_PROGRAM": "Apple_Terminal"], nil),
+        ] {
+            let pty = try workspace.open(arguments, environment: environment, standardInput: standardInput)
+            try await pty.waitForScreen("the document") { $0.row(containing: "Shopping") != nil }
+            try await pty.quit()
+            #expect(!pty.outputSoFar.contains("\u{1B}]2;"), "\(arguments)")
+            #expect(!pty.outputSoFar.contains("\u{1B}[22;"), "\(arguments)")
+        }
+    }
+
+    @Test("An outside SIGTSTP leaves the alternate screen before stopping, and SIGCONT takes it again")
+    func outsideStop() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        // Under a job-control shell, so the stop is not discarded as it would be in the orphaned
+        // process group of a direct child (see TerminalTests' `suspendWhenOrphaned`).
+        let pty = try PseudoTerminal(
+            arguments: [file.path], columns: 80, rows: 24,
+            environment: workspace.environment.merging(["TERM_PROGRAM": "iTerm.app"]) { _, new in new },
+            underJobControlShell: true)
+        try await pty.waitForScreen("the document") { $0.statusBar.contains("plan.md") }
+        let job = pty.foregroundProcessGroup
+        #expect(job != pty.processID, "mdpreview should run as its own foreground job")
+
+        var offset = pty.offset
+        #expect(pty.sendSignal(SIGTSTP, toProcess: job))
+        _ = try await pty.waitForOutput(containing: "\u{1B}[?1049l", afterOffset: offset, timeout: timeout)
+        try await pty.waitForStop(of: job, timeout: timeout)
+
+        // `fg` sends SIGCONT and gives the job the terminal back (a bare SIGCONT would leave the
+        // job in the background, where taking the terminal stops it again with SIGTTOU).
+        offset = pty.offset
+        try pty.send("fg\r")
+        _ = try await pty.waitForOutput(containing: alternateScreenOn, afterOffset: offset, timeout: timeout)
+        try await pty.waitForScreen(after: offset, "the document again") { $0.statusBar.contains("plan.md") }
+
+        // Still running, and not stopped again by its own stop's signal: a key still works.
+        offset = pty.offset
+        try pty.send("?")
+        try await pty.waitForScreen(after: offset, "the keys box") { $0.row(containing: "Show or close this help") != nil }
+
+        let quitAt = pty.offset
+        try pty.send("qq")
+        _ = try await pty.waitForOutput(containing: PseudoTerminal.shellPrompt, afterOffset: quitAt, timeout: timeout)
+        try await pty.waitForProcessToEnd(job, timeout: timeout)
+        #expect(pty.isInCanonicalEchoMode)
+        try pty.send("exit\r")  // The shell exits with the job's status.
+        #expect(try await pty.waitForExit(timeout: timeout) == 0)
+        // The title was saved and put back once for each time the terminal was held: taking it
+        // again after the stop must not save the viewer's own title over the one from before.
+        let output = pty.outputSoFar
+        #expect(output.components(separatedBy: TerminalTitle.push).count == 3, "two pushes")
+        #expect(output.components(separatedBy: TerminalTitle.pop).count == 3, "two pops")
+    }
+
     // MARK: Ticking
 
     @Test("Tab, Tab, Space ticks the first task by one byte; Space again unticks it")
@@ -722,6 +799,14 @@ struct ViewerTests {
             $0.row(containing: "Shopping") != nil && $0.statusBar.contains("standard input")
                 && $0.statusBar.contains("read-only")
         }
+        try await pty.quit()
+    }
+
+    @Test("An explicit - with empty standard input shows an empty document")
+    func explicitEmptyStandardInput() async throws {
+        let workspace = try Workspace()
+        let pty = try workspace.open(["-"], standardInput: URL(fileURLWithPath: "/dev/null"))
+        try await pty.waitForScreen("the empty document") { $0.statusBar.contains("standard input") }
         try await pty.quit()
     }
 

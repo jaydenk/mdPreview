@@ -48,7 +48,6 @@ func typedPath(for url: URL, in arguments: [String]) -> String {
 }
 
 private let defaultWidth = 80
-private let failureStatus: Int32 = 66
 
 /// Renders the document for standard output that is not a terminal.
 ///
@@ -60,7 +59,8 @@ private let failureStatus: Int32 = 66
 /// - Without colour the text is plain, so struck-through text keeps its `~~` marks.
 /// - A table too wide for the width is printed whole, so a line can exceed `width`.
 ///
-/// On failure the output is empty, the status is 66 and `error` holds the message for standard error.
+/// On failure the output is empty, the status is the failure's (66, or 64 for empty implied
+/// standard input) and `error` holds the message for standard error.
 func renderPlain(
     input: Input, colour: ColourChoice, width: Int?, environment: [String: String], standardInput: FileHandle,
     typedPath: String? = nil
@@ -68,7 +68,7 @@ func renderPlain(
     let document: Document
     switch openInput(input, standardInput: standardInput, typedPath: typedPath) {
     case .success(let opened): document = opened.document
-    case .failure(let failure): return ("", failureStatus, failure.message)
+    case .failure(let failure): return ("", failure.status, failure.message)
     }
 
     let usesColour = ColourPolicy.usesColour(colour, environment: environment, outputIsTerminal: false)
@@ -118,13 +118,18 @@ struct OpenedInput: Sendable {
     var identity: FileIdentity?
 }
 
-/// Why the input could not be read, worded for standard error.
+/// Why the input could not be read, worded for standard error, and the exit status for it.
 struct InputFailure: Error {
     var message: String
+    /// 66 (`EX_NOINPUT`) when the input cannot be read; 64 (`EX_USAGE`) when nothing was asked for.
+    var status: Int32 = 66
 }
 
 /// Reads and parses the input. A file error names the path as typed (`typedPath`, else the URL's
-/// relative path); standard input is read to its end, up to the document limit.
+/// relative path); standard input is read to its end, up to the document limit. Standard input
+/// read only because no file was named (`.impliedStandardInput`) must not be empty: that is
+/// `mdpreview </dev/null`, a command line that asks for nothing, so it is a usage error. Asked
+/// for with `-`, empty input is an empty document.
 func openInput(_ input: Input, standardInput: FileHandle, typedPath: String? = nil) -> Result<OpenedInput, InputFailure> {
     switch input {
     case .file(let url):
@@ -142,8 +147,11 @@ func openInput(_ input: Input, standardInput: FileHandle, typedPath: String? = n
             }
             return .failure(InputFailure(message: "mdpreview: \(reason): \(shown)"))
         }
-    case .standardInput:
+    case .standardInput, .impliedStandardInput:
         switch readCapped(standardInput) {
+        case .data(let bytes) where bytes.isEmpty && input == .impliedStandardInput:
+            return .failure(InputFailure(
+                message: "mdpreview: no file given and standard input is empty\n\(Arguments.usageHint)", status: 64))
         case .data(let bytes): return .success(OpenedInput(document: MarkdownParser.parse(bytes)))
         case .tooLarge: return .failure(InputFailure(message: "mdpreview: input is larger than 16 MiB"))
         case .failed: return .failure(InputFailure(message: "mdpreview: cannot read input"))

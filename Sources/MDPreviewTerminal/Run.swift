@@ -17,7 +17,7 @@ public func run(arguments: [String]) async -> Int32 {
     do {
         command = try Arguments.parse(arguments, standardInputIsTerminal: isatty(STDIN_FILENO) != 0)
     } catch {
-        write("mdpreview: \(error.message)\nTry 'mdpreview --help' for usage.\n", to: .standardError)
+        write("mdpreview: \(error.message)\n\(Arguments.usageHint)\n", to: .standardError)
         return 64
     }
 
@@ -49,7 +49,8 @@ public func run(arguments: [String]) async -> Int32 {
 }
 
 /// The full-screen viewer, for standard output that is a terminal. The document is read first, so
-/// a file that cannot be opened is reported (status 66) before the terminal is touched.
+/// a file that cannot be opened (status 66), or empty implied standard input (status 64), is
+/// reported before the terminal is touched.
 @MainActor
 private func runViewer(input: Input, colour: ColourChoice, width: Int?, typedPath: String?) async -> Int32 {
     let opened: OpenedInput
@@ -57,9 +58,13 @@ private func runViewer(input: Input, colour: ColourChoice, width: Int?, typedPat
     case .success(let result): opened = result
     case .failure(let failure):
         write(failure.message + "\n", to: .standardError)
-        return 66
+        return failure.status
     }
-    guard let terminal = Terminal() else {
+    // Only a file sets the window title; standard input has no name worth showing there.
+    let title = opened.file.flatMap {
+        TerminalTitle.sequences(forFileName: $0.lastPathComponent, environment: ProcessInfo.processInfo.environment)
+    }
+    guard let terminal = Terminal(titleSequences: title) else {
         write("mdpreview: no terminal available\n", to: .standardError)
         return 70
     }

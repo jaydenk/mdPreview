@@ -90,14 +90,38 @@ struct ArgumentsTests {
 
     @Test func noFileWithPipedStandardInputReadsIt() throws {
         #expect(try Arguments.parse([], standardInputIsTerminal: false)
-                == .view(input: .standardInput, colour: .auto, width: nil))
+                == .view(input: .impliedStandardInput, colour: .auto, width: nil))
         #expect(try Arguments.parse(["--width", "40", "--"], standardInputIsTerminal: false)
-                == .view(input: .standardInput, colour: .auto, width: 40))
+                == .view(input: .impliedStandardInput, colour: .auto, width: 40))
         // A file named, or `-`, means what it always does.
         #expect(try Arguments.parse(["a.md"], standardInputIsTerminal: false)
                 == .view(input: .file(URL(fileURLWithPath: "a.md")), colour: .auto, width: nil))
         #expect(try Arguments.parse(["-"], standardInputIsTerminal: false)
                 == .view(input: .standardInput, colour: .auto, width: nil))
+    }
+
+    @Test("With no file named, empty standard input is a usage error, in the viewer and in printed output")
+    func impliedEmptyStandardInputIsAUsageError() async throws {
+        let message = "mdpreview: no file given and standard input is empty"
+        // Output to a terminal: the viewer would open. `mdpreview </dev/null`.
+        let pty = try PseudoTerminal(
+            arguments: [], columns: 80, rows: 24, standardInput: URL(fileURLWithPath: "/dev/null"))
+        #expect(try await pty.waitForTermination(timeout: .seconds(10)) == .exited(64))
+        #expect(pty.outputSoFar.contains(message))
+        #expect(!pty.outputSoFar.contains("\u{1B}[?1049h"), "the terminal should not be touched")
+        // Output not a terminal: the document would be printed.
+        let (termination, standardError) = try await PseudoTerminal.runWithoutTerminal(
+            arguments: [], timeout: .seconds(10))
+        #expect(termination == .exited(64))
+        #expect(standardError == message + "\nTry 'mdpreview --help' for usage.\n")
+    }
+
+    @Test("An explicit - with empty standard input is an empty document, not an error")
+    func explicitEmptyStandardInputIsAnEmptyDocument() async throws {
+        let (termination, standardError) = try await PseudoTerminal.runWithoutTerminal(
+            arguments: ["-"], timeout: .seconds(10))
+        #expect(termination == .exited(0))
+        #expect(standardError.isEmpty)
     }
 
     @Test func tooManyFiles() {

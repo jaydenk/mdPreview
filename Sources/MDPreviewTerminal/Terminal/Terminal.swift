@@ -13,13 +13,14 @@ import Foundation
 /// ignore the mode.
 /// `CSI ? 2026 h/l` is not in ctlseqs: it is the synchronised-output extension (begin and end
 /// synchronised update), which terminfo describes with the `Sync` capability; terminals without
-/// it ignore the unknown private mode.
+/// it ignore the unknown private mode. The window title sequences are `TerminalTitle`'s.
 ///
 /// One per process: the restore record used by the crash handler is process-wide.
 @MainActor
 final class Terminal {
     nonisolated static let enterSequence = "\u{1B}[?1049h\u{1B}[?25l\u{1B}[?7l\u{1B}[?2004h"
-    /// Also the bytes the crash handler writes (prepared in `init`, before it is installed).
+    /// Also the bytes the crash handler writes (prepared in `init`, before it is installed),
+    /// followed there by the title's restore when the title is set.
     nonisolated static let leaveSequence =
         "\u{1B}[?2004l\u{1B}[?1000l\u{1B}[?1006l\u{1B}[0m\u{1B}[?7h\u{1B}[?25h\u{1B}[?1049l"
     nonisolated static let mouseOnSequence = "\u{1B}[?1000h\u{1B}[?1006h"
@@ -44,6 +45,15 @@ final class Terminal {
     private var readSource: DispatchSourceRead?
     /// True while the read source is suspended because the terminal is not taken.
     private var readsPaused = false
+    /// What sets the window title on taking the terminal (`TerminalTitle.set`), or nil when the
+    /// title is not set. The restore (`TerminalTitle.pop`) is in the leave bytes, so every leave,
+    /// crash included, puts the old title back.
+    private var titleSetSequence: String?
+    /// Whether the old title is saved on the terminal's title stack (`TerminalTitle.push`) and
+    /// not yet restored. Taking the terminal again without leaving it (after a stop from outside,
+    /// or the second take that follows SIGCONT after `suspend`) must not save it again: the one
+    /// restore would then bring back the viewer's own title.
+    private var titleSaved = false
     private var onKey: (@MainActor (Key) -> Void)?
     private var onResize: (@MainActor () -> Void)?
 
@@ -68,7 +78,10 @@ final class Terminal {
 
     /// Opens /dev/tty for input and output (so piped standard input still leaves the keyboard
     /// usable). Nil when there is no controlling terminal.
-    init?() {
+    ///
+    /// `titleSequences` (from `TerminalTitle.sequences`) set the window title while the terminal
+    /// is taken and put it back when it is left; nil leaves the title alone.
+    init?(titleSequences: (enter: String, leave: String)? = nil) {
         let descriptor = open("/dev/tty", O_RDWR | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }
         var original = termios()
@@ -81,7 +94,14 @@ final class Terminal {
         self.supportsColour = ColourPolicy.usesColour(
             .auto, environment: ProcessInfo.processInfo.environment, outputIsTerminal: true)
 
-        TerminalRestore.prepare(descriptor: descriptor, settings: original, leaveBytes: Array(Self.leaveSequence.utf8))
+        // `TerminalTitle.sequences` gives the save and the set together; they are written apart.
+        self.titleSetSequence = titleSequences.map { sequences in
+            sequences.enter.hasPrefix(TerminalTitle.push)
+                ? String(sequences.enter.dropFirst(TerminalTitle.push.count)) : sequences.enter
+        }
+
+        let leave = Self.leaveSequence + (titleSequences?.leave ?? "")
+        TerminalRestore.prepare(descriptor: descriptor, settings: original, leaveBytes: Array(leave.utf8))
         TerminalRestore.installCrashHandlers()
         TerminalRestore.ignoreBrokenPipes()
         // Taking the terminal from the background must stop the process with SIGTTOU, so make
@@ -106,6 +126,13 @@ final class Terminal {
             guard let self, entered else { return }
             taken = false
             takeTerminal()
+        }
+        // A stop from outside (`kill -TSTP`) would otherwise stop the process with the alternate
+        // screen up and the terminal raw. Caught, it stops the way Ctrl-Z does: leave, stop, take
+        // the terminal again on continue. Ctrl-Z itself is a key here (raw mode turns off ISIG).
+        signals.observe(SIGTSTP, catching: .recordingStop) { [weak self] in
+            guard SignalSources.takeStopRequest(), let self else { return }
+            suspend()
         }
     }
 
@@ -144,6 +171,7 @@ final class Terminal {
         guard entered else { return }
         entered = false
         taken = false
+        titleSaved = false  // The restore below pops it.
         pauseReads()
         TerminalRestore.restoreIfActive()
     }
@@ -195,14 +223,37 @@ final class Terminal {
 
     /// Leave, stop the process as Ctrl-Z would, and re-enter on continue.
     func suspend() {
+        // Ctrl-Z makes the terminal send SIGTSTP to the foreground process group, so do the same,
+        // with SIGTSTP at its default action so that it stops the process rather than being
+        // caught. The process stops inside `kill` and carries on from here when continued. In an
+        // orphaned process group (no job-control shell that could resume it) the kernel discards
+        // the signal, as it would Ctrl-Z, and this returns at once.
+        whileReleased { kill(0, SIGTSTP) }
+    }
+
+    /// Leaves the terminal, runs `body` with `SIGTSTP` at its default action, and takes the
+    /// terminal again if it was entered. `suspend` stops the process in `body`; a program run in
+    /// the terminal goes there too, so that Ctrl-Z in it stops this process with it, as a shell's
+    /// job would, rather than leaving a caught `SIGTSTP` to stop the viewer once it has come back.
+    /// A caught `SIGTSTP` whose source has not run is dropped before the terminal is taken again:
+    /// the process has just been given back the terminal, which is what that stop would end with.
+    func whileReleased(_ body: () -> Void) {
         let wasEntered = entered
         leave()
-        // Ctrl-Z makes the terminal send SIGTSTP to the foreground process group, so do the same.
-        // The process stops inside `kill` and carries on from here when continued. In an orphaned
-        // process group (no job-control shell that could resume it) the kernel discards the
-        // signal, as it would Ctrl-Z, and this returns at once.
-        kill(0, SIGTSTP)
+        SignalSources.withDefaultAction(for: SIGTSTP) {
+            body()
+            SignalSources.discardStopRequest()
+        }
         if wasEntered { enter() }
+    }
+
+    /// Shows `fileName` as the window title, for a new file shown in place. Sends only `OSC 2`:
+    /// the title saved on entering stays on the terminal's stack, and the one restore in the leave
+    /// bytes puts it back. Does nothing where the title is not set (`init`'s `titleSequences`).
+    func setTitle(_ fileName: String) {
+        guard titleSetSequence != nil else { return }
+        titleSetSequence = TerminalTitle.set(fileName)
+        if ownsTerminal { write(TerminalTitle.set(fileName)) }
     }
 
     // MARK: - Pure pieces
@@ -234,8 +285,8 @@ final class Terminal {
 
     // MARK: - Private
 
-    /// Sets raw mode, writes the enter sequences (and mouse reporting if it was on), resumes
-    /// reading keys and redraws.
+    /// Sets raw mode, writes the enter sequences (the title's too, and mouse reporting if it was
+    /// on), resumes reading keys and redraws.
     ///
     /// The raw-mode `tcsetattr` does the waiting for the foreground (termios(4), "Terminal Access
     /// Control"): from a background process group, with SIGTTOU at its default action and not
@@ -269,7 +320,12 @@ final class Terminal {
             terminalGone()
         }
         taken = true
-        write(Self.enterSequence + (mouseReporting ? Self.mouseOnSequence : ""))
+        var title = ""
+        if let titleSetSequence {
+            title = (titleSaved ? "" : TerminalTitle.push) + titleSetSequence
+            titleSaved = true
+        }
+        write(Self.enterSequence + title + (mouseReporting ? Self.mouseOnSequence : ""))
         if readsPaused {
             readsPaused = false
             readSource?.resume()

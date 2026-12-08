@@ -178,6 +178,16 @@ private func recordTerminationSignal(_ signal: Int32) {
     terminationSignalFlag = 1
 }
 
+/// Set by `recordStopRequest` when `SIGTSTP` is caught; taken (read and cleared) on the main
+/// thread by `SignalSources.takeStopRequest`. Statically initialised and without exclusivity
+/// checks, like `terminationSignalFlag`.
+@exclusivity(unchecked) nonisolated(unsafe) private var stopRequestFlag: Int32 = 0
+
+/// Catches `SIGTSTP` for its dispatch source and records that a stop was asked for.
+private func recordStopRequest(_ signal: Int32) {
+    stopRequestFlag = 1
+}
+
 /// How `SignalSources.observe` replaces a signal's disposition before observing it.
 enum SignalCatching {
     /// Leave the disposition alone (for signals that do not terminate by default).
@@ -187,6 +197,8 @@ enum SignalCatching {
     case interrupting
     /// As `.interrupting`, and record the arrival for `SignalSources.terminationSignalArrived`.
     case recordingTermination
+    /// As `.interrupting`, and record the arrival for `SignalSources.takeStopRequest`.
+    case recordingStop
 }
 
 /// Lets a dispatch source observe a signal that would otherwise terminate the process, and keeps
@@ -208,15 +220,44 @@ final class SignalSources {
         terminationSignalFlag != 0
     }
 
+    /// Whether `SIGTSTP` has been caught since the last call; clears the record.
+    ///
+    /// A signal source counts every attempt to deliver its signal, also one made while the signal
+    /// is at its default action (kqueue(2), `EVFILT_SIGNAL`), which for `SIGTSTP` has already
+    /// stopped the process: `Terminal`'s own stop, or Ctrl-Z in a program it runs. Only a `SIGTSTP`
+    /// that the handler caught asks for a stop, so the source acts only when this is true. The
+    /// handler runs before the source's event: xnu delivers a signal sent to the process to the
+    /// first thread that does not block it, the main thread, on whose queue the source runs.
+    static func takeStopRequest() -> Bool {
+        defer { stopRequestFlag = 0 }
+        return stopRequestFlag != 0
+    }
+
+    /// Forgets a caught `SIGTSTP` whose source has not run yet.
+    static func discardStopRequest() {
+        stopRequestFlag = 0
+    }
+
+    /// Runs `body` with `signal` at its default action, then puts back the disposition it had.
+    static func withDefaultAction(for signal: Int32, _ body: () -> Void) {
+        var defaultAction = sigaction()
+        defaultAction.__sigaction_u.__sa_handler = nil  // SIG_DFL, `(void (*)(int))0` in <sys/signal.h>.
+        sigemptyset(&defaultAction.sa_mask)
+        var previous = sigaction()
+        _ = sigaction(signal, &defaultAction, &previous)
+        body()
+        _ = sigaction(signal, &previous, nil)
+    }
+
     /// Calls `handler` on the main actor each time `signal` arrives, after replacing the signal's
     /// disposition as `catching` says (a signal that terminates by default must be caught).
     func observe(_ signal: Int32, catching: SignalCatching = .none, handler: @escaping @MainActor () -> Void) {
         if catching != .none {
             var action = sigaction()
-            if catching == .recordingTermination {
-                action.__sigaction_u.__sa_handler = recordTerminationSignal
-            } else {
-                action.__sigaction_u.__sa_handler = catchSignalForDispatch
+            switch catching {
+            case .recordingTermination: action.__sigaction_u.__sa_handler = recordTerminationSignal
+            case .recordingStop: action.__sigaction_u.__sa_handler = recordStopRequest
+            case .interrupting, .none: action.__sigaction_u.__sa_handler = catchSignalForDispatch
             }
             action.sa_flags = 0  // No SA_RESTART: see `Terminal.takeTerminal`.
             sigemptyset(&action.sa_mask)

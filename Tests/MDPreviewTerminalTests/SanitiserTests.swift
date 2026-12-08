@@ -42,8 +42,10 @@ struct SanitiserTests {
         #expect(Sanitiser.clean("a\u{2028}b\u{2029}c") == "a b c")
     }
 
-    @Test func bidirectionalControlsAreRemoved() {
-        let controls: [UInt32] = [0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069]
+    @Test func bidirectionalControlsAndMarksAreRemoved() {
+        let controls: [UInt32] = [
+            0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0x200E, 0x200F,
+        ]
         for value in controls {
             let scalar = Unicode.Scalar(value)!
             #expect(Sanitiser.clean("x\(Character(scalar))y") == "xy", "U+\(String(value, radix: 16))")
@@ -93,6 +95,7 @@ struct SanitiserTests {
         "https://example.com/\u{2029}",
         "https://example.com/\u{202E}",
         "https://example.com/\u{2066}",
+        "https://example.com/\u{200F}",
         "",
     ])
     func unsafeDestinationIsRejected(_ destination: String) {

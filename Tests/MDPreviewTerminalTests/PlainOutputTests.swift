@@ -163,6 +163,20 @@ struct PlainOutputTests {
         #expect(result.output.contains("Hi"))
     }
 
+    @Test func emptyStandardInputIsAUsageErrorOnlyWhenImplied() async throws {
+        let implied = await render(.impliedStandardInput, standardInput: FileHandle(forReadingAtPath: "/dev/null")!)
+        #expect(implied.status == 64)
+        #expect(implied.output.isEmpty)
+        #expect(implied.error == "mdpreview: no file given and standard input is empty\nTry 'mdpreview --help' for usage.")
+        let asked = await render(.standardInput, standardInput: FileHandle(forReadingAtPath: "/dev/null")!)
+        #expect(asked.status == 0)
+        #expect(asked.error == nil)
+        let pipe = Pipe()
+        pipe.fileHandleForWriting.write(Data("# Hi".utf8))
+        try pipe.fileHandleForWriting.close()
+        #expect(await render(.impliedStandardInput, standardInput: pipe.fileHandleForReading).status == 0)
+    }
+
     @Test func standardInputOverTheLimitIsRefused() async throws {
         let scratch = try Scratch()
         let url = try scratch.file("big", Data())
