@@ -552,6 +552,22 @@ public final class DocumentPage: NSObject, PageSink {
         call("mdp.scrollToHeading(index)", ["index": index])
     }
 
+    /// Remembers the top-left of what is shown and stops scroll reports, before the app changes the
+    /// magnification (printing). Sent ahead of the change, which follows it on the same connection,
+    /// so the place is read before the change moves it. Only for a ready page: a queued call would
+    /// arrive after the change.
+    func holdPlace() {
+        guard isReady else { return }
+        call("mdp.holdPlace()", [:])
+    }
+
+    /// Scrolls back to the place `holdPlace()` remembered, and reports scrolls again after the
+    /// round trip's own. Sent after the magnification is given back, so it lands after that change.
+    func releasePlace() {
+        guard isReady else { return }
+        call("mdp.releasePlace()", [:])
+    }
+
     public func setTheme(id: String, revision: String) {
         call("mdp.setTheme(id, revision)", ["id": id, "revision": revision])
     }

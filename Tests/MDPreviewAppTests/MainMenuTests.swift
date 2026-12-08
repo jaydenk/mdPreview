@@ -804,3 +804,156 @@ extension MenuCommandTests {
         }
     }
 }
+
+// MARK: - Printing a magnified page
+
+/// Printing puts a magnified page at normal size and back. These check that the round trip leaves
+/// the reader where they were: the same visible origin (not one WebKit clamped on the way, as it
+/// does near the top of a document or after magnifying off centre), the same saved place, and no
+/// scroll report from the round trip reaching the session.
+@MainActor @Suite struct MagnifiedPrintingTests {
+    static let document = (0..<6).map { section in
+        "# Section \(section)\n\n" + (0..<40).map { "Paragraph \(section).\($0) with enough words to fill a line or so." }
+            .joined(separator: "\n\n")
+    }.joined(separator: "\n\n") + "\n"
+
+    /// The top-left of what is shown, in page coordinates.
+    static func origin(_ controller: DocumentWindowController) async throws -> CGPoint {
+        let values = try await controller.page.evaluateForTesting(
+            "return [visualViewport.pageLeft, visualViewport.pageTop]") as? [Double]
+        return CGPoint(x: values?.first ?? .nan, y: values?.last ?? .nan)
+    }
+
+    /// One device pixel in page coordinates: scroll positions are kept in whole device pixels.
+    static func devicePixel(_ controller: DocumentWindowController) -> CGFloat {
+        1 / (controller.page.webView.magnification * (controller.window?.backingScaleFactor ?? 2))
+    }
+
+    /// A window magnified to 2 near the top-left of a long document (as after smart zoom on a
+    /// left-hand paragraph near the top): a magnification about the centre and back would be clamped.
+    /// Returns the scroll reports that reach the session from then on.
+    static func magnifiedNearTheTopLeft(_ controller: DocumentWindowController, fixture: WindowFixture)
+        async throws -> ScrollLog
+    {
+        #expect(await showOffScreen(controller))
+        controller.page.webView.setMagnification(2, centeredAt: .zero)
+        _ = try await controller.page.evaluateForTesting("scrollTo(40, 60); return scrollY")
+        let file = fixture.file
+        #expect(await eventually { fixture.services.positions.position(for: file) != nil })
+        // Let the reports from setting up settle and be saved.
+        try await Task.sleep(for: .milliseconds(1_200))
+        controller.savePositionNow()
+        let log = ScrollLog()
+        let forward = controller.page.onMessage
+        controller.page.onMessage = { message in
+            if case .scroll(let position, _) = message { log.positions.append(position) }
+            forward?(message)
+        }
+        return log
+    }
+
+    /// Runs the main run loop briefly (synchronously: `RunLoop.run` is not for async code).
+    static func runMainRunLoop(for seconds: TimeInterval) {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
+    }
+
+    @MainActor final class ScrollLog {
+        var positions: [SavedPosition] = []
+    }
+
+    /// Checks the window is back where it was: magnification, origin, saved place and heading, and
+    /// that any scroll report since names that same place.
+    static func expectUnmoved(_ controller: DocumentWindowController, fixture: WindowFixture, log: ScrollLog,
+                              origin before: CGPoint, saved: SavedPosition?, heading: Int?) async throws
+    {
+        // WebKit ends printing from a timer on the main run loop, which the test runner does not run
+        // (the app does); run it here, as the app would. Reports from the round trip, if any were
+        // sent, have arrived by the end.
+        for _ in 0..<8 {
+            runMainRunLoop(for: 0.05)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(controller.page.webView.magnification == 2)
+        let after = try await origin(controller)
+        let pixel = devicePixel(controller)
+        #expect(abs(after.x - before.x) <= pixel && abs(after.y - before.y) <= pixel,
+                "origin was \(before), now \(after)")
+        controller.savePositionNow()
+        #expect(fixture.services.positions.position(for: fixture.file) == saved)
+        #expect(controller.session.currentHeading == heading)
+        #expect(log.positions.allSatisfy { $0 == saved }, "reports \(log.positions), saved \(String(describing: saved))")
+        #expect(controller.page.webView.allowsMagnification)
+    }
+
+    @Test func exportKeepsTheReadersPlace() async throws {
+        let fixture = try WindowFixture(Self.document)
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        let log = try await Self.magnifiedNearTheTopLeft(controller, fixture: fixture)
+        let before = try await Self.origin(controller)
+        let saved = fixture.services.positions.position(for: fixture.file)
+        let heading = controller.session.currentHeading
+
+        var result: Bool?
+        controller.exportPDF(to: fixture.folder.appending(path: "out.pdf")) { result = $0 }
+        // No pinch can change the page while it prints, nor Actual Size.
+        #expect(!controller.page.webView.allowsMagnification)
+        let actual = NSMenuItem(title: "Actual Size", action: #selector(AppDelegate.actualSize(_:)), keyEquivalent: "0")
+        #expect(!controller.validateMenuItem(actual))
+        #expect(await eventually { result != nil })
+        #expect(result == true)
+        try await Self.expectUnmoved(controller, fixture: fixture, log: log, origin: before, saved: saved,
+                                     heading: heading)
+    }
+
+    /// A print cancelled in its panel, or one that fails, ends as any print does: AppKit calls
+    /// `printOperationDidRun` (with `success` false) and the round trip is finished there. No test
+    /// may show the print panel, nor make a print fail: AppKit then shows an app-modal alert, which
+    /// would appear on screen and block other tests' menu actions. So the round trip is run directly.
+    @Test func aCancelledOrFailedPrintKeepsTheReadersPlace() async throws {
+        let fixture = try WindowFixture(Self.document)
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        let log = try await Self.magnifiedNearTheTopLeft(controller, fixture: fixture)
+        let before = try await Self.origin(controller)
+        let saved = fixture.services.positions.position(for: fixture.file)
+        let heading = controller.session.currentHeading
+
+        controller.prepareForPrinting()
+        #expect(controller.page.webView.magnification == 1)
+        #expect(!controller.page.webView.allowsMagnification)
+        try await Task.sleep(for: .milliseconds(500))
+        controller.finishPrinting()
+        try await Self.expectUnmoved(controller, fixture: fixture, log: log, origin: before, saved: saved,
+                                     heading: heading)
+    }
+
+    /// WebKit leaves its print layout (the paper's width, where the reader's place may not exist)
+    /// from a timer on the run loop, which can fire after printing is reported done. Until the page
+    /// has left it (`afterprint`), the place is not scrolled back to and nothing is reported. The
+    /// page's own print events stand in for WebKit's here (DOM events only; nothing is printed).
+    @Test func thePlaceReturnsOnlyOncePrintingHasEnded() async throws {
+        let fixture = try WindowFixture(Self.document)
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        let log = try await Self.magnifiedNearTheTopLeft(controller, fixture: fixture)
+        let before = try await Self.origin(controller)
+        let saved = fixture.services.positions.position(for: fixture.file)
+        let heading = controller.session.currentHeading
+
+        controller.prepareForPrinting()
+        _ = try await controller.page.evaluateForTesting("dispatchEvent(new Event('beforeprint'))")
+        controller.finishPrinting()
+        try await Task.sleep(for: .milliseconds(400))
+        let waiting = try await Self.origin(controller)
+        #expect(waiting != before, "scrolled back before printing ended: \(waiting)")
+        #expect(log.positions.isEmpty, "reported \(log.positions)")
+
+        _ = try await controller.page.evaluateForTesting("dispatchEvent(new Event('afterprint'))")
+        try await Self.expectUnmoved(controller, fixture: fixture, log: log, origin: before, saved: saved,
+                                     heading: heading)
+    }
+}
