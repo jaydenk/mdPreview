@@ -60,6 +60,7 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 
 - [ ] With one document open, choose Window > Merge All Windows after opening a second → both show as tabs in one window, and each tab shows its own document.
 - [ ] Scroll `long.md` partway down, tick one task, then quit with Command-Q and open the app again → the windows come back (same tabs, same sizes and places), the document is at the same place, and the tick is still there.
+- [ ] Magnify a document by pinching, then quit with Command-Q and open the app again → the window comes back at normal size (magnification is not kept). Close a magnified window and open the file again → it opens at normal size.
 - [ ] Close a window by its red button after scrolling a document, then open the file again → it opens at the place you left.
 - [ ] Scroll a document to the very top (Command-Up), close it, and open it again → it reopens at the very top, not a few lines down.
 - [ ] Make a window small, then open another document → the new window is a sensible size and is not placed off the screen.
@@ -131,6 +132,14 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Select some text, scroll far away, and press Command-J (Edit > Find > Jump to Selection) → the selection comes back into view, in the middle of the window.
 - [ ] Copy a word in another app, click in the Find field, and choose Edit > Paste → the word is pasted into the field. Edit > Cut also works in the field.
 - [ ] Press Command-Plus, Command-Plus, then Command-Minus → the text grows, then shrinks, in every open window. Command-0 returns to the normal size, and is greyed out when it already is.
+- [ ] With two documents open side by side, pinch outwards on the trackpad over one page → that page magnifies smoothly (the text is not reflowed: lines stay as long as before, and run off the window's edges), and the other window does not change. Pinch inwards → it returns to normal size and stops there; it does not shrink below normal size. Pinching outwards stops at about three times the size.
+- [ ] Double-tap with two fingers (smart zoom) on a paragraph → the page magnifies so the paragraph fills the window's width; double-tap again → back to normal size. Do the same on a code block → the code block fills the width instead. (If smart zoom does nothing while pinching works, report it, so the README says pinch only.)
+- [ ] Pinch a page to magnify it, then open the View menu → Actual Size is enabled, even though the text size has not been changed. Press Command-0 → the page returns to normal size, and Actual Size is greyed out again.
+- [ ] Press Command-Plus twice, then pinch a page to magnify it, and press Command-0 → that window returns to normal size on both counts, and the text in every other window returns to normal size too; another window you had magnified by pinching stays magnified.
+- [ ] Magnify a page by pinching, then press Command-Plus and Command-Minus → the text grows and shrinks inside the magnified page, and the magnification stays.
+- [ ] Magnify a page by pinching and scroll partway down → the sidebar's selected heading follows the scroll as usual. Click a heading in the sidebar, and press Option-Command-Down → the page jumps to each heading, at the top of what is shown, still magnified.
+- [ ] Magnify a page by pinching, then choose another theme, and edit the file in another editor and save → the page stays magnified and the paragraph at the top stays at the top; nothing jumps.
+- [ ] Magnify a page by pinching and search for a word lower down (Command-F, type it, Return) → the match is scrolled into the magnified view and highlighted. Select some text, scroll away, and press Command-J → the selection comes back into the middle of the magnified view.
 
 ## Menus and their enabled state
 
@@ -196,6 +205,7 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 
 - [ ] Choose File > Print → the print panel shows the document with a light palette, whatever the theme, with the headings and text intact.
 - [ ] Choose File > Export as PDF, save it, and open it in Preview → every page of the document is there, in a light palette, with no cut-off text.
+- [ ] Magnify a page by pinching, then choose File > Print → while the print panel shows, the window behind it is at normal size, and the preview shows the whole page at its normal size (not magnified, and not blank). Cancel → the window is magnified again. Do the same with File > Export as PDF → the PDF in Preview has every page with its text, and the window is magnified again afterwards.
 - [ ] Choose File > Print and look through the preview → each page carries macOS's standard header and footer: at the top, the document's name (without `.md`) and the date; at the bottom, the page number. If neither is drawn, WebKit's print view does not draw AppKit's standard header and footer: report it, so the setting is taken out and the README says printed pages carry no header or footer.
 - [ ] Rename a copy of a document `tab<Tab>name.md` (with a real tab, for example `cp long.md "$(printf 'tab\tname.md')"`), open it and choose File > Print → the header reads "tab name", on one line.
 - [ ] Choose File > Export as PDF for a document in `~/Desktop/mdp-checks` just after saving something elsewhere from another app → the save panel starts in `mdp-checks`, with the name `<document>.pdf`.

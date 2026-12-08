@@ -151,6 +151,10 @@ import os
         NSWorkspace.shared.open(services.themesFolder)
     }
 
+    /// Page zoom (Command-plus and Command-minus) is one app-wide, saved setting that reflows every
+    /// window. Actual Size here resets it only while no document window is key (Settings, say): a
+    /// document window's controller answers `actualSize:` first and also resets that window's
+    /// magnification (pinch and smart zoom), which is its own.
     @objc func actualSize(_ sender: Any?) { services.settings.resetZoom() }
     @objc func zoomIn(_ sender: Any?) { services.settings.zoomIn() }
     @objc func zoomOut(_ sender: Any?) { services.settings.zoomOut() }

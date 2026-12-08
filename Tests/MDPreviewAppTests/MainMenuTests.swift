@@ -348,6 +348,63 @@ import Testing
         #expect(!delegate.validateMenuItem(actual))
     }
 
+    /// Pinch and smart zoom magnify the page (`WKWebView.allowsMagnification`, off by default). A new
+    /// window, a restored one included, starts at normal size: magnification is not saved.
+    @Test func pagesAllowMagnification() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        #expect(controller.page.webView.allowsMagnification)
+        #expect(controller.page.webView.magnification == 1)
+    }
+
+    /// Actual Size undoes both zooms for the window it is chosen in: its own magnification and the
+    /// app-wide page zoom. Another window's magnification is its own and stays.
+    @Test func actualSizeResetsMagnificationAndZoom() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let other = try fixture.makeController()
+        defer { other.stop() }
+        fixture.services.settings.zoom = 1.5
+        controller.page.webView.magnification = 2
+        other.page.webView.magnification = 1.5
+        #expect(controller.page.webView.pageZoom == 1.5)
+
+        controller.actualSize(nil)
+        #expect(controller.page.webView.magnification == 1)
+        #expect(controller.page.webView.pageZoom == 1)
+        #expect(fixture.services.settings.zoom == 1)
+        #expect(other.page.webView.magnification == 1.5)
+        #expect(other.page.webView.pageZoom == 1)
+    }
+
+    /// Actual Size is enabled while either zoom is off normal size, a magnified page alone included,
+    /// and Command-0 reaches the window controller (not the app delegate) from the focused page.
+    @Test func actualSizeIsEnabledWhenOnlyMagnified() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let actual = NSMenuItem(title: "Actual Size", action: #selector(AppDelegate.actualSize(_:)), keyEquivalent: "0")
+        // The chain AppKit follows from the focused page (`NSApp.target(forAction:to:from:)` starts
+        // from the key window's first responder, and no test window is ever key).
+        let answering = sequence(first: controller.page.webView as NSResponder, next: \.nextResponder)
+            .first { $0.responds(to: #selector(AppDelegate.actualSize(_:))) }
+        #expect(answering === controller)
+        #expect(!controller.validateMenuItem(actual))
+
+        controller.page.webView.magnification = 2
+        #expect(controller.validateMenuItem(actual))
+        controller.page.webView.magnification = 1
+        #expect(!controller.validateMenuItem(actual))
+
+        fixture.services.settings.zoom = 1.2
+        #expect(controller.validateMenuItem(actual))
+    }
+
     @Test func acknowledgementsAreDisabledWhenTheNoticesAreNotBundled() throws {
         let fixture = try WindowFixture()
         defer { fixture.cleanUp() }
@@ -521,6 +578,26 @@ import Testing
         #expect(data.starts(with: Data("%PDF".utf8)))
         let text = PDFDocument(data: data)?.string ?? ""
         #expect(text.contains("Exported") && text.contains("A paragraph to print."), "\(text)")
+    }
+
+    /// WebKit draws a magnified page magnified when it prints, which leaves the printed page blank
+    /// (seen: only the header and footer came out). The page is printed at normal size, and the
+    /// window's magnification is given back afterwards.
+    @Test func exportWhileMagnifiedPrintsAtNormalSize() async throws {
+        let fixture = try WindowFixture("# Exported\n\nA paragraph to print.\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        controller.page.webView.magnification = 2.5
+        let pdf = fixture.folder.appending(path: "out.pdf")
+        var result: Bool?
+        controller.exportPDF(to: pdf) { result = $0 }
+        #expect(await eventually { result != nil })
+        #expect(result == true)
+        let text = PDFDocument(url: pdf)?.string ?? ""
+        #expect(text.contains("Exported") && text.contains("A paragraph to print."), "\(text)")
+        #expect(controller.page.webView.magnification == 2.5)
     }
 
     @Test func settingsWindowIsOneFixedSizeForm() throws {

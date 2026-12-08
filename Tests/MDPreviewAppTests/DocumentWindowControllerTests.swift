@@ -641,6 +641,84 @@ private let longDocument = (0..<6).map { section in
         #expect(abs(top ?? 1_000) <= 1, "Paragraph 300 at \(String(describing: top))")
     }
 
+    /// A magnified page (pinch or smart zoom) still reports where it is, and keeps its place: the
+    /// page's script measures from the top of what is shown (`scrollY` and client rectangles follow
+    /// the magnified view), so the session's position and heading follow the scroll, a theme change
+    /// keeps the paragraph at the top, and a heading jump is tracked.
+    @Test func aMagnifiedPageReportsAndKeepsItsPlace() async throws {
+        let fixture = try WindowFixture(longDocument)
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        controller.page.webView.magnification = 2
+        let file = fixture.file
+        _ = try await controller.page.evaluateForTesting("scrollTo(0, 3000); return scrollY")
+        #expect(await eventually { (fixture.services.positions.position(for: file)?.line ?? 0) > 100 })
+        #expect(await eventually { controller.session.currentHeading == 1 })
+
+        // The paragraph at the top of what is shown, and how far its top is above it.
+        let topParagraph = """
+            const p = Array.from(document.querySelectorAll('#doc p')).find(p => p.getBoundingClientRect().bottom > 0);
+            return [p.textContent, p.getBoundingClientRect().top];
+            """
+        let before = try await controller.page.evaluateForTesting(topParagraph) as? [Any]
+        let paragraph = before?.first as? String
+        let top = before?.last as? Double
+        let heightBefore = try await controller.page.evaluateForTesting(
+            "return document.documentElement.scrollHeight") as? Double
+        fixture.services.settings.themeID = "builtin:reading"
+        #expect(await eventually { controller.session.shownThemeID == "builtin:reading" })
+        // The new theme has laid the page out afresh (Reading's metrics make it taller).
+        #expect(await eventuallyAsync(timeout: .seconds(5)) {
+            try await controller.page.evaluateForTesting("return document.documentElement.scrollHeight") as? Double
+                != heightBefore
+        })
+        // Still at that paragraph, within a pixel or two (as unmagnified: the place is kept by line
+        // and offset, and the offset is rounded).
+        var after: [Any]?
+        #expect(await eventuallyAsync(timeout: .seconds(5)) {
+            after = try await controller.page.evaluateForTesting(topParagraph) as? [Any]
+            guard let now = after?.last as? Double, let top else { return false }
+            return after?.first as? String == paragraph && abs(now - top) <= 2
+        }, "was \(String(describing: before)), now \(String(describing: after))")
+        #expect(controller.page.webView.magnification == 2)
+
+        controller.session.scrollToHeading(3)
+        #expect(await eventually { controller.session.currentHeading == 3 })
+        // At the top of what is shown, magnified (the session names the heading as it asks for it).
+        var headingTop: Double?
+        #expect(await eventuallyAsync(timeout: .seconds(5)) {
+            headingTop = try await controller.page.evaluateForTesting(
+                "return document.querySelectorAll('#doc h1')[3].getBoundingClientRect().top") as? Double
+            return (0...60).contains(headingTop ?? -1)
+        }, "heading at \(String(describing: headingTop))")
+        #expect(controller.page.webView.magnification == 2)
+    }
+
+    /// Jump to Selection centres the selection in what is shown, magnified or not.
+    @Test func jumpToSelectionCentresInAMagnifiedPage() async throws {
+        let fixture = try WindowFixture(longDocument)
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        controller.page.webView.magnification = 2
+        _ = try await controller.page.evaluateForTesting("""
+            const p = Array.from(document.querySelectorAll('#doc p')).find(p => p.textContent.startsWith('Paragraph 4.20 '));
+            const range = document.createRange();
+            range.selectNodeContents(p.firstChild);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+            """)
+        #expect(await controller.page.revealSelection())
+        let offCentre = try await controller.page.evaluateForTesting("""
+            const rect = getSelection().getRangeAt(0).getBoundingClientRect();
+            return Math.abs((rect.top + rect.bottom) / 2 - innerHeight / 2);
+            """) as? Double
+        #expect((offCentre ?? 1_000) <= 2, "off centre by \(String(describing: offCentre))")
+    }
+
     /// A document left at the very top reopens at the very top, its top padding intact.
     @Test func aDocumentLeftAtTheTopReopensAtTheTop() async throws {
         let fixture = try WindowFixture(longDocument)

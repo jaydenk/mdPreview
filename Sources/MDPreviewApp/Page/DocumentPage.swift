@@ -124,6 +124,11 @@ public final class DocumentPage: NSObject, PageSink {
         let view = PageWebView(frame: .zero, configuration: configuration)
         view.allowsLinkPreview = false
         view.allowsBackForwardNavigationGestures = false
+        // Pinch and smart zoom (a two-finger double-tap) magnify the page, as in Safari: WebKit
+        // scales the view without reflowing it, between 1x and 3x for a gesture. Off by default
+        // (`allowsMagnification`, `WKWebView.h`). Each window keeps its own magnification and
+        // nothing saves it; Actual Size resets it (`DocumentWindowController.actualSize(_:)`).
+        view.allowsMagnification = true
         webView = view
         super.init()
         view.page = self
