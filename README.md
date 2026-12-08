@@ -239,7 +239,7 @@ There are four built-in themes (System, GitHub, Reading and High Contrast). Swit
 - Documents over 2 MiB are shown without code highlighting. Documents over 16 MiB are not opened.
 - Reloading a very large file after it changes briefly blocks the window, because a reload is read and rendered on the main thread.
 - If a code block is requested while the highlighter is recovering from an overrun (a block that took too long), that block stays plain until the page is next rendered again (the file changes, or remote images are allowed).
-- Tab stays inside the document, moving between headings and checkboxes (Option-Tab adds links, copy buttons and expandable sections). The sidebar and toolbar are reached with the system's keyboard navigation (Control-F7 or Full Keyboard Access).
+- Tab stays inside the document, moving between headings and checkboxes (Option-Tab adds links, copy buttons and expandable sections). The sidebar and toolbar are reached with the system's keyboard navigation (Control-F7 or Full Keyboard Access); in the sidebar, typing a heading's first letters selects it (case and accents do not matter).
 - The undo history for ticks is lost if the document's web content has to be rebuilt after a crash.
 
 ### Smoke test

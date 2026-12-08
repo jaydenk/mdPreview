@@ -107,7 +107,9 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Press Option-Tab in a document with links → focus also stops on links, copy buttons and expandable sections, as well as headings and checkboxes.
 - [ ] Press Tab many times → focus stays inside the document; it does not leave for the sidebar or the toolbar. (Control-F7 or Full Keyboard Access reaches those.)
 - [ ] Focus a checkbox and press Space → it ticks. Press Enter on another → it ticks.
-- [ ] Click a sidebar row → the page scrolls to that heading, and the keyboard focus returns to the page.
+- [ ] Click a sidebar row → the page scrolls to that heading, and the keyboard focus returns to the page; no focus ring is drawn around the sidebar.
+- [ ] Turn on keyboard navigation (System Settings > Keyboard > Keyboard navigation) and, separately, Full Keyboard Access (System Settings > Accessibility > Keyboard). With each on, press Control-F7 or Tab until the sidebar has the keyboard → you can see that it has it: the selected row turns the accent colour (grey while the page has the keyboard), and the system's focus ring shows around the sidebar if the system draws one for a sidebar. Note which of the two you see. If a mouse click on a row ever leaves a ring drawn, report it.
+- [ ] With the sidebar holding the keyboard, type `ta` quickly → the first heading after the selected one that starts with "Ta" is selected and the page scrolls to it. Upper or lower case and accents do not matter: in a document with headings "Résumé", "resume" and "RESUME", typing `resume` selects the first of them after the selected row, and typing `r` again a moment later moves on to the next. Typing letters no heading starts with leaves the selection where it is.
 - [ ] Choose Go > Next Heading (Option-Command-Down) and Previous Heading (Option-Command-Up) → each moves to the next or previous heading. Command-Up and Command-Down go to the very top and bottom.
 
 ## Find and zoom
@@ -144,6 +146,7 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Turn on VoiceOver (Command-F5), move to a heading in the page → VoiceOver says its text and that it is a heading.
 - [ ] Move to a checkbox → VoiceOver says its label, that it is a checkbox, and whether it is ticked; pressing Control-Option-Space ticks it, and VoiceOver announces the new state.
 - [ ] Move to a sidebar row → VoiceOver says the heading's text (and, when tasks sit under it, "2 of 5 done"), within the list named Headings.
+- [ ] Open a document whose heading holds a right-to-left override, for example `# abc&#x202E;def` → the sidebar row reads "abcdef" in order, not reversed, and VoiceOver reads the same.
 - [ ] Move to the toolbar's progress text → VoiceOver reads it as, for example, "3 of 12 tasks done", not as the symbols. When a document has no tasks, there is no empty item to land on.
 - [ ] With VoiceOver on and remote images off, open `images.md` → VoiceOver reads the bar's sentence ("This document has 1 remote image…") as it appears, and the rotor lists a region named "Remote images" holding the Load Remote Images button.
 

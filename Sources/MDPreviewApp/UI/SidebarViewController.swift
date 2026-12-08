@@ -24,7 +24,7 @@ enum SidebarModel {
     static func rows(for document: Document) -> [SidebarRow] {
         let shallowest = document.headings.map(\.level).min() ?? 1
         return document.headings.map { heading in
-            let trimmed = heading.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = neutralised(heading.text).trimmingCharacters(in: .whitespacesAndNewlines)
             let title = trimmed.isEmpty ? untitled : trimmed
             let (done, total) = document.progress(in: heading.rolledUpTasks)
             return SidebarRow(
@@ -33,6 +33,22 @@ enum SidebarModel {
                 depth: heading.level - shallowest,
                 progress: progressLabel(done: done, total: total))
         }
+    }
+
+    /// Heading text is the document's: its control and bidirectional characters
+    /// (`ControlCharacters`) would otherwise reach the row, what VoiceOver reads and what
+    /// type-select matches. Those that separate words (a tab, a line separator) become a space;
+    /// the rest are dropped.
+    private static func neutralised(_ text: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if !ControlCharacters.contains(scalar) {
+                scalars.append(scalar)
+            } else if scalar.properties.isWhitespace {
+                scalars.append(" ")
+            }
+        }
+        return String(scalars)
     }
 
     /// "2/5"; nil when there are no tasks.
@@ -45,6 +61,37 @@ enum SidebarModel {
         let parts = label.split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 2, let done = Int(parts[0]), let total = Int(parts[1]) else { return nil }
         return (done, total)
+    }
+
+    /// What typing a heading's first letters is matched against: the heading text alone, without
+    /// its indent or task count.
+    static func typeSelectString(for row: SidebarRow) -> String {
+        row.title
+    }
+
+    /// The first row from `start` that `search` picks, wrapping past the last row; nil for none.
+    /// The range is AppKit's (`tableView(_:nextTypeSelectMatchFromRow:toRow:for:)` in
+    /// `NSTableView.h`): `start` is included and `end` is not, `end` is below `start` when the
+    /// search wraps, and `start == end` (as AppKit asks with nothing selected) means every row.
+    ///
+    /// A row matches as AppKit matches when this is not implemented: its first characters, as many
+    /// UTF-16 units as `search` has, compare equal ignoring case and accents. "resu" and "RÉS"
+    /// both find "Résumé"; "strass" does not find "Straße", as in AppKit.
+    static func nextTypeSelectMatch(_ search: String, in rows: [SidebarRow], from start: Int, to end: Int) -> Int? {
+        guard rows.indices.contains(start), !search.isEmpty else { return nil }
+        let searchLength = (search as NSString).length
+        var row = start
+        repeat {
+            let text = typeSelectString(for: rows[row]) as NSString
+            if text.length >= searchLength,
+               text.compare(search, options: [.caseInsensitive, .diacriticInsensitive],
+                            range: NSRange(location: 0, length: searchLength)) == .orderedSame
+            {
+                return row
+            }
+            row = (row + 1) % rows.count
+        } while row != end && row != start
+        return nil
     }
 
     /// "3 / 12 ✓"; nil when the document has no tasks.
@@ -81,7 +128,7 @@ enum SidebarModel {
         tableView.allowsMultipleSelection = false
         tableView.allowsColumnReordering = false
         tableView.allowsColumnResizing = false
-        tableView.focusRingType = .none
+        // The focus ring is left to the system, so keyboard navigation shows where the keyboard is.
         tableView.dataSource = self
         tableView.delegate = self
         tableView.target = self
@@ -160,6 +207,18 @@ enum SidebarModel {
         let cell = (tableView.makeView(withIdentifier: HeadingCell.identifier, owner: self) as? HeadingCell) ?? HeadingCell()
         cell.configure(with: rows[row])
         return cell
+    }
+
+    // MARK: Type-select (typing a heading's first letters selects it, a keyboard move)
+
+    func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
+        rows.indices.contains(row) ? SidebarModel.typeSelectString(for: rows[row]) : nil
+    }
+
+    func tableView(_ tableView: NSTableView, nextTypeSelectMatchFromRow startRow: Int, toRow endRow: Int,
+                   for searchString: String) -> Int
+    {
+        SidebarModel.nextTypeSelectMatch(searchString, in: rows, from: startRow, to: endRow) ?? -1
     }
 }
 
