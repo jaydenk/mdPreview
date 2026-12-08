@@ -11,6 +11,8 @@ enum ScreenFrame {
     static let matchStyle = Style(isReversed: true)
     static let selectionStyle = Style(isReversed: true)
     static let choiceStyle = Style(isBold: true, isReversed: true)
+    /// Put at the left end of the status bar when it shows only the title and there is room.
+    static let helpHint = " ? help "
 
     /// Exactly `size.rows` lines, each at most `size.columns` cells wide.
     static func compose(state: ViewState, document: Document, layout: LaidOutDocument,
@@ -26,6 +28,8 @@ enum ScreenFrame {
             drawOutline(selected: selected, document: document, on: &lines, columns: columns, rows: rows)
         case .copyChoice(let blocks):
             drawChoiceLetters(blocks, state: state, layout: layout, on: &lines, columns: columns)
+        case .help(let firstRow):
+            drawHelp(firstRow: firstRow, on: &lines, columns: columns, rows: rows)
         case .reading, .search:
             break
         }
@@ -84,8 +88,9 @@ enum ScreenFrame {
 
     private static func statusBar(state: ViewState, document: Document, layout: LaidOutDocument,
                                   title: String, canTick: Bool, columns: Int) -> StyledLine {
-        let left: String
+        var left: String
         var keepsEnd = false
+        var offersHint = false
         if case .search(let text) = state.mode {
             left = " /" + displayable(text)
             keepsEnd = true
@@ -95,6 +100,7 @@ enum ScreenFrame {
             left = " " + displayable(title) + " › " + displayable(heading.text)
         } else {
             left = " " + displayable(title)
+            offersHint = state.mode == .reading && state.searchText == nil
         }
 
         let percent = "\(percentage(state: state, layout: layout))%"
@@ -106,6 +112,8 @@ enum ScreenFrame {
         let right = candidates.first { $0.displayWidth <= columns } ?? candidates[candidates.count - 1]
 
         let room = columns - right.displayWidth - 1
+        // The hint only when the title still fits whole beside it.
+        if offersHint, (helpHint + left).displayWidth <= room { left = helpHint + left }
         let shownLeft = left.displayWidth <= room ? left : (keepsEnd ? truncatingStart(left, to: room) : truncatingEnd(left, to: room))
         let padding = max(columns - shownLeft.displayWidth - right.displayWidth, 0)
         let text = shownLeft + String(repeating: " ", count: padding) + right
@@ -147,18 +155,27 @@ enum ScreenFrame {
         let selected = min(max(selected, 0), entries.count - 1)
         let firstShown = min(max(selected - visibleCount / 2, 0), entries.count - visibleCount)
 
+        let boxRows = (firstShown..<(firstShown + visibleCount)).map { index in
+            (text: entryText(entries[index], width: textWidth), style: index == selected ? selectionStyle : Style.plain)
+        }
+        drawBox(boxRows, width: width, on: &lines, columns: columns)
+    }
+
+    /// A bordered box `width` cells wide, centred on the document rows, holding `rows` of text
+    /// each `width - 4` cells wide, with a padding cell either side. The caller makes sure it fits.
+    private static func drawBox(_ rows: [(text: String, style: Style)], width: Int,
+                                on lines: inout [StyledLine], columns: Int) {
         var box = [StyledLine(spans: [Span(text: "┌" + String(repeating: "─", count: width - 2) + "┐", style: .plain)])]
-        for index in firstShown..<(firstShown + visibleCount) {
-            let inner = " " + entryText(entries[index], width: textWidth) + " "
+        for row in rows {
             box.append(StyledLine(spans: [
                 Span(text: "│", style: .plain),
-                Span(text: inner, style: index == selected ? selectionStyle : .plain),
+                Span(text: " " + row.text + " ", style: row.style),
                 Span(text: "│", style: .plain),
             ]))
         }
         box.append(StyledLine(spans: [Span(text: "└" + String(repeating: "─", count: width - 2) + "┘", style: .plain)]))
 
-        let firstRow = (lines.count - height + 1) / 2
+        let firstRow = (lines.count - box.count + 1) / 2
         let column = (columns - width) / 2
         for (offset, boxRow) in box.enumerated() {
             lines[firstRow + offset] = overlay(boxRow, on: lines[firstRow + offset], at: column)
@@ -175,6 +192,32 @@ enum ScreenFrame {
         }
         let label = truncatingEnd(entry.label, to: labelWidth)
         return label + String(repeating: " ", count: max(labelWidth - label.displayWidth, 0)) + suffix
+    }
+
+    // MARK: Help
+
+    /// The keys box, in the outline's style: each entry's keys in a column, then what they do,
+    /// cut with `…` when the box is narrower than the longest. Scrolled so the entry at
+    /// `firstRow` (limited to what the terminal allows) is the first shown.
+    private static func drawHelp(firstRow: Int, on lines: inout [StyledLine], columns: Int, rows: Int) {
+        let entries = KeyHelp.entries
+        let shownCount = KeyHelp.shownCount(rows: rows)
+        let maximumWidth = columns - 2
+        // As for the outline: borders, one padding cell each side and at least one cell of text.
+        guard shownCount > 0, maximumWidth >= 5, lines.count >= shownCount + 2 else { return }
+
+        let keysWidth = entries.map(\.keys.displayWidth).max() ?? 0
+        let texts = entries.map { entry in
+            entry.keys + String(repeating: " ", count: keysWidth - entry.keys.displayWidth) + "  " + entry.action
+        }
+        let width = min((texts.map(\.displayWidth).max() ?? 0) + 4, maximumWidth)
+        let textWidth = width - 4
+        let first = min(max(firstRow, 0), KeyHelp.lastFirstRow(rows: rows))
+        let shown = texts[first..<(first + shownCount)].map { text in
+            let cut = truncatingEnd(text, to: textWidth)
+            return (text: cut + String(repeating: " ", count: max(textWidth - cut.displayWidth, 0)), style: Style.plain)
+        }
+        drawBox(shown, width: width, on: &lines, columns: columns)
     }
 
     // MARK: Copy choice

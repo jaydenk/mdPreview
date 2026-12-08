@@ -140,6 +140,7 @@ final class Controller {
         case .toggle(let index): toggle(index)
         case .copyCodeBlock(let index): copy(index)
         case .setMouseReporting(let on): terminal.setMouseReporting(on)
+        case .repaint: terminal.repaint()  // The caller then draws, from a cleared screen.
         case .suspend: terminal.suspend()  // The caller redraws once it is back.
         case .quit: quit()
         }

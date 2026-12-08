@@ -8,6 +8,9 @@ enum Effect: Sendable, Equatable {
     case toggle(taskIndex: Int)
     case copyCodeBlock(Int)
     case setMouseReporting(Bool)
+    /// Clear the whole screen and draw the next frame in full (Ctrl-L), for a screen that
+    /// something else has written over.
+    case repaint
     case suspend, quit
 }
 
@@ -20,6 +23,8 @@ enum Mode: Sendable, Equatable {
     case outline(selected: Int)
     /// Several code blocks are visible; awaiting the letter of one.
     case copyChoice(blocks: [Int])
+    /// The keys box, scrolled so `KeyHelp.entries[firstRow]` is its first entry shown.
+    case help(firstRow: Int)
 }
 
 /// Where the view is, kept across a new layout (a resize or a reload) by `ViewState.adopt`.
@@ -84,6 +89,8 @@ struct ViewState: Sendable, Equatable {
         case .control("z"):
             if case .copyChoice = mode { mode = .reading }
             return [.suspend]
+        // Whatever is open stays open: the same frame is drawn again, from a cleared screen.
+        case .control("l"): return [.repaint]
         default: break
         }
         switch mode {
@@ -101,6 +108,9 @@ struct ViewState: Sendable, Equatable {
                choice < blocks.count {
                 return [.copyCodeBlock(blocks[choice])]
             }
+            return []
+        case .help(let firstRow):
+            handleHelp(key, firstRow: firstRow)
             return []
         }
     }
@@ -182,6 +192,8 @@ struct ViewState: Sendable, Equatable {
             mode = document.headings.isEmpty ? .reading : .outline(selected: min(selected, document.headings.count - 1))
         case .copyChoice:
             mode = .reading
+        case .help(let firstRow):
+            mode = .help(firstRow: min(max(firstRow, 0), KeyHelp.lastFirstRow(rows: size.rows)))
         case .reading, .search:
             break
         }
@@ -261,6 +273,10 @@ struct ViewState: Sendable, Equatable {
             scroll(by: pageStep, in: layout)
         case .pageUp, .control("b"):
             scroll(by: -pageStep, in: layout)
+        case .character("d"):
+            scroll(by: halfPageStep, in: layout)
+        case .character("u"):
+            scroll(by: -halfPageStep, in: layout)
         case .home, .character("g"):
             top = 0
         case .end, .character("G"):
@@ -275,6 +291,8 @@ struct ViewState: Sendable, Equatable {
             sideways = max(min(sideways - Self.sidewaysStep, max(layout.widestTableOverflow, 0)), 0)
         case .character("/"):
             mode = .search(text: "")
+        case .escape:
+            searchText = nil
         case .character("n"):
             stepThroughMatches(forward: true, in: layout)
         case .character("N"):
@@ -290,6 +308,8 @@ struct ViewState: Sendable, Equatable {
         case .character("m"):
             isMouseOn.toggle()
             return [.setMouseReporting(isMouseOn)]
+        case .character("?"):
+            mode = .help(firstRow: 0)
         case .mouseDown(let column, let row):
             return click(column: column, row: row, in: layout)
         case .character("q"):
@@ -313,6 +333,9 @@ struct ViewState: Sendable, Equatable {
     }
 
     private var pageStep: Int { max(1, viewportHeight - 1) }
+
+    /// Half the viewport, rounded down, as `d` and `u` move in `less`.
+    private var halfPageStep: Int { max(1, viewportHeight / 2) }
 
     private func maximumTop(in layout: LaidOutDocument) -> Int {
         max(0, layout.lines.count - viewportHeight)
@@ -480,6 +503,22 @@ struct ViewState: Sendable, Equatable {
 
     private func matchingLines(_ text: String, in layout: LaidOutDocument) -> [Int] {
         layout.lines.indices.filter { TextSearch.contains(layout.lines[$0].content.plainText, text) }
+    }
+
+    // MARK: Help
+
+    private mutating func handleHelp(_ key: Key, firstRow: Int) {
+        let last = KeyHelp.lastFirstRow(rows: size.rows)
+        switch key {
+        case .up, .character("k"):
+            mode = .help(firstRow: min(max(firstRow - 1, 0), last))
+        case .down, .character("j"):
+            mode = .help(firstRow: min(max(firstRow + 1, 0), last))
+        case .escape, .character("?"), .character("q"):
+            mode = .reading
+        default:
+            break
+        }
     }
 
     // MARK: Outline

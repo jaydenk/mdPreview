@@ -69,6 +69,13 @@ struct TerminalTests {
         #expect(Terminal.frame(["a"], rows: 0) == "\(escape)[?2026h\(escape)[H\(escape)[?2026l")
     }
 
+    @Test("A repainted frame clears the whole screen first, inside the synchronised output")
+    func frameClearingFirst() {
+        #expect(
+            Terminal.frame(["one"], rows: 24, clearingFirst: true)
+                == "\(escape)[?2026h\(escape)[2J\(escape)[Hone\(escape)[K\(escape)[?2026l")
+    }
+
     @Test(
         "Colour follows NO_COLOR and TERM",
         arguments: [

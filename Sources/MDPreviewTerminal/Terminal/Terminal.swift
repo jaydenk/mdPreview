@@ -7,9 +7,10 @@ import Foundation
 ///
 /// Sequences are xterm's (ctlseqs): `CSI ? 1049 h/l` alternate screen, `CSI ? 25 h/l` cursor,
 /// `CSI ? 7 h/l` auto-wrap, `CSI ? 1000 h/l` and `CSI ? 1006 h/l` mouse reporting in SGR form,
-/// `CSI H` cursor home, `CSI K` erase to end of line, `CSI 0 m` reset attributes and
-/// `CSI ? 2004 h/l` bracketed paste (terminfo `BE`/`BD`), so pasted text arrives marked and is
-/// never run as keys; terminals without it ignore the mode.
+/// `CSI H` cursor home, `CSI K` erase to end of line, `CSI 2 J` erase the whole screen (as in
+/// terminfo `clear`), `CSI 0 m` reset attributes and `CSI ? 2004 h/l` bracketed paste (terminfo
+/// `BE`/`BD`), so pasted text arrives marked and is never run as keys; terminals without it
+/// ignore the mode.
 /// `CSI ? 2026 h/l` is not in ctlseqs: it is the synchronised-output extension (begin and end
 /// synchronised update), which terminfo describes with the `Sync` capability; terminals without
 /// it ignore the unknown private mode.
@@ -36,6 +37,8 @@ final class Terminal {
     /// Nothing is drawn and no key is read unless it is.
     private var taken = false
     private var mouseReporting = false
+    /// Set by `repaint`: the next frame starts by clearing the whole screen.
+    private var clearsNextFrame = false
     private var decoder = KeyDecoder()
     private var flushGeneration = 0
     private var readSource: DispatchSourceRead?
@@ -153,7 +156,15 @@ final class Terminal {
     /// which redraws at the current size.
     func draw(_ lines: [String]) {
         guard ownsTerminal else { return }
-        write(Self.frame(lines, rows: size.rows))
+        write(Self.frame(lines, rows: size.rows, clearingFirst: clearsNextFrame))
+        clearsNextFrame = false
+    }
+
+    /// Makes the next frame drawn clear the whole screen (`CSI 2 J`) before it writes every row,
+    /// for a screen something else has written over (Ctrl-L). The clear goes inside that frame's
+    /// synchronised-output bracket, so a terminal that supports it never shows the blank screen.
+    func repaint() {
+        clearsNextFrame = true
     }
 
     /// Calls back on the main actor for each key, and for each size change.
@@ -195,9 +206,10 @@ final class Terminal {
     // MARK: - Pure pieces
 
     /// One frame: lines from the top-left corner, each followed by erase-to-end-of-line, clipped
-    /// to `rows` so the last line never scrolls the screen.
-    nonisolated static func frame(_ lines: [String], rows: Int) -> String {
-        var frame = "\u{1B}[?2026h\u{1B}[H"
+    /// to `rows` so the last line never scrolls the screen. With `clearingFirst`, the whole
+    /// screen is erased before the first line.
+    nonisolated static func frame(_ lines: [String], rows: Int, clearingFirst: Bool = false) -> String {
+        var frame = "\u{1B}[?2026h" + (clearingFirst ? "\u{1B}[2J" : "") + "\u{1B}[H"
         for (index, line) in lines.prefix(max(0, rows)).enumerated() {
             if index > 0 { frame += "\r\n" }
             frame += line

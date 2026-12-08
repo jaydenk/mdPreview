@@ -64,12 +64,13 @@ private final class Workspace: Sendable {
 
 /// The frames written after `offset` bytes of `output`, each as its rows with the escape sequences
 /// kept. A frame is everything between the synchronised-output brackets `Terminal.frame` writes;
-/// rows are separated by CR LF and each ends with erase-to-end-of-line.
+/// rows are separated by CR LF and each ends with erase-to-end-of-line. A repainted frame's
+/// clear-screen is dropped.
 private func rawFrames(in output: String, after offset: Int) -> [[String]] {
     let utf8 = output.utf8
     let start = utf8.index(utf8.startIndex, offsetBy: min(offset, utf8.count))
     var frames: [[String]] = []
-    var rest = output[start...]
+    var rest = Substring(output[start...].replacingOccurrences(of: repaintedFrameStart, with: "\u{1B}[?2026h\u{1B}[H"))
     while let open = rest.range(of: "\u{1B}[?2026h\u{1B}[H"), let close = rest.range(of: "\u{1B}[?2026l", range: open.upperBound..<rest.endIndex) {
         let body = rest[open.upperBound..<close.lowerBound]
         frames.append(body.components(separatedBy: "\r\n").map { $0.replacingOccurrences(of: "\u{1B}[K", with: "") })
@@ -77,6 +78,9 @@ private func rawFrames(in output: String, after offset: Int) -> [[String]] {
     }
     return frames
 }
+
+/// How a frame drawn after Ctrl-L starts: the clear-screen inside the synchronised output.
+private let repaintedFrameStart = "\u{1B}[?2026h\u{1B}[2J\u{1B}[H"
 
 private let styleSequence = try! NSRegularExpression(pattern: "\u{1B}\\[[0-9;]*m")
 private let hyperlinkSequence = try! NSRegularExpression(pattern: "\u{1B}\\]8;;[^\u{1B}]*\u{1B}\\\\")
@@ -200,6 +204,33 @@ struct ViewerTests {
         #expect(rows.count == 24)
         #expect(rows[0].contains("Shopping"))
         #expect(pty.outputSoFar.hasPrefix(alternateScreenOn))
+        try await pty.quit()
+    }
+
+    @Test("Ctrl-L redraws from a cleared screen, and ? shows the keys until q closes them")
+    func repaintAndHelpKeys() async throws {
+        let workspace = try Workspace()
+        let file = try workspace.write("plan.md", shopping)
+        let pty = try workspace.open([file.path])
+        try await pty.waitForScreen("the status bar") { $0.statusBar.contains("plan.md") }
+
+        var offset = pty.offset
+        try pty.send("\u{0C}")
+        _ = try await pty.waitForOutput(containing: repaintedFrameStart, afterOffset: offset, timeout: timeout)
+        try await pty.waitForScreen(after: offset, "the document again") {
+            $0.row(containing: "Shopping") != nil && $0.statusBar.contains("plan.md")
+        }
+
+        offset = pty.offset
+        try pty.send("?")
+        try await pty.waitForScreen(after: offset, "the keys box") {
+            $0.row(containing: "Show or close this help") != nil && $0.row(containing: "Redraw the screen") != nil
+        }
+        offset = pty.offset
+        try pty.send("q")
+        try await pty.waitForScreen(after: offset, "the box closed and the viewer still running") {
+            $0.row(containing: "Show or close this help") == nil && $0.row(containing: "Shopping") != nil
+        }
         try await pty.quit()
     }
 

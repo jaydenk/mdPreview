@@ -93,38 +93,54 @@ public enum Arguments {
         }
     }
 
-    public static let helpText = """
-        mdpreview \(version): read a Markdown file in the terminal and tick its task lists.
+    /// What `--help` prints. Every line fits 79 columns; the keys come from `KeyHelp.entries`.
+    public static let helpText: String = {
+        var lines = [
+            "mdpreview \(version): read a Markdown file in the terminal and tick its task lists.",
+            "",
+            "USAGE",
+            "  mdpreview [options] FILE",
+            "  mdpreview -",
+            "  command | mdpreview",
+            "",
+            "Use -, or pipe the document in without naming a file, to read it from standard",
+            "input. When standard output is not a terminal, the document is printed instead.",
+            "",
+            "OPTIONS",
+            helpRow("--color=auto|always|never", "When to use colour (default auto); also --colour"),
+            helpRow("--width N", "Wrap text to at most N columns"),
+            helpRow("--help, -h", "Show this help"),
+            helpRow("--version", "Show the version"),
+            "",
+            "KEYS",
+        ]
+        lines += KeyHelp.entries.map { helpRow($0.keys, $0.action) }
+        lines += [
+            "",
+            "ENVIRONMENT",
+            helpRow("NO_COLOR", "Not empty: the viewer uses no colour unless"),
+            helpRow("", "--color=always"),
+            helpRow("TERM", "dumb: the viewer uses no links, and no colour"),
+            helpRow("", "unless --color=always"),
+            helpRow("MDPREVIEW_STATE_DIR", "The folder for terminal-positions.json, where"),
+            helpRow("", "the place in each file is remembered; by default"),
+            helpRow("", "~/Library/Application Support/mdPreview"),
+            "",
+            "EXIT STATUS",
+            helpRow("0", "Success, also when a pipe's reader stops early"),
+            helpRow("64", "The command line is wrong"),
+            helpRow("66", "The file or standard input cannot be read"),
+            helpRow("70", "No terminal to read keys from"),
+            helpRow("74", "The output cannot be written"),
+            helpRow("128+n", "Ended by signal n (129: the terminal closed)"),
+        ]
+        return lines.joined(separator: "\n") + "\n"
+    }()
 
-        Usage:
-          mdpreview [options] FILE
-          mdpreview -
-          command | mdpreview
-
-        Use -, or pipe the document in without naming a file, to read it from standard input.
-
-        Options:
-          --color=auto|always|never   When to use colour (default auto). --colour is also accepted.
-          --width N                   Wrap text to at most N columns.
-          --help, -h                  Show this help.
-          --version                   Show the version.
-
-        Keys:
-          Tab / Shift-Tab             Next / previous stop (every heading and checkbox)
-          ] / [                       Next / previous heading, skipping checkboxes
-          Space or Enter              Tick or untick the focused checkbox
-          Up / Down, j / k            Scroll a line
-          PageUp / PageDown           Scroll a page
-          g / G                       Top / bottom
-          Left / Right                Scroll a wide table sideways
-          /                           Search
-          n / N                       Next / previous match
-          o                           Headings outline; pick one to jump
-          c                           Copy a code block (letters label each one when several show)
-          m                           Turn mouse support on or off
-          q                           Quit
-
-        """
+    /// One row of `--help`: `term` in a column of 28 cells after a two-space indent, then `text`.
+    private static func helpRow(_ term: String, _ text: String) -> String {
+        "  " + term + String(repeating: " ", count: max(28 - term.displayWidth, 1)) + text
+    }
 }
 
 private extension String {

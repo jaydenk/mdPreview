@@ -142,4 +142,19 @@ struct ArgumentsTests {
         }
         #expect(text.hasSuffix("\n"))
     }
+
+    @Test func helpTextFits79ColumnsAndHasEnvironmentAndExitStatus() {
+        #expect(Arguments.helpText.split(separator: "\n").allSatisfy { String($0).displayWidth <= 79 })
+        #expect(Arguments.helpText.contains("ENVIRONMENT") && Arguments.helpText.contains("EXIT STATUS"))
+        for entry in KeyHelp.entries {
+            #expect(Arguments.helpText.contains(entry.keys), "missing \(entry.keys)")
+            #expect(Arguments.helpText.contains(entry.action), "missing \(entry.action)")
+        }
+        for name in ["NO_COLOR", "TERM", "MDPREVIEW_STATE_DIR"] {
+            #expect(Arguments.helpText.contains(name), "missing \(name)")
+        }
+        for status in ["0", "64", "66", "70", "74", "128+n"] {
+            #expect(Arguments.helpText.contains("\n  \(status) "), "missing status \(status)")
+        }
+    }
 }

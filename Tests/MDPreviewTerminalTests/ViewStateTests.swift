@@ -507,6 +507,91 @@ struct ViewStateTests {
         #expect(viewer.state.notice == "No headings")
     }
 
+    // MARK: Help, half pages, repaint and Escape
+
+    @Test func questionMarkOpensHelpAndEscapeClosesIt() {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.press(.character("?"))
+        #expect(viewer.state.mode == .help(firstRow: 0))
+        viewer.press(.escape)
+        #expect(viewer.state.mode == .reading)
+    }
+
+    @Test func questionMarkOrQClosesHelpWithoutQuitting() {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.press(.character("?"), .character("?"))
+        #expect(viewer.state.mode == .reading)
+        viewer.press(.character("?"))
+        #expect(viewer.press(.character("q")) == [])
+        #expect(viewer.state.mode == .reading)
+    }
+
+    @Test func helpScrollsClampedAndLeavesTheDocumentStill() {
+        // 60 × 20: the box shows 16 of the entries.
+        var viewer = Viewer(sectionsMarkdown)
+        let last = KeyHelp.entries.count - KeyHelp.shownCount(rows: 20)
+        #expect(last > 0)
+        viewer.press(.character("?"), .up, .character("k"))
+        #expect(viewer.state.mode == .help(firstRow: 0))
+        viewer.press(.down, .character("j"))
+        #expect(viewer.state.mode == .help(firstRow: min(2, last)))
+        for _ in 0..<KeyHelp.entries.count { viewer.press(.down) }
+        #expect(viewer.state.mode == .help(firstRow: last))
+        viewer.press(.up)
+        #expect(viewer.state.mode == .help(firstRow: last - 1))
+        // Keys that mean something in reading do nothing here.
+        viewer.press(.character("G"), .tab, .character("/"))
+        #expect(viewer.state.mode == .help(firstRow: last - 1))
+        #expect(viewer.state.top == 0)
+        #expect(viewer.state.focus == nil)
+    }
+
+    @Test func adoptKeepsHelpOpenWithinTheNewSize() {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.state.mode = .help(firstRow: KeyHelp.entries.count)
+        viewer.state.size = TerminalSize(columns: 60, rows: 10)
+        viewer.state.adopt(layout: viewer.layout, document: viewer.document,
+                           keeping: viewer.state.anchor(in: viewer.layout), previousFocus: nil)
+        #expect(viewer.state.mode == .help(firstRow: KeyHelp.entries.count - KeyHelp.shownCount(rows: 10)))
+    }
+
+    @Test func dAndUMoveHalfAViewport() {
+        // 60 × 20: viewport 19, half 9.
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.press(.character("d"))
+        #expect(viewer.state.top == 9)
+        viewer.press(.character("d"))
+        #expect(viewer.state.top == 18)
+        viewer.press(.character("u"))
+        #expect(viewer.state.top == 9)
+        viewer.press(.character("u"), .character("u"))
+        #expect(viewer.state.top == 0)
+        for _ in 0..<40 { viewer.press(.character("d")) }
+        #expect(viewer.state.top == viewer.maximumTop)
+    }
+
+    @Test func controlLAsksForARepaint() {
+        var viewer = Viewer(sectionsMarkdown)
+        #expect(viewer.press(.control("l")) == [.repaint])
+        #expect(viewer.state.mode == .reading)
+        viewer.press(.character("?"))
+        #expect(viewer.press(.control("l")) == [.repaint])
+        #expect(viewer.state.mode == .help(firstRow: 0))
+    }
+
+    @Test func escapeClearsTheSearchHighlight() {
+        var viewer = Viewer(needlesMarkdown)
+        viewer.press(.character("/"))
+        for character in "Needle" { viewer.press(.character(character)) }
+        viewer.press(.enter)
+        #expect(viewer.state.searchText == "Needle")
+        let top = viewer.state.top
+        viewer.press(.escape)
+        #expect(viewer.state.searchText == nil)
+        #expect(viewer.state.mode == .reading)
+        #expect(viewer.state.top == top)
+    }
+
     // MARK: Copying code
 
     @Test func cWithOneCodeBlockInViewCopiesIt() throws {
@@ -672,7 +757,7 @@ struct ViewStateTests {
         #expect(viewer.press(.character("q")) == [.quit])
         #expect(viewer.press(.control("c")) == [.quit])
         #expect(viewer.press(.control("z")) == [.suspend])
-        #expect(viewer.press(.control("l")) == [])
+        #expect(viewer.press(.control("l")) == [.repaint])
     }
 
     @Test func anyKeyClearsANotice() {
@@ -1059,13 +1144,13 @@ struct ViewStateTests {
         .pageDown, .home, .end, .scrollUp, .scrollDown, .character(" "), .character("j"), .character("k"),
         .character("g"), .character("G"), .character("/"), .character("n"), .character("N"), .character("o"),
         .character("c"), .character("m"), .character("]"), .character("["), .mouseDown(column: 0, row: 0),
-        .control("l"), .control("f"), .control("b"),
+        .control("l"), .control("f"), .control("b"), .character("d"), .character("u"), .character("?"),
     ]
 
     @Test(arguments: [TerminalSize(columns: 1, rows: 1), TerminalSize(columns: 10, rows: 3),
                       TerminalSize(columns: 0, rows: 0)])
     func everyKeyIsSafeAtTinySizes(size: TerminalSize) {
-        #expect(Self.everyKey.count == 32)
+        #expect(Self.everyKey.count == 35)
         var viewer = Viewer(sectionsMarkdown + "\n\n" + codeMarkdown, columns: size.columns, rows: size.rows)
         viewer.state.searchText = "filler"
         for _ in 0..<3 {

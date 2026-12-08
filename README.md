@@ -72,15 +72,21 @@ swift run mdpreview --color=always README.md | less -R
 | `]` / `[` | Next / previous heading, skipping checkboxes |
 | Space or Enter | Tick or untick the focused checkbox; if it has been scrolled out of view, the first press brings it back into view and the next one ticks |
 | ↑ ↓ or `j` `k` | Scroll a line |
+| `d` / `u` | Scroll half a page down / up, as in `less` |
 | Page Up / Page Down (or Ctrl-F / Ctrl-B) | Scroll a page |
 | `g` `G` (or Home / End) | Top / bottom |
 | ← → | Scroll a wide table sideways |
 | `/`, then Enter | Search (Escape cancels); `n` / `N` go to the next / previous match |
+| Escape | Clear the search highlight |
 | `o` | Headings outline: ↑ ↓ to choose, Enter to jump, `o` or Escape to close |
 | `c` | Copy the code block in view to the clipboard; when several are in view, each is labelled with a letter to press |
 | `m` | Turn mouse support on or off; when on, clicking a checkbox's mark ticks it, and clicking elsewhere on a heading's or checkbox's line focuses it |
+| `?` | Show the keys in a box: ↑ ↓ or `j` `k` scroll it, `?`, `q` or Escape close it |
+| Ctrl-L | Clear the screen and draw it again, for when something else has written over it |
 | Ctrl-Z | Suspend (`fg` to come back) |
 | `q` or Ctrl-C | Quit |
+
+`mdpreview --help` lists the same keys, the environment variables and the exit statuses. When the status bar shows only the file name and has room, it starts with `? help`.
 
 ### Behaviour
 
@@ -97,8 +103,11 @@ swift run mdpreview --color=always README.md | less -R
 
 ### Errors and exit status
 
+- Success is status 0.
+- A mistake in the command line is reported on standard error with status 64.
 - A file that cannot be read is reported on standard error with status 66, before the terminal is touched; nothing is printed to standard output. Closing the reader early, as in `| head -1`, ends quietly with status 0.
 - With output to a terminal but no controlling terminal to read keys from, `mdpreview: no terminal available` and status 70.
+- Printed output that cannot be written, `mdpreview: cannot write output` and status 74.
 - `SIGTERM`, `SIGHUP` (a closed pane or window), `SIGINT` or `SIGQUIT` sent to the viewer saves the position, restores the terminal and exits with 128 plus the signal number; so does the terminal going away. (Ctrl-C typed in the viewer is a key, and quits normally.)
 
 ### Limits
