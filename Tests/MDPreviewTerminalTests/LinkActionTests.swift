@@ -98,51 +98,6 @@ struct LinkActionTests {
         #expect(LinkAction.notice(for: .notAFile, name: "x.md") == "Not opened: x.md is not a file")
     }
 
-    // MARK: Whether a followed document's place may be remembered
-
-    @Test(arguments: [
-        ("keys/../id.md", "/d/id.md"), ("./a/./b.md#x", "/d/a/b.md"), ("sub/../other.md?q=1", "/d/other.md"),
-        ("file:///a/keys/../id.md", "/a/id.md"), ("/abs/../x.md", "/x.md"), ("notes%20x.md", "/d/notes x.md"),
-        ("../../../x.md", "/x.md"), ("a//b.md", "/d/a/b.md"), ("file:sub/../n.md", "/d/n.md"),
-    ])
-    func theLinkAsWrittenIsNormalisedAsTextAlone(destination: String, expected: String) {
-        #expect(FollowedPath.lexical(destination, inFolder: "/d") == expected)
-    }
-
-    @Test func theLinkAsWrittenIsJoinedWithoutNormalising() {
-        #expect(FollowedPath.joined("keys/../id.md", inFolder: "/d") == "/d/keys/../id.md")
-        #expect(FollowedPath.joined("/abs/x.md", inFolder: "/d") == "/abs/x.md")
-    }
-
-    @Test(arguments: ["https://example.com/", "#top", "", "ftp://x/y.md", "file://server/x.md"])
-    func onlyLocalPathsHaveALexicalPath(destination: String) {
-        #expect(FollowedPath.lexical(destination, inFolder: "/d") == nil)
-    }
-
-    @Test func aPlaceIsRememberedOnlyWhenNoSymbolicLinkIsInvolved() throws {
-        let base = FileManager.default.temporaryDirectory.appending(path: "mdpreview-followed-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: base.appending(path: "real/sub"), withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: base) }
-        // The folder as the file system names it, so `/var` → `/private/var` is not counted.
-        let folder = try #require(FollowedPath.realPath(base.path))
-        try FileManager.default.createDirectory(at: URL(fileURLWithPath: folder + "/plain"), withIntermediateDirectories: true)
-        try Data("x".utf8).write(to: URL(fileURLWithPath: folder + "/other.md"))
-        try Data("x".utf8).write(to: URL(fileURLWithPath: folder + "/real/id.md"))
-        try FileManager.default.createSymbolicLink(atPath: folder + "/keys", withDestinationPath: folder + "/real/sub")
-        try FileManager.default.createSymbolicLink(atPath: folder + "/guide.md", withDestinationPath: folder + "/other.md")
-
-        func remembers(_ destination: String, opened: String) -> Bool {
-            FollowedPath.remembersPlace(destination, inFolder: folder, opened: URL(fileURLWithPath: opened))
-        }
-        #expect(remembers("other.md", opened: folder + "/other.md"))
-        #expect(remembers("plain/../other.md", opened: folder + "/other.md"))
-        #expect(!remembers("keys/../id.md", opened: folder + "/real/id.md"))
-        #expect(!remembers("keys/../id.md", opened: folder + "/id.md"))
-        #expect(!remembers("guide.md", opened: folder + "/guide.md"))
-        #expect(!remembers("other.md", opened: folder + "/elsewhere.md"))
-        #expect(!remembers("missing.md", opened: folder + "/missing.md"))
-    }
-
     // MARK: What is on disk
 
     @Test func localKindLooksThroughSymbolicLinksOnlyToRegularFiles() throws {

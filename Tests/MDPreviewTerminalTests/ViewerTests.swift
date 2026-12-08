@@ -1439,87 +1439,100 @@ struct ViewerTests {
         return try #require(object["entries"] as? [String: Any]).keys.sorted()
     }
 
-    @Test("A document reached through a symbolic link, in a folder or as the file itself, has no place saved")
-    func linkThroughSymbolicLinksSavesNoPosition() async throws {
+    /// The plan with a link to `other.md` in its third section.
+    private static let planWithLink = sections.replacingOccurrences(
+        of: "Second line of section 3.", with: "Second line of section 3, see [other](other.md).")
+
+    /// Opens the plan, scrolls Section 3 to the top, follows its link to `other.md` and scrolls
+    /// that to its end; returns the viewer.
+    private func followFromTheThirdSection(in workspace: Workspace, plan: URL) async throws -> PseudoTerminal {
+        let pty = try workspace.open([plan.path])
+        try await pty.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
+        var offset = pty.offset
+        let down = try lineIndex(of: .heading(2), in: Self.planWithLink)
+        try pty.send(String(repeating: "j", count: down))
+        try await pty.waitForScreen(after: offset, "Section 3 at the top") { $0.first?.contains("Section 3") == true }
+        offset = pty.offset
+        try pty.send("l\r")
+        try await pty.waitForScreen(after: offset, "the other file") { $0.statusBar.contains("other.md") }
+        offset = pty.offset
+        try pty.send("G")
+        try await pty.waitForScreen(after: offset, "its end") { $0.row(containing: "Filler 40.") != nil }
+        return pty
+    }
+
+    @Test("A document reached by a link has no place saved: it opens at the top again, in the same run or the next")
+    func linkFollowedDocumentsHaveNoPlaceSaved() async throws {
         let workspace = try Workspace()
-        let hidden = workspace.directory.appendingPathComponent("hidden-folder/sub", isDirectory: true)
-        try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: true)
-        // `keys/../id.md` is `hidden-folder/id.md` to the file system, `id.md` beside the plan as text.
-        try FileManager.default.createSymbolicLink(
-            at: workspace.directory.appendingPathComponent("keys"), withDestinationURL: hidden)
-        // Both exist, so whichever the link is taken to mean, a document is shown.
-        try workspace.write("hidden-folder/id.md", "# Id\n\n" + filler(1...40) + "\n")
-        try workspace.write("id.md", "# Id\n\n" + filler(1...40) + "\n")
-        let guideTarget = try workspace.write("hidden-folder/guide-target.md", "# Guide\n\n" + filler(1...40) + "\n")
-        try FileManager.default.createSymbolicLink(
-            at: workspace.directory.appendingPathComponent("guide.md"), withDestinationURL: guideTarget)
-        let plan = try workspace.write("plan.md", "# Plan\n\n[up](keys/../id.md) [guide](guide.md)\n")
+        try workspace.write("other.md", "# Other\n\n" + filler(1...40) + "\n")
+        let plan = try workspace.write("plan.md", Self.planWithLink)
+        let pty = try await followFromTheThirdSection(in: workspace, plan: plan)
+        var offset = pty.offset
+        try pty.send("\u{7F}")
+        try await pty.waitForScreen(after: offset, "the plan") { $0.statusBar.contains("plan.md") }
+        offset = pty.offset
+        try pty.send("\r")
+        try await pty.waitForScreen(after: offset, "the other file from the top") {
+            $0.statusBar.contains("other.md") && $0[0].contains("Other")
+        }
+        try await pty.quit()
+        let keys = try savedKeys(in: workspace)
+        #expect(keys.count == 1 && keys.allSatisfy { $0.hasSuffix("/plan.md") }, "\(keys)")
+    }
+
+    @Test(
+        "Quitting, or a termination signal, inside a followed document saves the opening document's place and nothing else",
+        arguments: [0, SIGTERM])
+    func linkQuittingFromAFollowedDocumentSavesTheOpeningDocumentsPlace(signal: Int32) async throws {
+        let workspace = try Workspace()
+        try workspace.write("other.md", "# Other\n\n" + filler(1...40) + "\n")
+        let plan = try workspace.write("plan.md", Self.planWithLink)
+        let pty = try await followFromTheThirdSection(in: workspace, plan: plan)
+        if signal == 0 {
+            try await pty.quit()
+        } else {
+            pty.signal(signal)
+            #expect(try await pty.waitForTermination(timeout: timeout) == .exited(128 + signal))
+        }
+        let keys = try savedKeys(in: workspace)
+        #expect(keys.count == 1 && keys.allSatisfy { $0.hasSuffix("/plan.md") }, "\(keys)")
+
+        let again = try workspace.open([plan.path])
+        try await again.waitForScreen("the plan at Section 3") {
+            $0.statusBar.contains("plan.md") && $0.first?.contains("Section 3") == true
+        }
+        try await again.quit()
+    }
+
+    @Test("A followed file replaced by a symbolic link while shown: after the reload and quitting, neither path is saved")
+    func linkReplacedByASymbolicLinkWhileShownHasNoPlaceSaved() async throws {
+        let workspace = try Workspace()
+        let docs = workspace.directory.appendingPathComponent("docs", isDirectory: true)
+        let outside = workspace.directory.appendingPathComponent("private-folder", isDirectory: true)
+        for folder in [docs, outside] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let other = try workspace.write("docs/other.md", "# Other\n\n" + filler(1...40) + "\n")
+        let secret = try workspace.write("private-folder/secret.md", "# Secret\n\n" + filler(1...40) + "\n")
+        let plan = try workspace.write("docs/plan.md", "# Plan\n\n[other](other.md)\n")
 
         let pty = try workspace.open([plan.path])
         try await pty.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
         var offset = pty.offset
         try pty.send("l\r")
-        try await pty.waitForScreen(after: offset, "the file through the linked folder") {
-            $0.statusBar.contains("id.md") && $0.row(containing: "Id") != nil
-        }
+        try await pty.waitForScreen(after: offset, "the other file") { $0.statusBar.contains("other.md") }
+        // As a `git pull` might: a symbolic link renamed over the file.
+        let link = docs.appendingPathComponent(".other.md.new")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: secret)
         offset = pty.offset
-        try pty.send("G\u{7F}")
-        try await pty.waitForScreen(after: offset, "the plan again") { $0.statusBar.contains("plan.md") }
-        offset = pty.offset
-        try pty.send("ll\r")
-        try await pty.waitForScreen(after: offset, "the guide") { $0.statusBar.contains("guide.md") }
+        #expect(rename(link.path, other.path) == 0)
+        try await pty.waitForScreen(after: offset, "the reloaded file") { $0.row(containing: "Secret") != nil }
         offset = pty.offset
         try pty.send("G")
-        try await pty.waitForScreen(after: offset, "the guide's end") { $0.row(containing: "Filler 40.") != nil }
+        try await pty.waitForScreen(after: offset, "its end") { $0.row(containing: "Filler 40.") != nil }
         try await pty.quit()
 
         let saved = try String(contentsOf: workspace.positionsFile, encoding: .utf8)
-        #expect(!saved.contains("hidden-folder"), "a link's target must not be written: \(saved)")
-        let keys = try savedKeys(in: workspace)
-        #expect(keys.count == 1 && keys.allSatisfy { $0.hasSuffix("/plan.md") }, "\(keys)")
-
-        // Nothing to find either: following again opens at the top.
-        let again = try workspace.open([plan.path])
-        try await again.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
-        offset = again.offset
-        try again.send("ll\r")
-        try await again.waitForScreen(after: offset, "the guide from the top") {
-            $0.statusBar.contains("guide.md") && $0[0].contains("Guide")
-        }
-        try await again.quit()
-    }
-
-    @Test("An ordinary file reached by a link is remembered under its usual key, whichever way the link spells it")
-    func linkToAnOrdinaryFileRemembersItsPlaceUnderOneKey() async throws {
-        let workspace = try Workspace()
-        try FileManager.default.createDirectory(
-            at: workspace.directory.appendingPathComponent("sub", isDirectory: true), withIntermediateDirectories: true)
-        try workspace.write("other.md", "# Other\n\n" + filler(1...40) + "\n")
-        let plan = try workspace.write("plan.md", "# Plan\n\n[plain](other.md) [round about](sub/../other.md)\n")
-
-        let pty = try workspace.open([plan.path])
-        try await pty.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
-        var offset = pty.offset
-        try pty.send("ll\r")
-        try await pty.waitForScreen(after: offset, "the other file") { $0.statusBar.contains("other.md") }
-        offset = pty.offset
-        try pty.send("G")
-        let scrolled = try await pty.waitForScreen(after: offset, "its end") { $0.row(containing: "Filler 40.") != nil }
-        try await pty.quit()
-
-        let keys = try savedKeys(in: workspace)
-        #expect(keys.count == 2, "\(keys)")
-        #expect(keys.contains { $0.hasSuffix("/other.md") && !$0.contains("/sub/") })
-
-        let again = try workspace.open([plan.path])
-        try await again.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
-        offset = again.offset
-        try again.send("l\r")
-        let reopened = try await again.waitForScreen(after: offset, "the other file where it was left") {
-            $0.statusBar.contains("other.md")
-        }
-        #expect(reopened[0] == scrolled[0])
-        try await again.quit()
+        #expect(!saved.contains("private-folder") && !saved.contains("secret"), "\(saved)")
+        #expect(!saved.contains("other.md"), "\(saved)")
     }
 
     @Test("A link with an anchor opens the file at that heading, and a link within the document scrolls to its heading")

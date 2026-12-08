@@ -283,8 +283,9 @@ in place of
 .Bl -tag -width Ds
 .It Pa ~/Library/Application Support/mdPreview/terminal-positions.json
 The place (top line and focus) in each file viewed, remembered between runs.
-A Markdown file followed from a link is remembered only when no symbolic link
-lies on the way to it.
+.Nm
+remembers your place only in the document you opened it with; documents
+reached by following a link open at the top.
 .El
 .Sh EXIT STATUS
 .Bl -tag -width Ds

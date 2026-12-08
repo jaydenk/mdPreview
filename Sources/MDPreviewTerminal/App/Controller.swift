@@ -48,6 +48,9 @@ final class Controller {
     private var document: Document
     /// The documents left by following links, the latest last; Backspace returns to it.
     private var history: [Visit] = []
+    /// The place in the opening document when the reader last followed a link away from it: what
+    /// quitting, or a termination signal, saves while a followed document is shown.
+    private var openingPlace: (file: URL, place: SavedPosition)?
     private var layout = LaidOutDocument(lines: [], codeBlocks: [], widestTableOverflow: 0)
     private var state: ViewState
     private var watcher: FileWatcher?
@@ -63,9 +66,8 @@ final class Controller {
          runChild: @escaping @MainActor ([String]) -> Int32 = { HandOff.run($0) }) {
         self.terminal = terminal
         self.runChild = runChild
-        let folder = input.file.map { $0.absoluteURL.standardizedFileURL.deletingLastPathComponent().path }
         self.shown = Shown(file: input.file, title: input.file?.lastPathComponent ?? "standard input",
-                           identity: input.identity, linkFolder: folder.map { FollowedPath.realPath($0) ?? $0 })
+                           identity: input.identity, isOpeningDocument: true)
         self.width = width
         self.positions = positions
         self.clipboard = clipboard
@@ -358,15 +360,10 @@ final class Controller {
         var title: String
         /// The identity of the file as read: the watcher's baseline. Nil for standard input.
         var identity: FileIdentity?
-        /// Whether its place is saved and restored. Always for a file named on the command line;
-        /// for one reached by a link, only when no symbolic link is involved in its path
-        /// (`FollowedPath.remembersPlace`), so the positions file never records where one points.
-        var remembersPlace = true
-        /// The folder, as text, that the next followed link's path is joined to when deciding
-        /// `remembersPlace`: for a file named on the command line, its folder with symbolic links
-        /// resolved; for one reached by a link, its folder exactly as the link reached it, so any
-        /// symbolic link on the way still counts.
-        var linkFolder: String?
+        /// True for the document mdpreview was opened with (named on the command line, or standard
+        /// input), the only one whose place is ever saved or restored; false for one reached by
+        /// following a link, which always opens at the top or at the link's heading.
+        var isOpeningDocument: Bool
     }
 
     /// A document left by following a link: where to come back to, and how it looked.
@@ -386,9 +383,7 @@ final class Controller {
         switch LinkAction.decide(destination: destination, target: target, kind: kind, currentFile: file) {
         case .showHeading(let anchor): showHeading(anchor: anchor)
         case .nothing: break
-        case .openInPlace(let url, let anchor):
-            let remembers = shown.linkFolder.map { FollowedPath.remembersPlace(destination, inFolder: $0, opened: url) } ?? false
-            openInPlace(url, anchor: anchor, remembersPlace: remembers)
+        case .openInPlace(let url, let anchor): openInPlace(url, anchor: anchor)
         case .reveal(let url): reveal(url)
         case .openAddress(let address):
             if runChild(HandOff.openAddressCommand(address)) != 0 { setNotice("Could not open the link") }
@@ -410,7 +405,7 @@ final class Controller {
     /// Shows a linked Markdown file, which `LinkAction` found to be a regular file, in place of
     /// this one, at `anchor` when given, else where it was last left. It is read with the size
     /// limit and UTF-8 handling of a file named on the command line.
-    private func openInPlace(_ url: URL, anchor: String?, remembersPlace: Bool) {
+    private func openInPlace(_ url: URL, anchor: String?) {
         let loaded: LoadedDocument
         do {
             loaded = try DocumentLoader.load(url)
@@ -419,20 +414,16 @@ final class Controller {
             setNotice(LinkAction.notice(for: error, name: url.lastPathComponent))
             return
         }
-        if file != nil {
-            savePosition()
+        if let file {
+            if shown.isOpeningDocument { openingPlace = (file, currentPlace()) }
             history.append(Visit(shown: shown, anchor: state.anchor(in: layout), focus: previousFocus(),
                                  linkFocus: state.linkFocus))
             if history.count > Self.historyLimit { history.removeFirst(history.count - Self.historyLimit) }
         }
-        showInPlace(Shown(file: url, title: url.lastPathComponent, identity: loaded.identity,
-                          remembersPlace: remembersPlace, linkFolder: url.deletingLastPathComponent().path),
+        // Never a saved place for a followed document: the top, or the link's heading.
+        showInPlace(Shown(file: url, title: url.lastPathComponent, identity: loaded.identity, isOpeningDocument: false),
                     document: loaded.document)
-        if let anchor {
-            showHeading(anchor: anchor)
-        } else {
-            restorePosition()
-        }
+        if let anchor { showHeading(anchor: anchor) }
     }
 
     /// Backspace: shows the document the last link was followed from, where it was left. One that
@@ -448,7 +439,6 @@ final class Controller {
             return
         }
         history.removeLast()
-        savePosition()
         var shown = visit.shown
         shown.identity = loaded.identity
         showInPlace(shown, document: loaded.document)
@@ -564,7 +554,7 @@ final class Controller {
     // MARK: - Position
 
     private func restorePosition() {
-        guard let file, shown.remembersPlace, let saved = positions.position(for: file) else { return }
+        guard let file, shown.isOpeningDocument, let saved = positions.position(for: file) else { return }
         var previous: (stop: Stop, text: String)?
         if let kind = saved.focusKind, let index = saved.focusIndex, let text = saved.focusText {
             switch kind {
@@ -577,11 +567,20 @@ final class Controller {
                     keeping: ViewAnchor(sourceLine: saved.sourceLine, offset: 0, focusRow: nil), previousFocus: previous)
     }
 
-    /// Saves the place in the file shown, unless it is standard input or a document whose place
-    /// is not remembered (`Shown.remembersPlace`). Every save (quitting, a termination signal,
-    /// going back, following a link onwards) comes through here.
+    /// Saves the place in the opening document, on quitting or a termination signal: where it is
+    /// shown now, or, while a followed document is shown, where the reader left it to follow a
+    /// link. Nothing about a followed document is ever saved; nothing at all for standard input.
     private func savePosition() {
-        guard let file, shown.remembersPlace else { return }
+        if shown.isOpeningDocument {
+            guard let file else { return }
+            positions.save(currentPlace(), for: file)
+        } else if let openingPlace {
+            positions.save(openingPlace.place, for: openingPlace.file)
+        }
+    }
+
+    /// The place in the document shown: the top line and the focused stop.
+    private func currentPlace() -> SavedPosition {
         var position = SavedPosition(sourceLine: state.anchor(in: layout).sourceLine)
         if let (stop, text) = previousFocus() {
             switch stop {
@@ -590,7 +589,7 @@ final class Controller {
             }
             position.focusText = text
         }
-        positions.save(position, for: file)
+        return position
     }
 
     private static let headingKind = "heading"
