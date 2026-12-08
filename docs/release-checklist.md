@@ -25,6 +25,14 @@ Ticking changes this file, so work on a copy.
 - [ ] In `~/Downloads`, run `shasum -a 256 -c mdpreview-<version>-macos-arm64.tar.gz.sha256` → it prints `mdpreview-<version>-macos-arm64.tar.gz: OK`.
 - [ ] Compare the two checksums in the draft's notes with the contents of the two `.sha256` files (`cat` each) → they are the same digits.
 
+## The disk image passes syspolicy_check
+
+GitHub's runner cannot check a disk image with `syspolicy_check` (its XProtect fails on every disk image, so the
+release's own check of the DMG there tests nothing; see "syspolicy_check and XProtect" in [Releasing](releasing.md)).
+This Mac can, so the check is made here, on the very file the draft holds.
+
+- [ ] Run `syspolicy_check distribution ~/Downloads/mdPreview-<version>.dmg` → it ends with `App passed all pre-distribution checks and is ready for distribution.`, exits without an error and reports no findings. (A line saying "Only one signature found … skipping dual signature check" is normal.) Any finding, a Warning included, is a failure: write it down and don't publish.
+
 ## The Mac app installs and opens
 
 - [ ] Double-click the DMG → it opens with no warning, and its window shows `mdPreview.app` and an `Applications` link, and nothing else.
