@@ -30,9 +30,10 @@ struct LayoutOptions: Sendable, Equatable {
     /// The file the document came from; nil for standard input. Relative links and images
     /// resolve against its folder, and `#x` against the file itself (see `LinkResolver`).
     var documentURL: URL?
-    /// Where relative links resolve when there is no `documentURL`. Read when the options are
-    /// made, so laying out stays free of input and output.
-    var workingDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+    /// Where relative links resolve when there is no `documentURL`: the working directory, which
+    /// the viewer and the printer capture once when they start. With neither, relative links
+    /// and anchors get no address.
+    var workingDirectory: URL?
     /// When set, each link and image whose address is listed is followed by its number, as
     /// `text[1]`, before wrapping: for output that writes no hyperlinks, where the address would
     /// otherwise be lost. Numbers come from `LinkResolver.destinations(in:documentURL:workingDirectory:)`.

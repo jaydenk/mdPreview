@@ -4,20 +4,35 @@ import MDPreviewCore
 /// Turns a link destination as written in a document into the absolute address a terminal
 /// hyperlink, or the printed link list, points at.
 ///
+/// Local files follow the Mac app's policy (`LinkOpener`): a Markdown file is linked directly,
+/// and any other file only through its folder, so a script, `.command` file or app placed beside
+/// a hostile document is never one click from opening.
+///
 /// - `#x` becomes the document's own `file://` URL with the fragment `x`.
-/// - Relative paths (links and images alike) become `file://` URLs against the document's folder,
-///   or against the working directory for standard input, where an anchor has nowhere to point.
+/// - Relative paths and `file:` URLs (links and images alike) resolve against the document's
+///   folder, or against `workingDirectory` for standard input, where an anchor has nowhere to
+///   point. A Markdown file gets its `file://` URL; any other file gets its folder's, ending `/`.
+///   With neither a document nor a working directory, relative references get no address.
 /// - `http`, `https` and `mailto` stay as written.
-/// - Every other scheme gets no address, nor does anything `Sanitiser.cleanLinkDestination`
-///   rejects, before or after resolving.
+/// - Every other scheme gets no address, nor does a `file:` URL naming another host, a raw
+///   destination holding a control or bidirectional character, or an address that
+///   `Sanitiser.cleanLinkDestination` rejects once resolved.
 enum LinkResolver {
-    static func destination(_ raw: String, documentURL: URL?, workingDirectory: URL) -> String? {
+    static func destination(_ raw: String, documentURL: URL?, workingDirectory: URL?) -> String? {
         // Checked before classifying: `LinkTarget.classify` drops controls as a browser would, but
         // a destination carrying a control or bidirectional character gets no link at all.
-        guard let cleaned = Sanitiser.cleanLinkDestination(raw) else { return nil }
+        // Spaces are left to the resolved address, which percent-encodes them.
+        guard !raw.unicodeScalars.contains(where: ControlCharacters.contains) else { return nil }
         let document = documentURL.map { $0.absoluteURL.standardizedFileURL }
-        let target = document.map { LinkTarget.classify(cleaned, relativeTo: $0) }
-            ?? LinkTarget.classify(cleaned, inFolder: workingDirectory)
+        let folder = document?.deletingLastPathComponent() ?? workingDirectory
+        let target = LinkTarget.classify(raw, inFolder: folder ?? URL(fileURLWithPath: "/", isDirectory: true))
+        if folder == nil {
+            // Nowhere to resolve against: only addresses that need no folder.
+            switch target {
+            case .web, .mail: break
+            default: return nil
+            }
+        }
         let address: String?
         switch target {
         case .anchor(let name):
@@ -27,7 +42,7 @@ enum LinkResolver {
         case .markdownFile(let url, let anchor):
             address = anchor.map { withFragment(url, $0) } ?? url.absoluteString
         case .otherFile(let url):
-            address = url.absoluteString
+            address = URL(fileURLWithPath: url.deletingLastPathComponent().path, isDirectory: true).absoluteString
         case .refused:
             address = nil
         }
@@ -36,7 +51,7 @@ enum LinkResolver {
 
     /// Every distinct address the document's links and images resolve to, in document order:
     /// the numbers printed output gives them, counting from 1.
-    static func destinations(in document: Document, documentURL: URL?, workingDirectory: URL) -> [String] {
+    static func destinations(in document: Document, documentURL: URL?, workingDirectory: URL?) -> [String] {
         var result: [String] = []
         var seen: Set<String> = []
         func note(_ raw: String) {
@@ -72,6 +87,11 @@ enum LinkResolver {
             blocks.append(contentsOf: block.children.reversed())
         }
         return result
+    }
+
+    /// The number each address is printed with: its place in `destinations`, counting from 1.
+    static func numbers(for destinations: [String]) -> [String: Int] {
+        Dictionary(destinations.enumerated().map { ($1, $0 + 1) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// The file URL with `fragment`, percent-encoded as a fragment needs.

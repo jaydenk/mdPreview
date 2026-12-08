@@ -47,7 +47,12 @@ public enum LinkTarget: Sendable, Equatable {
                 if let host = url.host, !host.isEmpty, host.lowercased() != "localhost" {
                     return .refused(scheme)
                 }
-                return localFile(path: url.path, fragment: url.fragment.map(decoded))
+                let path = url.path
+                guard !path.isEmpty else { return .refused(scheme) }
+                // `file:notes.md` is relative: to the folder, as a plain path would be, and never
+                // to the process's current directory.
+                let absolute = path.hasPrefix("/") ? path : URL(fileURLWithPath: path, relativeTo: folder).path
+                return localFile(path: absolute, fragment: url.fragment.map(decoded))
             default:
                 return .refused(scheme)
             }

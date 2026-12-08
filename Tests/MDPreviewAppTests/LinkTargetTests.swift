@@ -68,6 +68,13 @@ import MDPreviewCore
         #expect(classify(" \t ") == .refused(""))
     }
 
+    @Test func relativeFileURLResolvesAgainstTheDocumentsFolder() {
+        #expect(classify("file:notes.md") == .markdownFile(URL(fileURLWithPath: "/Users/u/docs/notes.md"), anchor: nil))
+        #expect(classify("file:sub/run.command") == .otherFile(URL(fileURLWithPath: "/Users/u/docs/sub/run.command")))
+        #expect(LinkTarget.classify("file:notes.md", inFolder: URL(fileURLWithPath: "/work/", isDirectory: true))
+            == .markdownFile(URL(fileURLWithPath: "/work/notes.md"), anchor: nil))
+    }
+
     @Test func fileURLWithARemoteHostIsRefused() {
         #expect(classify("file://server/share/x.md") == .refused("file"))
         #expect(classify("file://localhost/Users/u/docs/x.md") == .markdownFile(URL(fileURLWithPath: "/Users/u/docs/x.md"), anchor: nil))

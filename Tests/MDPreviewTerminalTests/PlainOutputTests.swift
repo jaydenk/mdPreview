@@ -26,10 +26,11 @@ private struct Scratch: ~Copyable {
 /// links are numbered.
 private func layOutPlain(_ markdown: String, width: Int, file: URL? = nil) -> LaidOutDocument {
     let document = MarkdownParser.parse(Data(markdown.utf8))
-    var options = LayoutOptions(width: width, marksStrikethrough: true, documentURL: file)
-    let destinations = LinkResolver.destinations(in: document, documentURL: file,
-                                                 workingDirectory: options.workingDirectory)
-    options.linkNumbers = Dictionary(uniqueKeysWithValues: destinations.enumerated().map { ($1, $0 + 1) })
+    let workingDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+    var options = LayoutOptions(width: width, marksStrikethrough: true, documentURL: file,
+                                workingDirectory: workingDirectory)
+    let destinations = LinkResolver.destinations(in: document, documentURL: file, workingDirectory: workingDirectory)
+    options.linkNumbers = LinkResolver.numbers(for: destinations)
     return DocumentLayout.layOut(document, options: options)
 }
 
@@ -433,8 +434,26 @@ struct PlainOutputTests {
 
             Links:
               [1] https://b.example/
-              [2] \(folder.appendingPathComponent("p.png").absoluteString)
+              [2] \(URL(fileURLWithPath: folder.path, isDirectory: true).absoluteString)
               [3] \(folder.appendingPathComponent("doc.md").absoluteString)#top
+
+            """)
+    }
+
+    @Test func plainListShowsTheFolderForFilesThatAreNotMarkdown() async throws {
+        let scratch = try Scratch()
+        let markdown = "[run](run.command) [app](Thing.app) ![photo](photo.png) [notes](notes.md)\n"
+        let url = try scratch.file("doc.md", Data(markdown.utf8))
+        let folder = url.deletingLastPathComponent().absoluteURL.standardizedFileURL
+        let folderAddress = URL(fileURLWithPath: folder.path, isDirectory: true).absoluteString
+        let result = await render(.file(url))
+        #expect(folderAddress.hasSuffix("/"))
+        #expect(result.output == """
+              run[1] app[1] [image: photo][1] notes[2]
+
+            Links:
+              [1] \(folderAddress)
+              [2] \(folder.appendingPathComponent("notes.md").absoluteString)
 
             """)
     }

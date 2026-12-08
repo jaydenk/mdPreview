@@ -18,6 +18,8 @@ final class Controller {
     private let terminal: Terminal
     /// The file shown; nil for standard input.
     private let file: URL?
+    /// The working directory when the viewer started, where standard input's relative links point.
+    private let workingDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
     /// `--width`: the most columns text may take, gutter included.
     private let width: Int?
     private let positions: PositionStore
@@ -255,7 +257,9 @@ final class Controller {
 
     private var contentWidth: Int { Self.contentWidth(columns: state.size.columns, width: width) }
 
-    private var layoutOptions: LayoutOptions { LayoutOptions(width: contentWidth, documentURL: file) }
+    private var layoutOptions: LayoutOptions {
+        LayoutOptions(width: contentWidth, documentURL: file, workingDirectory: workingDirectory)
+    }
 
     /// A layout of a document just loaded, using whatever highlighting is already known for its code.
     private func layOutNewDocument() -> LaidOutDocument {

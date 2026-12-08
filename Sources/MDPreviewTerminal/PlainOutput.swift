@@ -92,13 +92,13 @@ func renderPlain(
 
     let usesColour = ColourPolicy.usesColour(colour, environment: environment, outputIsTerminal: false)
     let contentWidth = max(1, (width ?? defaultWidth) - LayoutOptions.gutterWidth)
-    var options = LayoutOptions(width: contentWidth, marksStrikethrough: !usesColour, documentURL: file)
+    let workingDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+    var options = LayoutOptions(width: contentWidth, marksStrikethrough: !usesColour, documentURL: file,
+                                workingDirectory: workingDirectory)
     // Hyperlinks come with colour; without them each link is numbered and listed at the end.
     let destinations = usesColour ? [] : LinkResolver.destinations(
-        in: document, documentURL: file, workingDirectory: options.workingDirectory)
-    if !usesColour {
-        options.linkNumbers = Dictionary(uniqueKeysWithValues: destinations.enumerated().map { ($1, $0 + 1) })
-    }
+        in: document, documentURL: file, workingDirectory: workingDirectory)
+    if !usesColour { options.linkNumbers = LinkResolver.numbers(for: destinations) }
     var laidOut = DocumentLayout.layOut(document, options: options)
 
     if usesColour {
