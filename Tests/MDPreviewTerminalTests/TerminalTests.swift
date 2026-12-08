@@ -223,7 +223,7 @@ struct TerminalTests {
         let file = URL(fileURLWithPath: "/tmp/plan.md")
         #expect(HandOff.appBundleID == "io.github.jaydenk.mdPreview")
         #expect(HandOff.openInAppCommand(file: file) == ["/usr/bin/open", "-b", "io.github.jaydenk.mdPreview", "/tmp/plan.md"])
-        #expect(HandOff.revealCommand(file: file) == ["/usr/bin/open", "-R", "/tmp/plan.md"])
+        #expect(HandOff.revealCommand(file: file) == ["/usr/bin/open", "-R", "--", "/tmp/plan.md"])
     }
 
     @Test(

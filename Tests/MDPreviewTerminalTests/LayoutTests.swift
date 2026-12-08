@@ -381,6 +381,20 @@ struct LayoutTests {
         #expect(linkedSnapshot("[x](\(destination))") == "[u,blue,link=\(address)]x[/]")
     }
 
+    @Test(arguments: [
+        ("mailto:a@b.c?subject=Hi&attach=/etc/passwd", "mailto:a@b.c?subject=Hi"),
+        ("mailto:a@b.c?ATTACHMENT=x", "mailto:a@b.c"),
+        ("mailto:a@b.c?Attach=%2Fetc%2Fpasswd&body=Hello&attachment=y", "mailto:a@b.c?body=Hello"),
+        ("mailto:a@b.c?%61ttach=/etc/passwd", "mailto:a@b.c"),
+        ("mailto:a@b.c", "mailto:a@b.c"),
+        ("mailto:a@b.c?subject=attach&cc=d@e.f", "mailto:a@b.c?subject=attach&cc=d@e.f"),
+    ])
+    func mailLinksLoseTheirAttachmentParameters(destination: String, address: String) {
+        // A mail app may attach the named local file to the message it opens.
+        #expect(LinkResolver.hyperlinkAddress(destination) == address)
+        #expect(encodedLayout("[x](\(destination))").contains("\u{1B}]8;;\(address)\u{1B}\\"))
+    }
+
     @Test(arguments: ["ftp://x", "ssh://x", "x-custom://y", "javascript:alert(1)", "data:text/html,x", ""])
     func otherSchemesGetNoHyperlink(destination: String) {
         #expect(LinkResolver.hyperlinkAddress(destination) == nil)

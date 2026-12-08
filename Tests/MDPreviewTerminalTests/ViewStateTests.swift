@@ -1487,6 +1487,37 @@ struct ViewStateTests {
         #expect(viewer.state.focus == .heading(0))
     }
 
+    /// Five columns of at least 8 cells cannot fit 38: the table scrolls sideways, its last
+    /// column (holding the link) beyond the right edge.
+    private static let wideTableWithLink = """
+        | Column 1 | Column 2 | Column 3 | Column 4 | Column 5 |
+        |---|---|---|---|---|
+        | aaaaaaaa | bbbbbbbb | cccccccc | dddddddd | [farlink](far.md) |
+        """
+
+    private static func linkIsOnScreen(_ viewer: Viewer) -> Bool {
+        viewer.frame().dropLast().contains { $0.plainText.contains("farlink") }
+    }
+
+    @Test func aLinkInATableScrolledSidewaysIsBroughtIntoViewWhenFocused() {
+        var viewer = Viewer(Self.wideTableWithLink, columns: 40)
+        #expect(viewer.layout.widestTableOverflow > 0)
+        #expect(!Self.linkIsOnScreen(viewer))
+        viewer.press(.character("l"))
+        #expect(viewer.state.sideways > 0)
+        #expect(Self.linkIsOnScreen(viewer))
+    }
+
+    @Test func aLinkScrolledOutOfViewSidewaysIsBroughtBackBeforeItIsFollowed() {
+        var viewer = Viewer(Self.wideTableWithLink, columns: 40)
+        viewer.press(.character("l"))
+        while viewer.state.sideways > 0 { viewer.press(.left) }
+        #expect(!Self.linkIsOnScreen(viewer))
+        #expect(viewer.press(.enter) == [])
+        #expect(Self.linkIsOnScreen(viewer))
+        #expect(viewer.press(.enter) == [.followLink("far.md")])
+    }
+
     @Test func adoptKeepsTheLinkFocusAtANewWidth() throws {
         var viewer = Viewer(Self.linksMarkdown)
         viewer.press(.character("l"), .character("l"), .character("l"))

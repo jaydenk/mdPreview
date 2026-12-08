@@ -357,62 +357,35 @@ final class Controller {
         var title: String
         /// The identity of the file as read: the watcher's baseline. Nil for standard input.
         var identity: FileIdentity?
+        /// True when it was reached by following a link. Its place is then remembered under the
+        /// path the link gave, standardised but with symbolic links left as they are, so the
+        /// positions file never records where a link such as `key.md -> ~/.ssh/id_ed25519` points.
+        /// A file named on the command line is remembered under its real path, as before.
+        var wasFollowed = false
     }
 
     /// A document left by following a link: where to come back to, and how it looked.
     private struct Visit {
-        var file: URL
+        var shown: Shown
         var anchor: ViewAnchor
         var focus: (stop: Stop, text: String)?
         var linkFocus: LinkFocus?
     }
 
-    /// What a link's local target is on disk, looked at without opening it.
-    enum LocalKind: Equatable {
-        case missing
-        /// Cannot be looked at (a folder on the way is not searchable, for one).
-        case unreadable
-        case regularFile
-        /// A folder (a package included), a device, a FIFO or a socket.
-        case other
-    }
-
-    /// What is at `url`: `lstat`, so a symbolic link is seen as one, and then, for a link only,
-    /// `stat` for what it resolves to. A link that resolves to nothing is missing. This is only
-    /// the check before reading; `DocumentLoader.load` checks the opened file again.
-    nonisolated static func localKind(of url: URL) -> LocalKind {
-        var info = stat()
-        guard lstat(url.path, &info) == 0 else { return Self.kind(forErrno: errno) }
-        if (info.st_mode & S_IFMT) == S_IFLNK {
-            guard stat(url.path, &info) == 0 else { return Self.kind(forErrno: errno) }
-        }
-        return (info.st_mode & S_IFMT) == S_IFREG ? .regularFile : .other
-    }
-
-    private nonisolated static func kind(forErrno code: Int32) -> LocalKind {
-        code == ENOENT || code == ENOTDIR || code == ELOOP ? .missing : .unreadable
-    }
-
-    /// Follows a link, by what `LinkResolver.target` makes of its destination:
-    /// - within the document: scrolls to the heading;
-    /// - `http`, `https`, `mailto`: `open` with the cleaned address (`hyperlinkAddress`);
-    /// - a Markdown file: shown in place, read as text like a file named on the command line;
-    /// - any other local file or folder: revealed in Finder, never opened;
-    /// - any other scheme: a notice, and nothing is run.
-    /// From standard input there is no folder for a relative path to mean anything in, so local
-    /// links give a notice.
+    /// Follows a link: `LinkAction.decide` chooses what happens, from what `LinkResolver.target`
+    /// makes of the destination and what is on disk there; this only does it. From standard input
+    /// there is no folder for a relative path to mean anything in (`workingDirectory: nil`).
     private func follow(_ destination: String) {
-        guard let target = LinkResolver.target(destination, documentURL: file, workingDirectory: nil) else {
-            setNotice(LinkResolver.isSafe(destination)
-                      ? "Cannot follow local links from standard input" : "Not opened: the link has control characters")
-            return
-        }
-        switch target {
-        case .anchor(let name): showHeading(anchor: name)
-        case .web, .mail: openAddress(destination)
-        case .markdownFile(let url, let anchor): openInPlace(url, anchor: anchor)
-        case .otherFile(let url): reveal(url)
-        case .refused(let scheme): setNotice(scheme.isEmpty ? "Not opened: empty link" : "Not opened: \(scheme) links")
+        let target = LinkResolver.target(destination, documentURL: file, workingDirectory: nil)
+        let kind = target?.localURL.map(LocalKind.of)
+        switch LinkAction.decide(destination: destination, target: target, kind: kind, currentFile: file) {
+        case .showHeading(let anchor): showHeading(anchor: anchor)
+        case .nothing: break
+        case .openInPlace(let url, let anchor): openInPlace(url, anchor: anchor)
+        case .reveal(let url): reveal(url)
+        case .openAddress(let address):
+            if runChild(HandOff.openAddressCommand(address)) != 0 { setNotice("Could not open the link") }
+        case .notice(let text): setNotice(text)
         }
     }
 
@@ -422,42 +395,32 @@ final class Controller {
         }
     }
 
-    private func openAddress(_ destination: String) {
-        guard let address = LinkResolver.hyperlinkAddress(destination) else {
-            setNotice("Not opened: the address has spaces or is too long")
-            return
-        }
-        if runChild(HandOff.openAddressCommand(address)) != 0 { setNotice("Could not open the link") }
-    }
-
     /// Reveals a linked file or folder in Finder (`open -R`), which selects it and runs nothing.
     private func reveal(_ url: URL) {
-        let name = url.lastPathComponent
-        switch Self.localKind(of: url) {
-        case .missing: setNotice("Not found: \(name)")
-        case .unreadable: setNotice("Cannot read \(name)")
-        case .regularFile, .other:
-            if runChild(HandOff.revealLinkedFileCommand(file: url)) != 0 { setNotice("Could not reveal \(name) in Finder") }
-        }
+        if runChild(HandOff.revealCommand(file: url)) != 0 { setNotice("Could not reveal \(url.lastPathComponent) in Finder") }
     }
 
-    /// Shows a linked Markdown file in place of this one, at `anchor` when given, else where it
-    /// was last left. Only a regular file (or a symbolic link to one) is read, with the size limit
-    /// and UTF-8 handling of a file named on the command line; a folder, a package, a device or a
-    /// FIFO with a Markdown name is only revealed in Finder.
+    /// Shows a linked Markdown file, which `LinkAction` found to be a regular file, in place of
+    /// this one, at `anchor` when given, else where it was last left. It is read with the size
+    /// limit and UTF-8 handling of a file named on the command line.
     private func openInPlace(_ url: URL, anchor: String?) {
-        if let file, file.absoluteURL.standardizedFileURL.path == url.standardizedFileURL.path {
-            if let anchor { showHeading(anchor: anchor) }
+        let loaded: LoadedDocument
+        do {
+            loaded = try DocumentLoader.load(url)
+        } catch {
+            Self.log.notice("Following a link failed (\(String(describing: error), privacy: .public)) for \(url.path, privacy: .private)")
+            setNotice(LinkAction.notice(for: error, name: url.lastPathComponent))
             return
         }
-        guard let loaded = readLinked(url) else { return }
-        if let file {
+        if file != nil {
             savePosition()
-            history.append(Visit(file: file, anchor: state.anchor(in: layout), focus: previousFocus(),
+            history.append(Visit(shown: shown, anchor: state.anchor(in: layout), focus: previousFocus(),
                                  linkFocus: state.linkFocus))
             if history.count > Self.historyLimit { history.removeFirst(history.count - Self.historyLimit) }
         }
-        showInPlace(url, loaded: loaded)
+        // Reached by a link: its place is kept under the link's own path (see `Shown`).
+        showInPlace(Shown(file: url, title: url.lastPathComponent, identity: loaded.identity, wasFollowed: true),
+                    document: loaded.document)
         if let anchor {
             showHeading(anchor: anchor)
         } else {
@@ -465,61 +428,35 @@ final class Controller {
         }
     }
 
-    /// The linked file read as a document, or nil with a notice saying why not. A folder or other
-    /// special file is revealed instead.
-    private func readLinked(_ url: URL) -> LoadedDocument? {
-        let name = url.lastPathComponent
-        switch Self.localKind(of: url) {
-        case .missing:
-            setNotice("Not found: \(name)")
-            return nil
-        case .unreadable:
-            setNotice("Cannot read \(name)")
-            return nil
-        case .other:
-            reveal(url)
-            return nil
-        case .regularFile:
-            break
-        }
-        do {
-            return try DocumentLoader.load(url)
-        } catch {
-            Self.log.notice("Following a link failed (\(String(describing: error), privacy: .public)) for \(url.path, privacy: .private)")
-            switch error {
-            case .missing: setNotice("Not found: \(name)")
-            case .tooLarge: setNotice("Not opened: \(name) is larger than 16 MiB")
-            case .notAFile: setNotice("Not opened: \(name) is not a file")
-            case .unreadable: setNotice("Cannot read \(name)")
-            }
-            return nil
-        }
-    }
-
-    /// Backspace: shows the document the last link was followed from, where it was left.
+    /// Backspace: shows the document the last link was followed from, where it was left. One that
+    /// cannot be read now stays in the history, so a later Backspace can still go back to it.
     private func goBack() {
-        guard let visit = history.popLast() else {
+        guard let visit = history.last else {
             setNotice("Nothing to go back to")
             return
         }
-        guard Self.localKind(of: visit.file) == .regularFile, let loaded = try? DocumentLoader.load(visit.file) else {
-            setNotice("Cannot go back: \(visit.file.lastPathComponent) cannot be read")
+        guard let file = visit.shown.file, LocalKind.of(file) == .regularFile,
+              let loaded = try? DocumentLoader.load(file) else {
+            setNotice("Cannot go back: \(visit.shown.title) cannot be read")
             return
         }
+        history.removeLast()
         savePosition()
-        showInPlace(visit.file, loaded: loaded)
+        var shown = visit.shown
+        shown.identity = loaded.identity
+        showInPlace(shown, document: loaded.document)
         state.linkFocus = visit.linkFocus
         state.adopt(layout: layout, document: document, keeping: visit.anchor, previousFocus: visit.focus)
     }
 
-    /// Makes `url` the file shown, from the top, with nothing focused: its name in the status bar
-    /// and the window title, and the watcher moved to it.
-    private func showInPlace(_ url: URL, loaded: LoadedDocument) {
+    /// Makes `shown` the document shown, from the top, with nothing focused: its name in the
+    /// status bar and the window title, and the watcher moved to its file.
+    private func showInPlace(_ shown: Shown, document: Document) {
         watcher?.stop()
         watcher = nil
-        shown = Shown(file: url, title: url.lastPathComponent, identity: loaded.identity)
+        self.shown = shown
         terminal.setTitle(title)
-        document = loaded.document
+        self.document = document
         var fresh = ViewState(size: state.size)
         fresh.isMouseOn = state.isMouseOn
         state = fresh
@@ -620,7 +557,7 @@ final class Controller {
     // MARK: - Position
 
     private func restorePosition() {
-        guard let file, let saved = positions.position(for: file) else { return }
+        guard let file, let saved = positions.position(for: file, resolvingSymbolicLinks: !shown.wasFollowed) else { return }
         var previous: (stop: Stop, text: String)?
         if let kind = saved.focusKind, let index = saved.focusIndex, let text = saved.focusText {
             switch kind {
@@ -643,7 +580,7 @@ final class Controller {
             }
             position.focusText = text
         }
-        positions.save(position, for: file)
+        positions.save(position, for: file, resolvingSymbolicLinks: !shown.wasFollowed)
     }
 
     private static let headingKind = "heading"

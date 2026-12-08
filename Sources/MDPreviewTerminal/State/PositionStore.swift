@@ -65,13 +65,17 @@ struct PositionStore: Sendable {
     }
 
     /// The saved position, clamped (see `SavedPosition.clamped()`), or nil when there is none.
-    func position(for document: URL) -> SavedPosition? {
-        load().entries[Self.key(for: document)]?.position.clamped()
+    /// `resolvingSymbolicLinks` as for `save`.
+    func position(for document: URL, resolvingSymbolicLinks: Bool = true) -> SavedPosition? {
+        load().entries[Self.key(for: document, resolvingSymbolicLinks: resolvingSymbolicLinks)]?.position.clamped()
     }
 
-    func save(_ position: SavedPosition, for document: URL) {
+    /// Saves the position under the document's real path, or, with `resolvingSymbolicLinks`
+    /// false, under its standardised path with symbolic links left as they are, so the file never
+    /// records where a link points.
+    func save(_ position: SavedPosition, for document: URL, resolvingSymbolicLinks: Bool = true) {
         var file = load()
-        file.entries[Self.key(for: document)] = Entry(position: position, savedAt: now().timeIntervalSinceReferenceDate)
+        file.entries[Self.key(for: document, resolvingSymbolicLinks: resolvingSymbolicLinks)] = Entry(position: position, savedAt: now().timeIntervalSinceReferenceDate)
         if file.entries.count > Self.maximumEntries {
             // Least recently saved first; the key breaks ties so the choice is deterministic.
             let oldest = file.entries
@@ -84,11 +88,11 @@ struct PositionStore: Sendable {
 
     // MARK: Keys
 
-    /// The document's real path: symbolic links resolved when it exists, otherwise its
-    /// standardised absolute path.
-    private static func key(for document: URL) -> String {
+    /// The document's real path: symbolic links resolved when it exists (and
+    /// `resolvingSymbolicLinks`), otherwise its standardised absolute path.
+    private static func key(for document: URL, resolvingSymbolicLinks: Bool) -> String {
         let standardised = document.standardizedFileURL
-        if FileManager.default.fileExists(atPath: standardised.path) {
+        if resolvingSymbolicLinks, FileManager.default.fileExists(atPath: standardised.path) {
             return standardised.resolvingSymlinksInPath().path
         }
         return standardised.path

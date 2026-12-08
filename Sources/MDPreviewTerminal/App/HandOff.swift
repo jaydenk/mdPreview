@@ -57,9 +57,11 @@ enum HandOff {
         [openTool, "-b", appBundleID, path(of: file)]
     }
 
-    /// `open -R <file>`: selects the file in a Finder window, and opens nothing.
+    /// `open -R -- <file>`: selects the file in a Finder window, and opens nothing. For `F` (the
+    /// document's own file) and for a followed link to a local file. `--` ends the options before
+    /// the path (open(1) accepts it), though an absolute path cannot start with `-` anyway.
     static func revealCommand(file: URL) -> [String] {
-        [openTool, "-R", path(of: file)]
+        [openTool, "-R", "--", path(of: file)]
     }
 
     /// `open <address>`, for a followed web or mail link. `address` must be the cleaned address
@@ -67,13 +69,6 @@ enum HandOff {
     /// `-`), never the destination as written; LaunchServices gives it to the browser or the mail app.
     static func openAddressCommand(_ address: String) -> [String] {
         [openTool, address]
-    }
-
-    /// `open -R -- <file>`, for a followed link to a local file that is not shown in place: Finder
-    /// selects it and nothing is opened or run. The path comes from the document, so `--` ends
-    /// the options before it (open(1) accepts `--`), though an absolute path cannot start with `-`.
-    static func revealLinkedFileCommand(file: URL) -> [String] {
-        [openTool, "-R", "--", path(of: file)]
     }
 
     /// The file's absolute path.

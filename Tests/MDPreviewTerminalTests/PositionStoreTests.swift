@@ -27,6 +27,23 @@ struct PositionStoreTests {
         SavedPosition(sourceLine: line, focusKind: nil, focusIndex: nil, focusText: nil)
     }
 
+    @Test func withoutResolvingLinksASymbolicLinkIsKeptUnderItsOwnPath() throws {
+        try withTemporaryDirectory { directory in
+            let target = try document("secret.md", in: directory)
+            let link = directory.appending(path: "key.md")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+            let storeFile = directory.appending(path: "state/positions.json")
+            let store = PositionStore(fileURL: storeFile)
+            store.save(position(7), for: link, resolvingSymbolicLinks: false)
+            let written = try String(contentsOf: storeFile, encoding: .utf8)
+            #expect(!written.contains("secret.md"))
+            #expect(written.contains("key.md"))
+            #expect(store.position(for: link, resolvingSymbolicLinks: false)?.sourceLine == 7)
+            // Resolved, the link means its target, which has nothing saved.
+            #expect(store.position(for: link) == nil)
+        }
+    }
+
     private func document(_ name: String, in directory: URL) throws -> URL {
         let url = directory.appending(path: name)
         try "# Title\n".write(to: url, atomically: true, encoding: .utf8)

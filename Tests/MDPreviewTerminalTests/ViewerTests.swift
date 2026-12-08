@@ -1168,7 +1168,7 @@ struct ViewerTests {
         try await pty.waitForScreen("the keys box") { $0.row(containing: "Show or close this help") != nil }
         #expect(try workspace.recordedOpens() == [
             ["/usr/bin/open", "-b", "io.github.jaydenk.mdPreview", file.path],
-            ["/usr/bin/open", "-R", file.path],
+            ["/usr/bin/open", "-R", "--", file.path],
         ])
         #expect(!pty.outputSoFar.contains("\u{1B}[?1049l"), "open never needs the terminal given up")
         try pty.send("q")
@@ -1356,6 +1356,79 @@ struct ViewerTests {
         try pty.send("\u{7F}")
         try await pty.waitForScreen(after: offset, "nothing further back") { $0.statusBar.contains("Nothing to go back to") }
         try await pty.quit()
+    }
+
+    @Test("Backspace to a document that cannot be read for now says so and keeps it, so a later Backspace still goes back")
+    func linkBackToAnUnreadableDocumentKeepsIt() async throws {
+        let workspace = try Workspace()
+        let plan = try workspace.write("plan.md", "# Plan\n\n[the notes](notes.md)\n")
+        try workspace.write("notes.md", "# Notes\n")
+        let pty = try workspace.open([plan.path])
+        try await pty.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
+        var offset = pty.offset
+        try pty.send("l\r")
+        try await pty.waitForScreen(after: offset, "the notes") { $0.statusBar.contains("notes.md") }
+
+        #expect(chmod(plan.path, 0) == 0)
+        defer { chmod(plan.path, 0o644) }
+        offset = pty.offset
+        try pty.send("\u{7F}")
+        try await pty.waitForScreen(after: offset, "the refusal") {
+            $0.statusBar.contains("Cannot go back: plan.md cannot be read") && $0.row(containing: "Notes") != nil
+        }
+        #expect(chmod(plan.path, 0o644) == 0)
+        offset = pty.offset
+        try pty.send("\u{7F}")
+        try await pty.waitForScreen(after: offset, "the plan again") {
+            $0.statusBar.contains("plan.md") && $0.row(containing: "Plan") != nil
+        }
+        try await pty.quit()
+    }
+
+    @Test("Following a symbolic link remembers the place under the link's own path, never its target's")
+    func linkThroughASymbolicLinkKeepsItsTargetOutOfThePositionsFile() async throws {
+        let workspace = try Workspace()
+        let secret = workspace.directory.appendingPathComponent("hidden-folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: secret, withIntermediateDirectories: true)
+        let target = try workspace.write("hidden-folder/private-key.md", "# Key\n\n" + filler(1...40) + "\n")
+        let key = workspace.directory.appendingPathComponent("key.md")
+        try FileManager.default.createSymbolicLink(at: key, withDestinationURL: target)
+        try workspace.write("notes.md", "# Notes\n\n" + filler(1...40) + "\n")
+        let plan = try workspace.write("plan.md", "# Plan\n\n[key](key.md) [notes](notes.md)\n")
+
+        // Into the symbolic link, scroll, back; into the ordinary file, scroll, quit.
+        let pty = try workspace.open([plan.path])
+        try await pty.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
+        var offset = pty.offset
+        try pty.send("l\r")
+        try await pty.waitForScreen(after: offset, "the key") { $0.statusBar.contains("key.md") }
+        offset = pty.offset
+        try pty.send("G\u{7F}")
+        try await pty.waitForScreen(after: offset, "the plan again") { $0.statusBar.contains("plan.md") }
+        offset = pty.offset
+        try pty.send("ll\r")
+        try await pty.waitForScreen(after: offset, "the notes") { $0.statusBar.contains("notes.md") }
+        offset = pty.offset
+        try pty.send("G")
+        let scrolled = try await pty.waitForScreen(after: offset, "the notes' end") { $0.row(containing: "Filler 40.") != nil }
+        try await pty.quit()
+
+        let saved = try String(contentsOf: workspace.positionsFile, encoding: .utf8)
+        #expect(!saved.contains("hidden-folder"), "the link's target must not be written: \(saved)")
+        #expect(!saved.contains("private-key"))
+        #expect(saved.contains("key.md"))
+        #expect(saved.contains("notes.md"))
+
+        // An ordinary file reached by a link still opens where it was left.
+        let again = try workspace.open([plan.path])
+        try await again.waitForScreen("the plan") { $0.statusBar.contains("plan.md") }
+        offset = again.offset
+        try again.send("ll\r")
+        let reopened = try await again.waitForScreen(after: offset, "the notes where they were left") {
+            $0.statusBar.contains("notes.md")
+        }
+        #expect(reopened[0] == scrolled[0])
+        try await again.quit()
     }
 
     @Test("A link with an anchor opens the file at that heading, and a link within the document scrolls to its heading")

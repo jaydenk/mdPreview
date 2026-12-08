@@ -417,15 +417,49 @@ struct ViewState: Sendable, Equatable {
         return [.toggle(taskIndex: index)]
     }
 
-    /// Follows the focused link only while the reader can see it; one scrolled out of view is
-    /// first brought back into view, as a focused task is.
+    /// Follows the focused link only while the reader can see it; one scrolled out of view, up,
+    /// down or (in a table too wide for the pane) sideways, is first brought back into view, as a
+    /// focused task is.
     private mutating func followFocusedLink(in layout: LaidOutDocument) -> [Effect] {
         guard let linkFocus else { return [] }
-        guard visibleLines(in: layout).contains(linkFocus.line) else {
-            scrollIntoView(linkFocus.line, in: layout)
+        guard isShowing(linkFocus, in: layout) else {
+            bringIntoView(linkFocus, in: layout)
             return []
         }
         return [.followLink(linkFocus.destination)]
+    }
+
+    /// Cells of a row's content the screen shows: the columns less the gutter.
+    private var shownCells: Int { max(size.columns - LayoutOptions.gutterWidth, 1) }
+
+    /// Where the link's text starts on its first line, in cells from the start of the content.
+    private static func startCell(ofLink ordinal: Int, on line: RenderedLine) -> Int? {
+        var cells = 0
+        for span in line.content.spans {
+            if span.style.linkOrdinal == ordinal { return cells }
+            cells += span.text.displayWidth
+        }
+        return nil
+    }
+
+    /// True when the link's first line is in view and, on a row that scrolls sideways, the start
+    /// of its text is too.
+    private func isShowing(_ link: LinkFocus, in layout: LaidOutDocument) -> Bool {
+        guard visibleLines(in: layout).contains(link.line) else { return false }
+        let line = layout.lines[link.line]
+        guard line.scrollsSideways, let start = Self.startCell(ofLink: link.ordinal, on: line) else { return true }
+        return (sideways..<(sideways + shownCells)).contains(start)
+    }
+
+    /// Scrolls the link's first line to the focus row when it is out of view, and on a row that
+    /// scrolls sideways, sideways so its text starts in view.
+    private mutating func bringIntoView(_ link: LinkFocus, in layout: LaidOutDocument) {
+        scrollIntoView(link.line, in: layout)
+        guard layout.lines.indices.contains(link.line) else { return }
+        let line = layout.lines[link.line]
+        guard line.scrollsSideways, let start = Self.startCell(ofLink: link.ordinal, on: line),
+              !(sideways..<(sideways + shownCells)).contains(start) else { return }
+        sideways = min(start, max(layout.widestTableOverflow, 0))
     }
 
     /// The line `e` opens the editor at: the focused stop's source line, else the top line's,
@@ -505,8 +539,9 @@ struct ViewState: Sendable, Equatable {
             next = forward ? drawn.first : drawn.last
         }
         guard let ordinal = next, let line = layout.links[ordinal].line else { return }
-        linkFocus = LinkFocus(line: line, ordinal: ordinal, destination: layout.links[ordinal].destination)
-        scrollIntoView(line, in: layout)
+        let link = LinkFocus(line: line, ordinal: ordinal, destination: layout.links[ordinal].destination)
+        linkFocus = link
+        bringIntoView(link, in: layout)
     }
 
     /// Focuses the heading whose anchor is `anchor`, compared exactly and then ignoring case (as

@@ -18,14 +18,40 @@ import MDPreviewCore
 /// Relative paths and `file:` URLs resolve against the document's folder, or against
 /// `workingDirectory` for standard input; with neither, a local file has no target.
 enum LinkResolver {
-    /// The address to write into a terminal hyperlink, or nil. Only `http`, `https` and `mailto`.
+    /// The address to write into a terminal hyperlink, or to give to `open` when the link is
+    /// followed, or nil. Only `http`, `https` and `mailto`; a `mailto` address loses its
+    /// `attach` and `attachment` fields (see `withoutAttachments`).
     static func hyperlinkAddress(_ raw: String) -> String? {
         guard isSafe(raw) else { return nil }
         // The folder cannot matter: only schemes that name their own address are kept.
         switch LinkTarget.classify(raw, inFolder: URL(fileURLWithPath: "/", isDirectory: true)) {
-        case .web(let url), .mail(let url): return Sanitiser.cleanLinkDestination(url.absoluteString)
+        case .web(let url): return Sanitiser.cleanLinkDestination(url.absoluteString)
+        case .mail(let url): return Sanitiser.cleanLinkDestination(withoutAttachments(url.absoluteString))
         case .anchor, .markdownFile, .otherFile, .refused: return nil
         }
+    }
+
+    /// The fields of a `mailto` query whose name, percent-decoded and in any letter case, is one
+    /// of these are dropped: some mail apps attach the local file such a field names to the
+    /// message they open, so a document could have a private file sent on by one click.
+    static let attachmentFields: Set<String> = ["attach", "attachment"]
+
+    /// A `mailto` address without its attachment fields; the other fields keep their order and
+    /// their encoding, and a query left empty is dropped with its `?`.
+    private static func withoutAttachments(_ address: String) -> String {
+        var rest = Substring(address)
+        var fragment = ""
+        if let hash = rest.firstIndex(of: "#") {
+            fragment = String(rest[hash...])
+            rest = rest[..<hash]
+        }
+        guard let question = rest.firstIndex(of: "?") else { return address }
+        let kept = rest[rest.index(after: question)...].split(separator: "&", omittingEmptySubsequences: false).filter { field in
+            let name = field.prefix { $0 != "=" }
+            return !attachmentFields.contains((name.removingPercentEncoding ?? String(name)).lowercased())
+        }
+        let base = String(rest[..<question])
+        return (kept.isEmpty ? base : base + "?" + kept.joined(separator: "&")) + fragment
     }
 
     /// The destination classified, local paths resolved, for following inside mdpreview; nil
