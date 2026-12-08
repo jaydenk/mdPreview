@@ -953,26 +953,104 @@ import WebKit
         }
     }
 
-    @Test func contextMenuKeepsOnlyCopyLookUpAndShare() throws {
-        // The identifiers are WebKit's own constants.
-        for name in ["_WKMenuItemIdentifierCopy", "_WKMenuItemIdentifierLookUp", "_WKMenuItemIdentifierShareMenu"] {
-            let symbol = try #require(dlsym(UnsafeMutableRawPointer(bitPattern: -2), name), "\(name) missing")
+    /// A menu of WebKit-style items: each short name becomes `WKMenuItemIdentifier<name>`, as title
+    /// and identifier, aimed at `target`; "" is a separator.
+    static func webKitMenu(_ names: [String], target: AnyObject? = nil) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for name in names {
+            guard !name.isEmpty else {
+                menu.addItem(.separator())
+                continue
+            }
+            let item = NSMenuItem(title: "WKMenuItemIdentifier" + name,
+                                  action: #selector(WebKitMenuTarget.forwardContextMenuAction(_:)), keyEquivalent: "")
+            item.identifier = NSUserInterfaceItemIdentifier("WKMenuItemIdentifier" + name)
+            item.target = target
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @Test func contextMenuKeepsLinkTranslateAndSpeechItemsInOrder() throws {
+        // The identifiers are WebKit's own constants (exported by WebKit; no header declares them).
+        let names = ["Copy", "LookUp", "ShareMenu", "CopyLink", "OpenLink", "Translate", "SpeechMenu"]
+        for name in names {
+            let symbol = try #require(
+                dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_WKMenuItemIdentifier" + name), "\(name) missing")
             let value = symbol.assumingMemoryBound(to: NSString.self).pointee as String
             #expect(DocumentPage.keptMenuItems.contains(NSUserInterfaceItemIdentifier(value)))
         }
-        #expect(DocumentPage.keptMenuItems.count == 3)
+        #expect(DocumentPage.keptMenuItems.count == 7)
 
-        let menu = NSMenu()
-        for id in ["WKMenuItemIdentifierReload", "WKMenuItemIdentifierCopy", "", "WKMenuItemIdentifierOpenLink",
-                   "WKMenuItemIdentifierLookUp", "WKMenuItemIdentifierInspectElement", "", "",
-                   "WKMenuItemIdentifierShareMenu", "", "WKMenuItemIdentifierSpeechMenu"] {
-            let item = id.isEmpty ? NSMenuItem.separator() : NSMenuItem(title: id, action: nil, keyEquivalent: "")
-            if !id.isEmpty { item.identifier = NSUserInterfaceItemIdentifier(id) }
-            menu.addItem(item)
-        }
+        let menu = Self.webKitMenu([
+            "OpenLink", "OpenLinkInNewWindow", "DownloadLinkedFile", "CopyLink", "", "Copy", "", "Reload", "",
+            "LookUp", "Translate", "", "InspectElement", "", "", "SpeechMenu", "ShareMenu", "",
+        ])
         DocumentPage.trimContextMenu(menu)
-        #expect(menu.items.map { $0.isSeparatorItem ? "-" : $0.title } == [
-            "WKMenuItemIdentifierCopy", "-", "WKMenuItemIdentifierLookUp", "-", "WKMenuItemIdentifierShareMenu",
+        #expect(menu.items.map { $0.isSeparatorItem ? "-" : String($0.title.dropFirst("WKMenuItemIdentifier".count)) } == [
+            "OpenLink", "CopyLink", "-", "Copy", "-", "LookUp", "Translate", "-", "SpeechMenu", "ShareMenu",
         ])
     }
+
+    /// Open Link and Copy Link act on the link's href as written, through the app, as a click does:
+    /// WebKit's own actions would use the href resolved against the shell's address, which loses
+    /// what it said (`../x.md`, `#x`), and would navigate or write the real clipboard.
+    @Test(arguments: ["../up/one.md", "#x", "https://example.com/"])
+    func contextMenuLinkItemsGoThroughTheApp(_ href: String) async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["# x", "[the link](\(href))"]))
+            var copied: [String] = []
+            h.page.onCopyLink = { copied.append($0) }
+            try await h.js("""
+                document.querySelector('#doc a').dispatchEvent(
+                    new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }))
+                """)
+            #expect(await eventually { h.page.contextLink == href })
+
+            let webKit = WebKitMenuTarget()
+            let menu = Self.webKitMenu(["OpenLink", "CopyLink", "", "Copy"], target: webKit)
+            h.page.prepareContextMenu(menu)
+            #expect(menu.items.compactMap(\.identifier?.rawValue).count == 3)
+            let count = h.links.count
+            menu.performActionForItem(at: 0)
+            #expect(try await h.nextLink(after: count) == href)
+            menu.performActionForItem(at: 1)
+            #expect(copied == [href])
+            // Copy is WebKit's, and acts on the selection.
+            menu.performActionForItem(at: 3)
+            #expect(webKit.calls == 1)
+            try await h.js("await new Promise(r => setTimeout(r, 200))")
+            #expect(try await h.jsString("return location.href") == ResourceServer.shellURL.absoluteString)
+            #expect(h.links.count == count + 1)
+        }
+    }
+
+    /// Away from a link the page reports none, so a stale link is never opened.
+    @Test func contextMenuAwayFromALinkOpensNothing() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks(["# x", "[the link](other.md)", "Plain text."]))
+            try await h.js("document.querySelector('#doc a').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))")
+            #expect(await eventually { h.page.contextLink == "other.md" })
+            try await h.js("\(Self.paragraph("Plain")).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))")
+            #expect(await eventually { h.page.contextLink == nil })
+            var copied: [String] = []
+            h.page.onCopyLink = { copied.append($0) }
+            let webKit = WebKitMenuTarget()
+            let menu = Self.webKitMenu(["OpenLink", "CopyLink"], target: webKit)
+            h.page.prepareContextMenu(menu)
+            menu.performActionForItem(at: 0)
+            menu.performActionForItem(at: 1)
+            try await h.js("await new Promise(r => setTimeout(r, 200))")
+            #expect(h.links.isEmpty)
+            #expect(copied.isEmpty)
+            #expect(webKit.calls == 0)
+        }
+    }
+}
+
+/// Stands for WebKit's menu target, counting the actions that reach it.
+@MainActor final class WebKitMenuTarget: NSObject {
+    private(set) var calls = 0
+    @objc func forwardContextMenuAction(_ sender: Any?) { calls += 1 }
 }

@@ -82,9 +82,23 @@ public final class MarkdownDocument: MDPDocumentBase {
         // The alert for a file that cannot be opened is AppKit's: "The document "x" could not be
         // opened." followed by the error's failure reason, which for a Cocoa error without one is
         // AppKit's own text for the code ("The item is too large."). So the message goes in both.
-        var userInfo: [String: Any] = [NSLocalizedDescriptionKey: message, NSLocalizedFailureReasonErrorKey: message]
+        // The recovery suggestion says what to try instead.
+        var userInfo: [String: Any] = [
+            NSLocalizedDescriptionKey: message, NSLocalizedFailureReasonErrorKey: message,
+            NSLocalizedRecoverySuggestionErrorKey: recoverySuggestion(for: error),
+        ]
         if let url { userInfo[NSURLErrorKey] = url }
         return NSError(domain: NSCocoaErrorDomain, code: code.rawValue, userInfo: userInfo)
+    }
+
+    /// A way out of an open error, shown under the message in AppKit's alert.
+    nonisolated static func recoverySuggestion(for error: LoadError) -> String {
+        switch error {
+        case .tooLarge: "Open it in a text editor instead, or split it into smaller files."
+        case .missing: "It may have been moved or renamed. Choose File ▸ Open… to find it."
+        case .unreadable: "Check that you can read it: select it in Finder and choose File ▸ Get Info."
+        case .notAFile: "Choose a Markdown file rather than a folder."
+        }
     }
 
     // MARK: - Windows

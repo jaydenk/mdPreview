@@ -57,7 +57,8 @@ extension PageMessage {
 /// The page is the fixed shell served by `ResourceServer`. Swift changes it only through the
 /// functions of `window.mdp`, called with arguments rather than script text, and queued until the
 /// script reports `ready`. The page sends back the messages `PageMessage` describes, plus the raw
-/// `href` of a clicked link, which goes to `onLink`. Nothing else may load: the shell is loaded
+/// `href` of a clicked link, which goes to `onLink`, and of the link under a secondary click, which
+/// the context menu's Open Link and Copy Link act on. Nothing else may load: the shell is loaded
 /// once and every other navigation is cancelled.
 @MainActor
 public final class DocumentPage: NSObject, PageSink {
@@ -65,13 +66,27 @@ public final class DocumentPage: NSObject, PageSink {
     var onMessage: ((PageMessage) -> Void)?
     /// The raw `href` of a clicked link.
     var onLink: ((String) -> Void)?
+    /// The raw `href` of the link the context menu's Copy Link was chosen on.
+    var onCopyLink: ((String) -> Void)?
+    /// The raw `href` of the link under the last secondary click, or nil when it was not on a link.
+    private(set) var contextLink: String?
     /// Called when the web content process ends; the page is blank and must be recreated.
     var onTerminate: (() -> Void)?
 
-    /// The context-menu items kept: WebKit's identifiers for Copy, Look Up and Share.
+    static let openLinkItem = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierOpenLink")
+    static let copyLinkItem = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierCopyLink")
+
+    /// The context-menu items kept, by WebKit's identifiers: Open Link and Copy Link (which
+    /// `prepareContextMenu` aims at the app), Copy, Look Up, Translate, Speech and Share. Translate
+    /// and Speech act on the selected text. Services has no identifier and needs none: AppKit adds
+    /// it while the menu opens, after `willOpenMenu(_:with:)`, for the selected text.
     static let keptMenuItems: Set<NSUserInterfaceItemIdentifier> = [
+        openLinkItem,
+        copyLinkItem,
         NSUserInterfaceItemIdentifier("WKMenuItemIdentifierCopy"),
         NSUserInterfaceItemIdentifier("WKMenuItemIdentifierLookUp"),
+        NSUserInterfaceItemIdentifier("WKMenuItemIdentifierTranslate"),
+        NSUserInterfaceItemIdentifier("WKMenuItemIdentifierSpeechMenu"),
         NSUserInterfaceItemIdentifier("WKMenuItemIdentifierShareMenu"),
     ]
 
@@ -97,6 +112,7 @@ public final class DocumentPage: NSObject, PageSink {
         view.allowsBackForwardNavigationGestures = false
         webView = view
         super.init()
+        view.page = self
         // The content controller keeps its handler alive; the relay holds this page weakly so the
         // page, its web view and the controller do not keep one another.
         contentController.add(MessageRelay(page: self), contentWorld: .page, name: Self.messageHandlerName)
@@ -221,9 +237,17 @@ public final class DocumentPage: NSObject, PageSink {
         guard message.frameInfo.isMainFrame,
               message.frameInfo.securityOrigin.protocol == ResourceServer.scheme
         else { return }
-        if let fields = message.body as? [String: Any], fields["type"] as? String == "link" {
-            if let href = fields["href"] as? String { onLink?(href) }
-            return
+        if let fields = message.body as? [String: Any] {
+            switch fields["type"] as? String {
+            case "link":
+                if let href = fields["href"] as? String { onLink?(href) }
+                return
+            case "contextLink":
+                contextLink = fields["href"] as? String
+                return
+            default:
+                break
+            }
         }
         guard let decoded = PageMessage(body: message.body) else {
             Self.log.error("Malformed page message ignored")
@@ -241,7 +265,36 @@ public final class DocumentPage: NSObject, PageSink {
 
     // MARK: Context menu
 
-    /// Keeps only Copy, Look Up and Share, and the separators between them.
+    /// Trims the menu WebKit built, then aims Open Link and Copy Link at this page, so they act on
+    /// the link's `href` as written and go through the app's link rules, as a click does. WebKit's
+    /// own actions would use the `href` resolved against the shell's address
+    /// (`mdpreview-app://doc/…`), which loses what it said (`../x.md`, `#x`), and Copy Link would
+    /// put that address on the clipboard.
+    func prepareContextMenu(_ menu: NSMenu) {
+        Self.trimContextMenu(menu)
+        for item in menu.items {
+            switch item.identifier {
+            case Self.openLinkItem:
+                item.target = self
+                item.action = #selector(openContextLink(_:))
+            case Self.copyLinkItem:
+                item.target = self
+                item.action = #selector(copyContextLink(_:))
+            default:
+                break
+            }
+        }
+    }
+
+    @objc private func openContextLink(_ sender: Any?) {
+        if let contextLink { onLink?(contextLink) }
+    }
+
+    @objc private func copyContextLink(_ sender: Any?) {
+        if let contextLink { onCopyLink?(contextLink) }
+    }
+
+    /// Keeps only the items in `keptMenuItems`, in their order, and the separators between them.
     static func trimContextMenu(_ menu: NSMenu) {
         for item in menu.items where !item.isSeparatorItem {
             if let id = item.identifier, keptMenuItems.contains(id) { continue }
@@ -303,10 +356,16 @@ private final class MessageRelay: NSObject, WKScriptMessageHandler {
     }
 }
 
-/// Trims the context menu WebKit builds before it opens.
+/// Prepares the context menu WebKit builds before it opens.
 private final class PageWebView: WKWebView {
+    weak var page: DocumentPage?
+
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
-        DocumentPage.trimContextMenu(menu)
+        if let page {
+            page.prepareContextMenu(menu)
+        } else {
+            DocumentPage.trimContextMenu(menu)
+        }
     }
 }

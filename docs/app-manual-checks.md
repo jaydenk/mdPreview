@@ -109,6 +109,7 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Open Settings (Command-Comma) and keep it in front, then open the menus → every item is either greyed out or does what its name says to the document behind; none is enabled but does nothing. Settings, Quit and the Window menu stay enabled.
 - [ ] Close every document window and look at the menus → document items are disabled, and File > Open and Open Recent are enabled.
 - [ ] Quit, relaunch, and open File > Open Recent → the files you opened earlier are listed, newest first, and choosing one opens it.
+- [ ] Choose mdPreview > About mdPreview → under the version, the credits say mdPreview is released under the MIT licence, link to the GitHub page (github.com/jaydenk/mdPreview, which opens in your browser when clicked) and point to Acknowledgements; the copyright line reads "Released under the MIT licence". In Dark mode the credits text is light, not black.
 
 ## VoiceOver
 
@@ -143,6 +144,9 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Add `[a script](run-me.command)` and click it → Finder opens with the file selected; the script does not run (no `RAN-THE-SCRIPT` file appears).
 - [ ] Add `[odd](ftp://example.com/x)` and click it → the text is shown plain, not as a link, and clicking it does nothing (only web, mail and file links are made into links).
 - [ ] Press Option-Tab until a link has focus, then press Return → the link opens as if it had been clicked.
+- [ ] Control-click a link → Open Link and Copy Link are offered; there is no Open Link in New Window, Download Linked File, Reload or Inspect Element. Select some text first and Control-click it → Copy, Look Up, Translate, Speech, Share and Services are offered, and the Services items act on the selected text.
+- [ ] Control-click `[to target](other.md#target-heading)` and choose Open Link → `other.md` opens scrolled to "Target heading", as a click would. Do the same on `[a script](run-me.command)` → Finder opens with the file selected and the script does not run. Do the same on a link to `https://example.com` → it opens in your default browser.
+- [ ] Control-click `[to other](other.md)`, choose Copy Link, and paste into TextEdit → the pasted text is the file's full `file:///…/mdp-checks/other.md` address (not one starting `mdpreview-app:`), and a "Copied." notice shows. Copy Link on a `#section-3` link pastes the document's own `file:` address ending `#section-3`.
 
 ## Printing, export and the editor
 
@@ -165,7 +169,8 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Open a document, then open Activity Monitor, choose View > All Processes, Hierarchically, expand mdPreview, and select its Web Content process (the one under mdPreview, not Safari's). Click the stop button and choose Force Quit → the document window rebuilds itself within a moment and shows the same content at the same place, with no error shown.
 - [ ] After that recovery, press Undo Tick for a tick made before it → nothing is undone (earlier ticks can no longer be undone), and no tick is made elsewhere.
 - [ ] Open a document with a Swift code block (`long.md` has 600) → the code shows in colours. (A block requested while the highlighter is recovering from an overrun stays plain until the page is next rendered again, when the file changes; that is a known limit, not a failure.)
-- [ ] Try to open a file larger than 16 MB (`mkfile 17m big.md`) → a message says the document could not be opened because the file is larger than 16 MB, and no window opens.
+- [ ] Try to open a file larger than 16 MB (`mkfile 17m big.md`) → a message says the document could not be opened because the file is larger than 16 MB, suggests opening it in a text editor instead or splitting it into smaller files, and no window opens.
+- [ ] Run `printf '# Locked\n' > locked.md && chmod 000 locked.md`, then open `locked.md` with File > Open → a message says the file could not be read and suggests checking that you can read it (select it in Finder and choose File ▸ Get Info), and no window opens. Run `chmod 644 locked.md` afterwards.
 
 ## Memory
 

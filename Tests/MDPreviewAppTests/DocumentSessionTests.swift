@@ -1314,6 +1314,33 @@ private let tasksText = """
         #expect(harness.page.events(since: mark) == [.notice("Copied.")])
     }
 
+    /// Copy Link copies what following the link would open, under the same rules: a relative link
+    /// as the file it names, an anchor as this document at that heading, and nothing for a refused one.
+    @Test func copyLinkCopiesWhatTheLinkOpens() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        harness.session.copyLink("https://example.com/a?b=c#d")
+        harness.session.copyLink("mailto:someone@example.com")
+        harness.session.copyLink("other notes.md#part two")
+        harness.session.copyLink("run-me.command")
+        harness.session.copyLink("#second-part")
+        harness.session.copyLink("javascript:alert(1)")
+        harness.session.copyLink("")
+        let folder = harness.folder.standardizedFileURL
+        #expect(harness.clipboard == [
+            "https://example.com/a?b=c#d",
+            "mailto:someone@example.com",
+            folder.appending(path: "other notes.md").absoluteString + "#part%20two",
+            folder.appending(path: "run-me.command").absoluteString,
+            harness.file.absoluteString + "#second-part",
+        ])
+        #expect(harness.page.events(since: mark) == Array(repeating: .notice("Copied."), count: 5)
+            + [.notice("That kind of link is not copied: javascript")])
+        #expect(harness.opened.isEmpty)
+    }
+
     // MARK: Moving and stopping
 
     @Test func fileMovedKeepsWatchingAndKeepsThePosition() async throws {

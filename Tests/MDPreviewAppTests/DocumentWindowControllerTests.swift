@@ -26,6 +26,23 @@ import WebKit
         #expect(window.initialFirstResponder === controller.page.webView)
     }
 
+    /// The page's link and Copy Link reports reach the session, which applies the link rules and
+    /// writes through the injected clipboard.
+    @Test func pageLinkReportsReachTheSession() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        controller.page.onLink?("other.md#part")
+        controller.page.onCopyLink?("other.md")
+        controller.page.onCopyLink?("javascript:alert(1)")
+        let other = fixture.folder.appending(path: "other.md").standardizedFileURL
+        #expect(fixture.opened == [.markdownFile(other, anchor: "part")])
+        #expect(fixture.clipboard == [other.absoluteString])
+        controller.stop()
+        #expect(controller.page.onCopyLink == nil)
+    }
+
     @Test func toolbarHoldsTheItemsInOrder() throws {
         let fixture = try WindowFixture()
         defer { fixture.cleanUp() }

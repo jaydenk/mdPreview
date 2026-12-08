@@ -51,6 +51,45 @@ import WebKit
 }
 
 @MainActor @Suite struct MarkdownDocumentTests {
+    /// The `App` folder of the repository, beside this test's package.
+    static let appFolder = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appending(path: "App", directoryHint: .isDirectory)
+
+    /// Each open error says what went wrong and suggests a way out; AppKit's alert shows the
+    /// suggestion under the message.
+    @Test(arguments: [
+        (LoadError.tooLarge, "Open it in a text editor instead, or split it into smaller files."),
+        (LoadError.missing, "It may have been moved or renamed. Choose File ▸ Open… to find it."),
+        (LoadError.unreadable, "Check that you can read it: select it in Finder and choose File ▸ Get Info."),
+        (LoadError.notAFile, "Choose a Markdown file rather than a folder."),
+    ])
+    func openErrorsCarryARecoverySuggestion(_ error: LoadError, _ suggestion: String) {
+        #expect(MarkdownDocument.recoverySuggestion(for: error) == suggestion)
+        let made = MarkdownDocument.error(for: error, url: URL(fileURLWithPath: "/tmp/x.md"))
+        #expect(made.userInfo[NSLocalizedRecoverySuggestionErrorKey] as? String == suggestion)
+        #expect(made.localizedRecoverySuggestion == suggestion)
+    }
+
+    @Test func infoPlistNamesTheMITLicence() throws {
+        let data = try Data(contentsOf: Self.appFolder.appending(path: "Info.plist"))
+        let plist = try #require(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        #expect(plist["NSHumanReadableCopyright"] as? String
+            == "Copyright © 2026 Jayden Kerr. Released under the MIT licence.")
+    }
+
+    /// The About panel reads `Credits.html` from the app's resources; the Xcode target copies it
+    /// there only if `project.yml` lists it under the target's sources with the resources phase (a
+    /// target-level `resources:` key is ignored by XcodeGen).
+    @Test func creditsNameTheLicenceAndTheProjectPage() throws {
+        let credits = try String(contentsOf: Self.appFolder.appending(path: "Credits.html"), encoding: .utf8)
+        #expect(credits.contains("MIT licence"))
+        #expect(credits.contains("href=\"https://github.com/jaydenk/mdPreview\""))
+        #expect(credits.contains("Acknowledgements"))
+        let project = try String(contentsOf: Self.appFolder.appending(path: "project.yml"), encoding: .utf8)
+        #expect(project.contains("      - path: Credits.html\n        buildPhase: resources\n"))
+    }
+
     @Test func readsAFile() throws {
         let fixture = try WindowFixture("# Heading\n\n- [ ] task\n")
         defer { fixture.cleanUp() }

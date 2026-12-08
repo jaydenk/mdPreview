@@ -356,6 +356,15 @@
         if (target) sendLink(event, target);
     });
 
+    // A secondary click (or any other way of opening the context menu) reports the raw href of the
+    // link under it, or null when it is not on a link in the document. The app aims the menu's Open
+    // Link and Copy Link at that href; WebKit's own would use the one resolved against the shell.
+    document.addEventListener('contextmenu', (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        const link = target ? target.closest('a[href]') : null;
+        post({ type: 'contextLink', href: link && docElement.contains(link) ? link.getAttribute('href') : null });
+    }, true);
+
     remoteButton.addEventListener('click', () => post({ type: 'loadRemoteImages' }));
 
     // ---------- The app's functions ----------

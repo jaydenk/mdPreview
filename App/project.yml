@@ -18,6 +18,9 @@ targets:
       # package's resource folders, so the app bundle carries it instead.
       - path: ../THIRD-PARTY-NOTICES.md
         buildPhase: resources
+      # The About panel's credits: AppKit reads Credits.html from the app's resources.
+      - path: Credits.html
+        buildPhase: resources
     dependencies:
       - package: MDPreview
         product: MDPreviewApp

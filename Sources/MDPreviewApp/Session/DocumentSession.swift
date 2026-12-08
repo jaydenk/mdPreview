@@ -62,6 +62,7 @@ import os
         static let copied = "Copied."
         static let notUTF8 = "This file is not valid UTF-8, so ticking is turned off."
         static func refusedLink(_ scheme: String) -> String { "That kind of link is not opened: \(scheme)" }
+        static func refusedLinkCopy(_ scheme: String) -> String { "That kind of link is not copied: \(scheme)" }
     }
 
     private static let log = Logger(subsystem: "mdpreview.app", category: "session")
@@ -274,6 +275,39 @@ import os
         case let target:
             environment.open(target)
         }
+    }
+
+    /// Copy Link: copies what following `href` would open, under the same rules. A web or mail
+    /// link is copied as its address, a local file (relative ones resolved against the document's
+    /// folder) as its `file:` URL, and an anchor as this document at that heading. A refused link
+    /// copies nothing.
+    public func copyLink(_ href: String) {
+        guard !isStopped else { return }
+        let text: String
+        switch LinkTarget.classify(href, relativeTo: url) {
+        case .web(let link), .mail(let link):
+            text = link.absoluteString
+        case .markdownFile(let file, let anchor):
+            text = Self.address(of: file, anchor: anchor)
+        case .otherFile(let file):
+            text = file.absoluteString
+        case .anchor(let anchor):
+            text = Self.address(of: url, anchor: anchor)
+        case .refused(let scheme):
+            if !scheme.isEmpty { notify(Notice.refusedLinkCopy(scheme)) }
+            return
+        }
+        environment.writeClipboard(text)
+        notify(Notice.copied)
+    }
+
+    /// `file`'s URL, with `anchor` as its fragment when there is one.
+    private static func address(of file: URL, anchor: String?) -> String {
+        guard let anchor, var parts = URLComponents(url: file, resolvingAgainstBaseURL: true) else {
+            return file.absoluteString
+        }
+        parts.fragment = anchor
+        return parts.url?.absoluteString ?? file.absoluteString
     }
 
     /// Scrolls to the heading whose anchor is `anchor`: now if the page has rendered, otherwise

@@ -40,7 +40,7 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>27.0</string>
 	<key>NSHumanReadableCopyright</key>
-	<string>Copyright © 2026 Jayden Kerr. Released under the licence in the repository.</string>
+	<string>Copyright © 2026 Jayden Kerr. Released under the MIT licence.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>UTImportedTypeDeclarations</key>

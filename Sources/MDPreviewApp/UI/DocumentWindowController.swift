@@ -185,6 +185,10 @@ final class PageInputs: Sendable {
             guard let self, let page, page === self.page else { return }
             self.session.handleLink(href)
         }
+        page.onCopyLink = { [weak self, weak page] href in
+            guard let self, let page, page === self.page else { return }
+            self.session.copyLink(href)
+        }
         page.onTerminate = { [weak self, weak page] in
             guard let self, let page, page === self.page else { return }
             self.pageEnded()
@@ -245,6 +249,7 @@ final class PageInputs: Sendable {
         session.stop()
         page.onMessage = nil
         page.onLink = nil
+        page.onCopyLink = nil
         page.onTerminate = nil
     }
 
@@ -293,6 +298,7 @@ final class PageInputs: Sendable {
         session.stop()
         page.onMessage = nil
         page.onLink = nil
+        page.onCopyLink = nil
         page.onTerminate = nil
         if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
         settingsObserver = nil
