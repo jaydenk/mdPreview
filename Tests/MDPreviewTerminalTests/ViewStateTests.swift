@@ -35,6 +35,13 @@ struct Viewer {
         return effects
     }
 
+    /// Types `/`, then `text`, then Enter.
+    mutating func search(_ text: String) {
+        press(.character("/"))
+        for character in text { press(.character(character)) }
+        press(.enter)
+    }
+
     func line(of stop: Stop) throws -> Int {
         try #require(layout.lineIndex(of: stop))
     }
@@ -362,11 +369,90 @@ struct ViewStateTests {
     @Test func enterJumpsToTheFirstMatchAtOrAfterTheTopIgnoringCase() {
         var viewer = Viewer(needlesMarkdown)
         viewer.state.top = 20
+        viewer.press(.character("/"), .character("n"), .character("e"), .character("e"), .character("d"),
+                     .character("l"), .character("e"), .enter)
+        #expect(viewer.state.mode == .reading)
+        #expect(viewer.state.searchText == "needle")
+        #expect(viewer.state.top == 50)
+    }
+
+    @Test func searchIsCaseInsensitiveUntilAnUppercaseLetter() {
+        #expect(!TextSearch.isCaseSensitive("needle 5."))
+        #expect(TextSearch.isCaseSensitive("Needle"))
+        #expect(TextSearch.isCaseSensitive("café É"))
+        #expect(TextSearch.contains("Needle 5.", "needle"))
+        #expect(!TextSearch.contains("needle", "Needle"))
+        #expect(TextSearch.ranges(of: "needle", in: "needle NEEDLE Needle").count == 3)
+        #expect(TextSearch.ranges(of: "Needle", in: "needle NEEDLE Needle").count == 1)
+
+        var viewer = Viewer(needlesMarkdown)
         viewer.press(.character("/"), .character("n"), .character("E"), .character("E"), .character("D"),
                      .character("L"), .character("E"), .enter)
-        #expect(viewer.state.mode == .reading)
-        #expect(viewer.state.searchText == "nEEDLE")
-        #expect(viewer.state.top == 50)
+        #expect(viewer.state.notice == "No matches")
+        #expect(viewer.state.top == 0)
+    }
+
+    @Test func enterShowsTheMatchPosition() {
+        var viewer = Viewer(needlesMarkdown)
+        #expect(viewer.state.matchStatus(in: viewer.layout) == nil)
+        viewer.press(.character("/"))
+        for character in "needle" { viewer.press(.character(character)) }
+        viewer.press(.enter)
+        #expect(viewer.state.currentMatch == 0)
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "1/3")
+        viewer.press(.character("n"))
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "2/3")
+        viewer.press(.character("N"))
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "1/3")
+        viewer.press(.character("N"))
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "3/3")
+        #expect(viewer.state.top == 90)
+
+        // A search with no matches leaves no count behind from the one before.
+        viewer.press(.character("/"), .character("x"), .character("y"), .enter)
+        #expect(viewer.state.currentMatch == nil)
+        #expect(viewer.state.matchStatus(in: viewer.layout) == nil)
+    }
+
+    @Test func nCountsTheMatchItMovesToPastOnesBelowTheLastFullView() {
+        let markdown = (0..<60).map { [5, 55].contains($0) ? "Needle \($0)." : "Line \($0)." }
+            .joined(separator: "\n\n")
+        var viewer = Viewer(markdown)
+        viewer.search("needle")
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "1/2")
+        viewer.press(.character("n"))
+        #expect(viewer.state.top == viewer.maximumTop)
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "2/2")
+        viewer.press(.character("n"))
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "1/2")
+    }
+
+    @Test func typingASearchDoesNotMoveTheViewOrTheCount() {
+        var viewer = Viewer(needlesMarkdown)
+        viewer.search("line")
+        let top = viewer.state.top
+        viewer.press(.character("/"))
+        for character in "Needle" { viewer.press(.character(character)) }
+        #expect(viewer.state.top == top)
+        #expect(viewer.state.activeSearchText == "Needle")
+        #expect(viewer.state.searchText == "line")
+        #expect(viewer.state.currentMatch == 0)
+        viewer.press(.escape)
+        #expect(viewer.state.activeSearchText == "line")
+    }
+
+    @Test func adoptingANewLayoutKeepsTheMatchCountInRange() {
+        var viewer = Viewer(needlesMarkdown)
+        viewer.search("needle")
+        viewer.press(.character("N"))
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "3/3")
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        // The third needle is gone from the new version.
+        viewer.document = MarkdownParser.parse(Data((0..<60).map { [5, 25].contains($0) ? "Needle \($0)." : "Line \($0)." }
+            .joined(separator: "\n\n").utf8))
+        viewer.layout = Viewer.layOut(viewer.document, columns: 60)
+        viewer.state.adopt(layout: viewer.layout, document: viewer.document, keeping: anchor, previousFocus: nil)
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "2/2")
     }
 
     @Test func enterWrapsToTheFirstMatchWhenNoneFollow() {
@@ -380,16 +466,18 @@ struct ViewStateTests {
         var viewer = Viewer("Line.\n\nCafé au lait.")
         viewer.press(.character("/"), .character("c"), .character("a"), .character("f"), .character("e"), .enter)
         #expect(viewer.state.notice == "No matches")
-        viewer.press(.character("/"), .character("C"), .character("A"), .character("F"), .character("É"), .enter)
+        viewer.press(.character("/"), .character("C"), .character("a"), .character("f"), .character("é"), .enter)
         #expect(viewer.state.notice == nil)
-        #expect(viewer.state.searchText == "CAFÉ")
+        #expect(viewer.state.searchText == "Café")
     }
 
     @Test func enterWithEmptyTextClearsTheSearch() {
         var viewer = Viewer(needlesMarkdown)
-        viewer.state.searchText = "needle"
+        viewer.search("needle")
+        #expect(viewer.state.currentMatch == 0)
         viewer.press(.character("/"), .enter)
         #expect(viewer.state.searchText == nil)
+        #expect(viewer.state.currentMatch == nil)
         #expect(viewer.state.mode == .reading)
     }
 
@@ -583,13 +671,19 @@ struct ViewStateTests {
         var viewer = Viewer(needlesMarkdown)
         viewer.press(.character("/"))
         for character in "Needle" { viewer.press(.character(character)) }
-        viewer.press(.enter)
+        viewer.press(.enter, .character("n"))
         #expect(viewer.state.searchText == "Needle")
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "2/3")
         let top = viewer.state.top
         viewer.press(.escape)
         #expect(viewer.state.searchText == nil)
+        #expect(viewer.state.currentMatch == nil)
+        #expect(viewer.state.matchStatus(in: viewer.layout) == nil)
         #expect(viewer.state.mode == .reading)
         #expect(viewer.state.top == top)
+        // With no search, n finds nothing to count.
+        viewer.press(.character("n"))
+        #expect(viewer.state.currentMatch == nil)
     }
 
     // MARK: Copying code

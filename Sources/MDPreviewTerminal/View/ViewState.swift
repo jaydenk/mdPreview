@@ -65,6 +65,9 @@ struct ViewState: Sendable, Equatable {
     var mode: Mode = .reading
     /// The active search, after Enter.
     var searchText: String?
+    /// Which of the active search's matching lines the view was last taken to (by Enter, `n` or
+    /// `N`), counting from 0; nil with no search or no match.
+    var currentMatch: Int?
     var isMouseOn = false
     var notice: String?
     var size: TerminalSize
@@ -75,6 +78,21 @@ struct ViewState: Sendable, Equatable {
 
     /// Rows available for the document (rows minus the status bar), at least 0.
     var viewportHeight: Int { max(0, size.rows - 1) }
+
+    /// The text to highlight: what is being typed while a search is open, else the active search.
+    var activeSearchText: String? {
+        if case .search(let text) = mode { return text }
+        return searchText
+    }
+
+    /// Where the view is among the active search's matching lines, such as `3/12`; nil with no
+    /// search or no current match.
+    func matchStatus(in layout: LaidOutDocument) -> String? {
+        guard let searchText, let currentMatch else { return nil }
+        let count = matchingLines(searchText, in: layout).count
+        guard currentMatch < count else { return nil }
+        return "\(currentMatch + 1)/\(count)"
+    }
 
     /// Handles one key against the document and layout currently on screen.
     mutating func handle(_ key: Key, document: Document, layout: LaidOutDocument) -> [Effect] {
@@ -140,8 +158,10 @@ struct ViewState: Sendable, Equatable {
     /// `top` is then clamped. A focus found only by the fallback never moves the view.
     ///
     /// An open outline is kept (its selection limited to the headings there are) and an open copy
-    /// choice is closed, since its blocks may now be others. With `keepsMode`, for a new layout of
-    /// the same document at the same width (newly highlighted code), the mode is kept as it is.
+    /// choice is closed, since its blocks may now be others. The current search match is found
+    /// again among the lines that now match. With `keepsMode`, for a new layout of the same
+    /// document at the same width (newly highlighted code), the mode and the current match are
+    /// kept as they are.
     mutating func adopt(layout: LaidOutDocument, document: Document,
                         keeping anchor: ViewAnchor, previousFocus: (stop: Stop, text: String)?,
                         keepsMode: Bool = false) {
@@ -187,6 +207,7 @@ struct ViewState: Sendable, Equatable {
 
         sideways = min(max(sideways, 0), max(layout.widestTableOverflow, 0))
         guard !keepsMode else { return }
+        refindCurrentMatch(in: layout)
         switch mode {
         case .outline(let selected):
             mode = document.headings.isEmpty ? .reading : .outline(selected: min(selected, document.headings.count - 1))
@@ -292,7 +313,7 @@ struct ViewState: Sendable, Equatable {
         case .character("/"):
             mode = .search(text: "")
         case .escape:
-            searchText = nil
+            clearSearch()
         case .character("n"):
             stepThroughMatches(forward: true, in: layout)
         case .character("N"):
@@ -455,16 +476,19 @@ struct ViewState: Sendable, Equatable {
         case .enter:
             mode = .reading
             guard !text.isEmpty else {
-                searchText = nil
+                clearSearch()
                 return
             }
             searchText = text
             let matches = matchingLines(text, in: layout)
-            guard let first = matches.first else {
+            guard !matches.isEmpty else {
+                currentMatch = nil
                 notice = "No matches"
                 return
             }
-            top = clampedTop(matches.first { $0 >= top } ?? first, in: layout)
+            let match = matches.firstIndex { $0 >= top } ?? 0
+            currentMatch = match
+            top = clampedTop(matches[match], in: layout)
         case .escape:
             mode = .reading
         default:
@@ -482,25 +506,44 @@ struct ViewState: Sendable, Equatable {
         return String(kept)
     }
 
-    /// Jumps to the next or previous matching line that moves the view, wrapping. Matches
-    /// that would leave the view where it is (all already on screen) are passed over.
+    /// Ends the active search: no highlights, no match count.
+    private mutating func clearSearch() {
+        searchText = nil
+        currentMatch = nil
+    }
+
+    /// Jumps to the next or previous matching line that moves the view, wrapping, and counts it
+    /// as the current match. Matches that would leave the view where it is (all already on
+    /// screen) are passed over.
     private mutating func stepThroughMatches(forward: Bool, in layout: LaidOutDocument) {
         guard let searchText else { return }
         let matches = matchingLines(searchText, in: layout)
         guard !matches.isEmpty else {
+            currentMatch = nil
             notice = "No matches"
             return
         }
         let current = top
+        let indices = Array(matches.indices)
         let ordered = forward
-            ? matches.filter { $0 > current } + matches.filter { $0 <= current }
-            : matches.filter { $0 < current }.reversed() + matches.filter { $0 >= current }.reversed()
+            ? indices.filter { matches[$0] > current } + indices.filter { matches[$0] <= current }
+            : indices.filter { matches[$0] < current }.reversed() + indices.filter { matches[$0] >= current }.reversed()
         let maximum = maximumTop(in: layout)
-        if let target = ordered.map({ min($0, maximum) }).first(where: { $0 != current }) {
-            top = target
+        if let match = ordered.first(where: { min(matches[$0], maximum) != current }) {
+            currentMatch = match
+            top = min(matches[match], maximum)
         }
     }
 
+    /// After a new layout the lines may match differently: the current match becomes the first
+    /// at or after the top, else the last, and nil when nothing matches.
+    private mutating func refindCurrentMatch(in layout: LaidOutDocument) {
+        guard let searchText, currentMatch != nil else { return }
+        let matches = matchingLines(searchText, in: layout)
+        currentMatch = matches.isEmpty ? nil : (matches.firstIndex { $0 >= top } ?? matches.count - 1)
+    }
+
+    /// The indices of the rendered lines that match `text`.
     private func matchingLines(_ text: String, in layout: LaidOutDocument) -> [Int] {
         layout.lines.indices.filter { TextSearch.contains(layout.lines[$0].content.plainText, text) }
     }
@@ -596,23 +639,34 @@ struct ViewState: Sendable, Equatable {
     }
 }
 
-/// How the viewer matches search text against a line: case-insensitively, diacritic-sensitively.
+/// How the viewer matches search text against a line: diacritic-sensitively, and
+/// case-insensitively unless the search text holds an uppercase letter ("smartcase").
 enum TextSearch {
+    /// True when `text` holds an uppercase letter, so case must match.
+    static func isCaseSensitive(_ text: String) -> Bool {
+        text.contains { $0.isUppercase }
+    }
+
     static func contains(_ line: String, _ text: String) -> Bool {
-        !text.isEmpty && line.range(of: text, options: .caseInsensitive) != nil
+        !text.isEmpty && line.range(of: text, options: options(for: text)) != nil
     }
 
     /// Every non-overlapping match of `text` in `line`, in order.
     static func ranges(of text: String, in line: String) -> [Range<String.Index>] {
         guard !text.isEmpty else { return [] }
+        let options = options(for: text)
         var ranges: [Range<String.Index>] = []
         var searchStart = line.startIndex
         while searchStart < line.endIndex,
-              let range = line.range(of: text, options: .caseInsensitive, range: searchStart..<line.endIndex) {
+              let range = line.range(of: text, options: options, range: searchStart..<line.endIndex) {
             ranges.append(range)
             searchStart = range.upperBound
         }
         return ranges
+    }
+
+    private static func options(for text: String) -> String.CompareOptions {
+        isCaseSensitive(text) ? [] : .caseInsensitive
     }
 }
 

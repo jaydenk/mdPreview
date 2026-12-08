@@ -44,7 +44,7 @@ enum ScreenFrame {
         guard layout.lines.indices.contains(index) else { return StyledLine(spans: []) }
         let line = layout.lines[index]
         var content = line.content
-        if let searchText = state.searchText {
+        if let searchText = state.activeSearchText {
             content = highlighting(searchText, in: content)
         }
         if line.scrollsSideways {
@@ -91,7 +91,9 @@ enum ScreenFrame {
         var left: String
         var keepsEnd = false
         var offersHint = false
+        var isTyping = false
         if case .search(let text) = state.mode {
+            isTyping = true
             left = " /" + displayable(text)
             keepsEnd = true
         } else if let notice = state.notice {
@@ -107,8 +109,12 @@ enum ScreenFrame {
         let readOnly = canTick ? "" : " read-only"
         let progress = document.progress
         let count = progress.total > 0 ? "\(progress.done)/\(progress.total) done  " : ""
-        // Dropped in this order as the width shrinks: the left part, the count, read-only.
-        let candidates = [count + percent + readOnly + " ", percent + readOnly + " ", percent + " "]
+        // The match count belongs to the active search, not to one being typed.
+        let matches = isTyping ? "" : state.matchStatus(in: layout).map { $0 + "  " } ?? ""
+        // Dropped in this order as the width shrinks: the left part, the match count, the task
+        // count, read-only.
+        let candidates = [count + matches + percent + readOnly + " ", count + percent + readOnly + " ",
+                          percent + readOnly + " ", percent + " "]
         let right = candidates.first { $0.displayWidth <= columns } ?? candidates[candidates.count - 1]
 
         let room = columns - right.displayWidth - 1

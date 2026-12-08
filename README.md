@@ -76,8 +76,8 @@ swift run mdpreview --color=always README.md | less -R
 | Page Up / Page Down (or Ctrl-F / Ctrl-B) | Scroll a page |
 | `g` `G` (or Home / End) | Top / bottom |
 | ← → | Scroll a wide table sideways |
-| `/`, then Enter | Search (Escape cancels); `n` / `N` go to the next / previous match |
-| Escape | Clear the search highlight |
+| `/`, then Enter | Search (Escape cancels); `n` / `N` go to the next / previous match. Matches are highlighted as you type, and the view moves only on Enter. Case is ignored unless the search has a capital letter. The status bar shows which matching line you are on, such as `2/12` |
+| Escape | Clear the search: its highlights and its match count |
 | `o` | Headings outline: ↑ ↓ to choose, Enter to jump, `o` or Escape to close |
 | `c` | Copy the code block in view to the clipboard; when several are in view, each is labelled with a letter to press |
 | `m` | Turn mouse support on or off; when on, clicking a checkbox's mark ticks it, and clicking elsewhere on a heading's or checkbox's line focuses it |

@@ -154,8 +154,40 @@ struct ScreenFrameTests {
 
     @Test func searchMatchesAreReversed() {
         var viewer = Viewer("A needle here, and a NEEDLE there.", columns: 60, rows: 5)
-        viewer.state.searchText = "Needle"
+        viewer.state.searchText = "needle"
         #expect(styledText(viewer.frame()[0]) == "  A [r]needle[/] here, and a [r]NEEDLE[/] there.")
+        viewer.state.searchText = "NEEDLE"
+        #expect(styledText(viewer.frame()[0]) == "  A needle here, and a [r]NEEDLE[/] there.")
+    }
+
+    @Test func typingHighlightsWithoutMoving() {
+        var viewer = Viewer(needlesMarkdown)
+        viewer.press(.character("/"))
+        for character in "Needle" { viewer.press(.character(character)) }
+        #expect(viewer.state.top == 0)
+        let frame = viewer.frame()
+        #expect(styledText(frame[10]) == "  [r]Needle[/] 5.")
+        #expect(frame.last?.plainText.hasPrefix(" /Needle") == true)
+    }
+
+    @Test func statusBarShowsTheMatchCountBeforeThePercentageAndDropsItFirst() throws {
+        var viewer = Viewer(sectionsMarkdown, columns: 60, rows: 20)
+        viewer.press(.character("/"))
+        for character in "filler" { viewer.press(.character(character)) }
+        // While typing, the count is not shown: it belongs to the search before.
+        #expect(viewer.frame().last?.plainText.contains("/36") == false)
+        viewer.press(.enter)
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "1/36")
+        let percent = "\(ScreenFrame.percentage(state: viewer.state, layout: viewer.layout))% "
+        let status = try #require(viewer.frame().last?.plainText)
+        #expect(status.hasSuffix("2/5 done  1/36  " + percent))
+        #expect(status.displayWidth == 60)
+
+        // One column too few for everything on the right: the match count goes first.
+        viewer.state.size = TerminalSize(columns: ("2/5 done  1/36  " + percent).displayWidth - 1, rows: 20)
+        let narrow = try #require(viewer.frame().last?.plainText)
+        #expect(narrow.hasSuffix("2/5 done  " + percent))
+        #expect(!narrow.contains("1/36"))
     }
 
     // MARK: Outline
