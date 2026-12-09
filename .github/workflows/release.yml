@@ -23,12 +23,15 @@ jobs:
     runs-on: xcode-27
     environment: release
     # A normal run takes well under an hour (the checks, a clean archive, three notary waits that Apple usually answers
-    # in minutes). Each step that can stall has its own limit, which fails the run with a message saying which; this
-    # limit is the backstop, so it must not cut a run short before they can. It is their worst case added up:
-    # release.sh's archive (20 minutes), export (10), three notary submissions (app, DMG, tool; 25 each, 75), and the
-    # wait for the tool's ticket (15), plus ci.yml's 30 for the checks and 15 for everything else (setting up, the
-    # credentials check, the disk image, the uploads): 20 + 10 + 75 + 15 + 30 + 15 = 165. Scripts/test-release.sh
-    # reads those limits and fails if this one no longer covers them.
+    # in minutes). What can wait on something outside the run has its own limit, which fails the run with a message
+    # saying which: the checks step, and in release.sh the archive and the export (the first to use the signing key),
+    # each notary submission and the wait for the tool's ticket. The rest has none: the terminal tool's release build
+    # is a compile, and its signing and the disk image's come after the archive and export have proved the key. This
+    # limit is the backstop, so it must not cut a run short before the others can. It is their worst case added up:
+    # the archive (20 minutes), the export (10), three notary submissions (app, DMG, tool; 25 each, 75), the ticket
+    # (15) and the checks (30, ci.yml's figure), plus 15 for everything else (setting up, the credentials check, the
+    # tool's build, the disk image, the uploads): 20 + 10 + 75 + 15 + 30 + 15 = 165. Scripts/test-release.sh reads
+    # those limits, counts release.sh's notary submissions, and fails if this one no longer covers them.
     timeout-minutes: 165
     # The job's token writes the draft release.
     permissions:
@@ -80,6 +83,8 @@ jobs:
 
       # The tagged commit's checks must pass on the runner that builds it. No signing material is present.
       - name: Run the CI checks
+        # ci.yml's limit for the same checks, so a stalled test fails here and says so.
+        timeout-minutes: 30
         run: Scripts/ci.sh
 
       # Afresh (a new keychain and password), for release.sh only, and removed straight after it.

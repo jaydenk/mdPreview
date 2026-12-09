@@ -9,17 +9,32 @@ scripts="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=./release.sh
 source "$scripts/release.sh"
 work="$(mktemp -d)"
-# work_images: every disk image file under the work folder, one per line. These are the only images the tests make,
-# count, detach or look at: the Mac's own images (a Simulator runtime, a cryptex) come and go by themselves, and
-# anyone else's are never the tests' business.
+# The images under the work folder are the only ones the tests make, count, detach or look at: the Mac's own images (a
+# Simulator runtime, a cryptex) come and go by themselves, and anyone else's are never the tests' business.
+# work_images: every disk image file under the work folder, one per line.
 work_images() { find "$work" -name '*.dmg' -type f 2>/dev/null; }
-# work_attachments: the device of every attachment of an image under the work folder (image_devices on each), one per
-# line. Fails when hdiutil info does, so "can't tell" is never read as "none".
+# physical_path <path>: the path with its nearest existing folder's links resolved (/var is /private/var), so it can be
+# compared even when the file, or folders above it, no longer exist.
+physical_path() {
+  local dir="$1" rest=""
+  while [[ ! -d "$dir" ]]; do rest="/$(basename "$dir")$rest"; dir=$(dirname "$dir"); done
+  echo "$(cd "$dir" && pwd -P)$rest"
+}
+# work_attachments: the device of every attached image whose file is, or was, under the work folder, one per line. It
+# reads the attachments themselves (hdiutil info), so an image whose file was deleted while it was attached is still
+# found; an image is the tests' only when its path, resolved, begins with the work folder's physical path and a slash.
+# Fails when hdiutil info does, so "can't tell" is never read as "none".
 work_attachments() {
-  local image
-  while IFS= read -r image; do
-    image_devices "$image" || return 1
-  done < <(work_images)
+  local root info entry listed n=0
+  root="$(physical_path "$work")/"
+  info=$(hdiutil info -plist) || return 1
+  while entry=$(plutil -extract "images.$n" xml1 -o - - <<<"$info" 2>/dev/null); do
+    listed=$(plutil -extract image-path raw -o - - <<<"$entry" 2>/dev/null || true)
+    if [[ -n "$listed" && "$(physical_path "$listed")" == "$root"* ]]; then
+      whole_disk <<<"$entry" || true
+    fi
+    n=$((n + 1))
+  done
 }
 # no_work_image_attached: no image under the work folder is attached; otherwise says which are.
 no_work_image_attached() {
@@ -28,12 +43,17 @@ no_work_image_attached() {
   [[ -z "$devices" ]] || { echo "still attached: $(paste -sd ' ' - <<<"$devices")"; return 1; }
 }
 # release_test_images: detaches every disk image under the work folder, so a test stopped part-way (Ctrl-C in the soak,
-# a failed step between attach and detach) leaves nothing attached. Only images under the work folder are touched.
+# a failed step between attach and detach) leaves nothing attached. Only images under the work folder are touched: first
+# each image file still there, then, by device, any attachment whose file has gone.
 release_test_images() {
-  local image
+  local image dev
   while IFS= read -r image; do
     eject_image "$image" >/dev/null 2>&1 || echo "warning: $image is still attached" >&2
   done < <(work_images)
+  for dev in $(work_attachments 2>/dev/null || true); do
+    diskutil eject "$dev" >/dev/null 2>&1 || diskutil eject force "$dev" >/dev/null 2>&1 \
+      || echo "warning: $dev, an image of the tests whose file has gone, is still attached" >&2
+  done
 }
 trap 'release_test_images; rm -rf "$work"' EXIT
 failures=0
@@ -248,23 +268,37 @@ echo "the release job's time limit:" >&2
 # Read from the files as written, not from this shell, where later tests change some of them.
 # limit_seconds <name>: the value release.sh gives the variable, in seconds.
 limit_seconds() { sed -n "s/^$1=\\([0-9][0-9]*\\)\$/\\1/p" "$scripts/release.sh"; }
-# job_minutes <workflow>: the timeout-minutes of the workflow's job (each workflow here has one job).
-job_minutes() { sed -n 's/^ *timeout-minutes: *\([0-9][0-9]*\) *$/\1/p' "$scripts/../.github/workflows/$1"; }
+# job_minutes <workflow>: the job-level timeout-minutes of the workflow's one job (indented four spaces; a step's own,
+# indented eight, is not read).
+job_minutes() { sed -n 's/^    timeout-minutes: *\([0-9][0-9]*\) *$/\1/p' "$scripts/../.github/workflows/$1"; }
+# step_minutes <workflow> <step name>: the timeout-minutes of the named step, or nothing when it has none.
+step_minutes() {
+  awk -v step="- name: $2" '
+    /^ *- / { inside = (index($0, step) > 0 && substr($0, index($0, step)) == step) }
+    inside && /^ *timeout-minutes:/ { sub(/^ *timeout-minutes: */, ""); print; exit }' "$scripts/../.github/workflows/$1"
+}
+# notary_submissions: how many times the release path calls notarise (each call is one submission and one wait).
+notary_submissions() { grep -c '^[[:space:]][[:space:]]*notarise "' "$scripts/release.sh"; }
 # job_covers_limits: the release job's limit is at least the worst case of what runs in it, in whole minutes: the archive,
-# the export, three notary waits (the app, the DMG, the tool), the wait for the tool's ticket, the checks (ci.yml's own
-# limit for them) and 15 minutes for everything else (setting up, the credentials check, the disk image, the uploads).
+# the export, a notary wait for each submission release.sh makes, the wait for the tool's ticket, the checks (the limit
+# of the step that runs them) and 15 minutes for everything else (setting up, the credentials check, the tool's build,
+# the disk image, the uploads).
 job_covers_limits() {
-  local archive exporting notary ticket checks job steps
+  local archive exporting notary submissions ticket checks job steps
   archive=$(limit_seconds ARCHIVE_LIMIT_SECONDS); exporting=$(limit_seconds EXPORT_LIMIT_SECONDS)
   notary=$(limit_seconds NOTARY_LIMIT_SECONDS); ticket=$(limit_seconds TICKET_LIMIT_SECONDS)
-  checks=$(job_minutes ci.yml); job=$(job_minutes release.yml)
-  [[ -n "$archive" && -n "$exporting" && -n "$notary" && -n "$ticket" && -n "$checks" && -n "$job" ]] \
-    || { echo "a limit is missing: archive '$archive' export '$exporting' notary '$notary' ticket '$ticket' checks '$checks' job '$job'"; return 1; }
-  steps=$(( (archive + exporting + 3 * notary + ticket + 59) / 60 + checks + 15 ))
-  echo "the job's limit is $job minutes; its steps can take $steps"
+  submissions=$(notary_submissions || true)
+  checks=$(step_minutes release.yml "Run the CI checks"); job=$(job_minutes release.yml)
+  [[ -n "$archive" && -n "$exporting" && -n "$notary" && -n "$ticket" && -n "$checks" && -n "$job" && "$submissions" -gt 0 ]] \
+    || { echo "a limit is missing: archive '$archive' export '$exporting' notary '$notary' x '$submissions' ticket '$ticket' checks '$checks' job '$job'"; return 1; }
+  steps=$(( (archive + exporting + submissions * notary + ticket + 59) / 60 + checks + 15 ))
+  echo "the job's limit is $job minutes; its steps can take $steps ($submissions notary submissions)"
   (( job >= steps ))
 }
 expect 0 "" "release.yml: the release job's timeout covers its step limits" job_covers_limits
+expect 0 "3" "release.sh: the release path makes three notary submissions" notary_submissions
+expect 0 "30" "release.yml: the CI checks step has the limit ci.yml gives the checks" step_minutes release.yml "Run the CI checks"
+expect 0 "" "release.yml: and it is ci.yml's limit for the checks" test "$(step_minutes release.yml "Run the CI checks")" == "$(job_minutes ci.yml)"
 # comment_above <name>: the comment lines directly above the variable's assignment in release.sh.
 comment_above() {
   awk -v name="$1" '/^#/ { block = block $0 "\n"; next } index($0, name "=") == 1 { printf "%s", block; exit } { block = "" }' \
@@ -506,8 +540,8 @@ expect 1 "no readable findings" "DMG check: a control whose output isn't JSON fa
 sp_nothing_left "DMG check with a control whose output isn't JSON"
 
 # Once with the real make-dmg.sh (one small image, as the make-dmg.sh tests above make): the control image is made,
-# released and removed, and no image of the tests is left attached. (A control left attached keeps its scratch folder,
-# so its image is still under the work folder to be found.)
+# released and removed, and no image of the tests is left attached (found from the attachments, so a control whose file
+# was removed while still attached is found too).
 unset -f codesign
 expect 0 "$cannot_assess" "DMG check: with a real control image, passes when it has the internal error too" \
   sp_dmg "$sp_internal" "$sp_control_internal" SCRIPTS_DIR="$scripts"
@@ -569,8 +603,52 @@ expect 0 "/dev/disk20" "whole_disk: picks the GUID partition scheme entity when 
 expect 0 "/dev/disk20" "whole_disk: picks the GUID partition scheme entity when it is last" whole_disk_of "$container" "$volume" "$partition" "$gpt"
 expect 0 "/dev/disk20" "whole_disk: picks the GUID partition scheme entity when it is in the middle" whole_disk_of "$container" "$gpt" "$volume" "$partition"
 expect_absent "whole_disk: never the container disk" "/dev/disk21" whole_disk_of "$container" "$volume" "$partition" "$gpt"
-expect 1 "" "whole_disk: no GUID partition scheme entity names no device" whole_disk_of "$partition" "$container" "$volume"
+expect 0 "/dev/disk21" "whole_disk: without a GUID partition scheme entity, the first whole disk" whole_disk_of "$partition" "$container" "$volume"
+plain=$(entity /dev/disk22 Apple_HFS)
+expect 0 "/dev/disk22" "whole_disk: an image with no partition map, a single whole disk" whole_disk_of "$plain"
 expect 1 "" "whole_disk: an empty result names no device" whole_disk_of
+
+echo "disk-image.sh image_devices and eject_image, the test's work_attachments (hdiutil and diskutil stubbed):" >&2
+# image_entry <image path> <entity>...: one image of hdiutil info -plist.
+image_entry() {
+  local path="$1"; shift
+  printf '<dict><key>image-path</key><string>%s</string><key>system-entities</key><array>%s</array></dict>' "$path" "$*"
+}
+# A canned hdiutil info -plist: the images in $CANNED_INFO until the stub diskutil has ejected something, then none.
+# shellcheck disable=SC2329 # called by image_devices and work_attachments
+hdiutil() {
+  [[ "$*" == "info -plist" ]] || return 2
+  local images=""
+  [[ -e "$work/canned-ejected" ]] || images=$(cat "$CANNED_INFO")
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>images</key><array>%s</array></dict></plist>\n' "$images"
+}
+# shellcheck disable=SC2329 # called by eject_image
+diskutil() { echo "diskutil $*" >>"$work/canned-calls"; [[ "$1" == eject ]] && touch "$work/canned-ejected"; }
+canned_info="$work/canned-info"; export CANNED_INFO="$canned_info"
+rm -f "$work/canned-ejected" "$work/canned-calls"
+nogpt="$work/nogpt.dmg"; echo "an image" >"$nogpt"
+image_entry "$nogpt" "$plain" >"$canned_info"
+expect 0 "/dev/disk22" "image_devices: finds an attachment with no GUID partition scheme entity" image_devices "$nogpt"
+expect 0 "" "eject_image: releases an attachment with no GUID partition scheme entity" eject_image "$nogpt"
+expect 0 "diskutil eject /dev/disk22" "eject_image: by its device" cat "$work/canned-calls"
+rm -f "$work/canned-ejected" "$work/canned-calls" "$nogpt"
+# work_attachments finds the tests' images from the attachments themselves, so an image whose file (and folder) is gone
+# is still found, whichever way its path is written; nothing outside the work folder is, not even a folder whose name
+# merely begins with the work folder's.
+work_physical=$(cd "$work" && pwd -P)
+{
+  image_entry "$work_physical/gone/deleted.dmg" "$(entity /dev/disk30 GUID_partition_scheme)"
+  image_entry "$work/gone-too/deleted.dmg" "$(entity /dev/disk31 GUID_partition_scheme)"
+  image_entry "/Library/Elsewhere/other.dmg" "$(entity /dev/disk32 GUID_partition_scheme)"
+  image_entry "$work_physical-sibling/other.dmg" "$(entity /dev/disk33 GUID_partition_scheme)"
+} >"$canned_info"
+expect 0 "/dev/disk30" "work_attachments: finds an attachment whose image file no longer exists" work_attachments
+expect 0 "/dev/disk31" "work_attachments: and one whose path is written with its links unresolved" work_attachments
+expect_absent "work_attachments: never an image outside the work folder" "/dev/disk32" work_attachments
+expect_absent "work_attachments: never a folder whose name only begins with the work folder's" "/dev/disk33" work_attachments
+expect 1 "still attached: /dev/disk30 /dev/disk31" "no_work_image_attached: names them" no_work_image_attached
+unset -f hdiutil diskutil
+rm -f "$canned_info"
 
 echo "make-dmg.sh, mount_dmg and detach_dmg:" >&2
 dummy_app="$work/mdPreview.app"
@@ -647,6 +725,23 @@ expect 1 "still attached" "make-dmg.sh: an image left attached by its creator fa
   env PATH="$work/linger-bin:$PATH" "$scripts/make-dmg.sh" "$dummy_app" "$lingering"
 expect 0 "" "make-dmg.sh: and releases that attachment" test -z "$(image_devices "$lingering")"
 expect 0 "" "make-dmg.sh: and leaves no image" test ! -e "$lingering"
+# The same, with a diskutil that also refuses every eject: make-dmg.sh can't release its image, so it must say so and
+# leave the file in place for its caller to find, not remove it and hide the attachment.
+mkdir -p "$work/stuck-bin"
+cat >"$work/stuck-bin/diskutil" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$1" == eject ]]; then echo "stub diskutil: refusing to eject" >&2; exit 1; fi
+/usr/sbin/diskutil "$@" || exit
+if [[ "$1 $2" == "image create" ]]; then /usr/sbin/diskutil image attach --readOnly --noMount "${!#}" >/dev/null; fi
+STUB
+chmod +x "$work/stuck-bin/diskutil"
+stuck="$work/stuck.dmg"
+expect 1 "left in place" "make-dmg.sh: an image it can't detach fails, saying it is left in place" \
+  env PATH="$work/stuck-bin:$PATH" "$scripts/make-dmg.sh" "$dummy_app" "$stuck"
+expect 0 "" "make-dmg.sh: and keeps that image's file" test -e "$stuck"
+expect 0 "/dev/disk" "make-dmg.sh: which is still attached, so it can be found" image_devices "$stuck"
+expect 0 "" "make-dmg.sh: (the test releases it)" eject_image "$stuck"
+rm -f "$stuck"
 
 # The soak test runs only on request, as it makes and attaches an image hundreds of times (a few seconds each):
 #   MDP_TEST_DMG_SOAK=200 Scripts/test-release.sh

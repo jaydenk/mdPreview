@@ -304,8 +304,8 @@ than adding a new one), and do (e).
    notarises both tools, removes the signing material, and creates a **draft** release holding the DMG, the terminal
    tool's archive and a `.sha256` file for each, with the changelog section as its notes. Apple is asked three times
    (the app, the DMG, the terminal tool), and each wait is limited to 25 minutes; the archive is limited to 20 minutes,
-   the export to 10 and the wait for the terminal tool's ticket to 15. The whole job is limited to 165 minutes, the sum
-   of those limits plus 30 for the checks and 15 for the rest, so it never stops a run before one of them can say
+   the export to 10, the wait for the terminal tool's ticket to 15 and the checks to 30. The whole job is limited to
+   165 minutes, the sum of those limits plus 15 for the rest, so it never stops a run before one of them can say
    what stalled. If a limit is reached the job fails with a message saying which, and re-running the job
    starts again from the beginning, submitting again.
 
@@ -396,7 +396,10 @@ Failures this pipeline is built to name:
   the new image isn't free when it is made (its messages, and `diskutil image create`'s own, are in the signing report
   under "DMG: created"), and the final checks stop with "couldn't attach … read-only:" followed by
   `diskutil image attach`'s own message, which is also in the signing report. Either way the script has already
-  detached its own image, so nothing is left attached. Don't just run the job again: on a tag that means three more
+  detached its own image (only that one), so nothing is left attached. If even that fails, it says so ("couldn't
+  detach … left in place, still attached"): `make-dmg.sh` then keeps the image file, so the attachment can be found
+  by its path, and `diskutil eject` on the device `hdiutil info` lists for that path releases it. Don't just run the
+  job again: on a tag that means three more
   notary submissions. Read the message, and try the soak test on this Mac ("The disk image soak test") to see
   whether it happens here too.
 
