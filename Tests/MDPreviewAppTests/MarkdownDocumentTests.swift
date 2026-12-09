@@ -146,6 +146,19 @@ import WebKit
         #expect(project.contains("      - path: Credits.html\n        buildPhase: resources\n"))
     }
 
+    /// The name the window title, its tab and the Window menu show has the file name's control and
+    /// bidirectional characters taken out.
+    @Test func theDisplayNameIsNeutralised() throws {
+        let fixture = try WindowFixture(name: "notes\u{202E}dm.exe\u{2028}x.md")
+        defer { fixture.cleanUp() }
+        let document = MarkdownDocument()
+        document.fileURL = fixture.file
+        let name = try #require(document.displayName)
+        #expect(!name.unicodeScalars.contains(where: ControlCharacters.contains), "\(name.unicodeScalars.map(\.value))")
+        // The name as Finder shows it: macOS itself shows U+2028 in a file name as "?".
+        #expect(name.hasPrefix("notesdm.exe"), "\(name)")
+    }
+
     @Test func readsAFile() throws {
         let fixture = try WindowFixture("# Heading\n\n- [ ] task\n")
         defer { fixture.cleanUp() }

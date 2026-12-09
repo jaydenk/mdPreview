@@ -43,7 +43,7 @@ A theme may start with a comment holding two optional keys:
  */
 ```
 
-- `@name` is the name shown in menus. Without it, the file name without `.css` is used.
+- `@name` is the name shown in menus. Without it, the file name without `.css` is used. Either way, control, bidirectional and other invisible formatting characters are taken out, and line or paragraph separators become spaces, so a name cannot read differently in a menu from what it is.
 - `@appearance` is `light`, `dark` or `auto`. It sets the window's own appearance, so the title
   bar matches the page. Without it, a theme containing `prefers-color-scheme` counts as `auto`,
   and any other as `light`.

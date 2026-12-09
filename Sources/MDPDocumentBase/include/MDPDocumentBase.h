@@ -16,6 +16,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// NSDocumentController's background queue until this was declared non-isolated.
 - (instancetype)init NS_DESIGNATED_INITIALIZER NS_SWIFT_NONISOLATED;
 
+/// `NSDocument`'s own property, declared again only to say it is non-isolated: AppKit reads it on
+/// the background thread it makes a concurrently read document on, so a Swift override isolated
+/// to the main actor traps there (`MarkdownDocument.displayName`, which neutralises the name).
+@property (copy, null_resettable) NSString *displayName NS_SWIFT_NONISOLATED;
+
 @end
 
 NS_ASSUME_NONNULL_END

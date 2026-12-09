@@ -52,6 +52,16 @@ public final class MarkdownDocument: MDPDocumentBase {
         super.init()
     }
 
+    /// The name the window title, its tab, the Window menu and AppKit's own alerts show: the file's
+    /// name with its control and bidirectional characters taken out (`ControlCharacters.neutralised`),
+    /// since the file may have been named to look like something else. Setting it is unchanged
+    /// (`NSDocument.h`: `displayName` is `copy, null_resettable`; nothing here sets it). Non-isolated,
+    /// as `MDPDocumentBase` declares it: AppKit reads it on the thread it reads the document on.
+    nonisolated override public var displayName: String! {
+        get { super.displayName.map(ControlCharacters.neutralised) }
+        set { super.displayName = newValue }
+    }
+
     private var windowController: DocumentWindowController? {
         windowControllers.lazy.compactMap { $0 as? DocumentWindowController }.first
     }

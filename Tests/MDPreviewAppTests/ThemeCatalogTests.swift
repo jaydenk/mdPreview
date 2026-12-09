@@ -616,6 +616,16 @@ private func bundledText(_ name: String, in folder: String) throws -> String {
         #expect(meta.name == "Evil Theme")
     }
 
+    /// Line and paragraph separators (and the other characters `ControlCharacters` takes out of
+    /// the app's chrome) do not reach a menu title, whether the name is declared or the file's.
+    @Test func themeNameLosesLineSeparators() {
+        // A declared name ends at a line separator, as at any line break.
+        let meta = ThemeCatalog.metadata(in: "/* @name Dark\u{2028}Mode\u{2029}Two */", fileName: "dark.css")
+        #expect(meta.name == "Dark")
+        let fromFile = ThemeCatalog.metadata(in: "", fileName: "a\u{202E}b\u{2028}c.css")
+        #expect(fromFile.name == "ab c")
+    }
+
     @Test func themeNameOfOnlyInvisibleCharactersFallsBackToTheFileName() {
         let meta = ThemeCatalog.metadata(in: "/* @name \u{200B}\u{202E} \u{2060} */", fileName: "blank.css")
         #expect(meta.name == "blank")

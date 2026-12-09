@@ -1,4 +1,5 @@
 import Foundation
+import MDPreviewCore
 
 /// The built-in themes plus the valid stylesheets in the user's Themes folder.
 ///
@@ -122,17 +123,20 @@ public struct ThemeCatalog: Sendable {
             }
         }
 
-        let fallbackName = fileName.lowercased().hasSuffix(".css") ? String(fileName.dropLast(4)) : fileName
+        let fileStem = fileName.lowercased().hasSuffix(".css") ? String(fileName.dropLast(4)) : fileName
+        let fallbackName = cleanedName(fileStem) ?? "Untitled"
         let appearance = declared ?? (css.contains("prefers-color-scheme") ? .auto : .light)
         return (name ?? fallbackName, appearance)
     }
 
-    /// `raw` without control (Cc) or format (Cf) characters, trimmed and capped; nil if nothing is left.
+    /// `raw` without control (Cc) or format (Cf) characters, and fit for the app's chrome
+    /// (`ControlCharacters.neutralised`: line and paragraph separators become spaces), trimmed and
+    /// capped; nil if nothing is left.
     ///
     /// Format characters include bidirectional overrides and zero-width characters, which could make
     /// a name in a menu read differently from what it is.
     private static func cleanedName(_ raw: String) -> String? {
-        let visible = String(String.UnicodeScalarView(raw.unicodeScalars.filter { scalar in
+        let visible = String(String.UnicodeScalarView(ControlCharacters.neutralised(raw).unicodeScalars.filter { scalar in
             switch scalar.properties.generalCategory {
             case .control, .format: false
             default: true

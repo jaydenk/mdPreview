@@ -72,6 +72,7 @@ All notable changes to mdPreview are recorded here. The format follows [Keep a C
 - The terminal tool writes no `file://` hyperlinks, so no link in a document can hand a script, a `.command` file or an app to macOS to run.
 - Text from a document has its control and bidirectional characters removed wherever the tools show it outside the page itself, such as the terminal's window title and the app's link status box and print title. The link status shows a web address without any user name before its host, and an international domain name in its ASCII form, so a look-alike cannot pass for the real address.
 - Mac app: a link to a Markdown file that cannot be opened no longer shows macOS's alert, whose text named the file as the document spelt it (bidirectional characters included); a notice of fixed words says the linked document could not be opened.
+- Mac app: the window title, its tab and the Window menu show the file's name with its control and bidirectional characters taken out, as the sidebar and print title already did; a theme named by its file name has them taken out too.
 - An update is installed only if its signature verifies with the project's update key (or, when the key is changed, it is signed by the same Apple Developer ID team), from a feed that is itself signed.
 
 ## [0.1.0] - 2026-12-08
