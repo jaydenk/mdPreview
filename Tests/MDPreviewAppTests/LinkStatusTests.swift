@@ -59,6 +59,7 @@ import Testing
         #expect(text("https:apple.com@evil.example/") == "Not opened: badly formed https address")
         #expect(text("https:/x") == "Not opened: badly formed https address")
         #expect(text("http:///x") == "Not opened: badly formed http address")
+        #expect(text("https://apple.com%e3%80%82evil.example/") == "Not opened: badly formed https address")
         #expect(text("https://@evil.example/") == "https://evil.example/")
     }
 

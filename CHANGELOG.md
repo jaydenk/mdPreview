@@ -66,7 +66,7 @@ All notable changes to mdPreview are recorded here. The format follows [Keep a C
 
 ### Security
 
-- Both tools refuse a web link without `//` and a host, or with a backslash before its path (`https:example.com`, `https:/x`): it is not opened, copied or made a hyperlink, since a browser would read a different host into it than the one shown.
+- Both tools refuse a web link without `//` and a host, with a backslash before its path, or with `%` in its host (`https:example.com`, `https:/x`, `https://apple.com%e3%80%82evil.example/`): it is not opened, copied or made a hyperlink, since a browser would read a different host into it than the one shown.
 - Both tools keep only the address and the fields `to`, `cc`, `bcc`, `subject` and `body` of an email link; any other field (some mail apps attach a file from your Mac for `attach`) and anything after `#` are dropped. The app used to open email links with every field.
 - The terminal tool writes no `file://` hyperlinks, so no link in a document can hand a script, a `.command` file or an app to macOS to run.
 - Text from a document has its control and bidirectional characters removed wherever the tools show it outside the page itself, such as the terminal's window title and the app's link status box and print title. The link status shows a web address without any user name before its host, and an international domain name in its ASCII form, so a look-alike cannot pass for the real address.

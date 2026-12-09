@@ -100,8 +100,10 @@ and
 A link with any other scheme is not opened; the status bar says so.
 Nor is a web address written without
 .Li //
-and a host, or with a backslash before its path
-.Pq Li https:example.com , https:/x ,
+and a host, with a backslash before its path, or with
+.Ql %
+in its host
+.Pq Li https:example.com , https:/x , https://a%2eexample/ ,
 since a browser would read a different host into it; it gets no hyperlink
 either.
 .El

@@ -1741,9 +1741,13 @@ private let tasksText = """
         let mark = harness.page.mark
         harness.session.handleLink("https:apple.com@evil.example/")
         harness.session.copyLink("https:/x")
+        harness.session.handleLink("https://apple.com%e3%80%82evil.example/")
+        harness.session.copyLink("https://apple.com%e3%80%82evil.example/")
         #expect(harness.opened.isEmpty)
         #expect(harness.clipboard.isEmpty)
         #expect(harness.page.events(since: mark) == [
+            .notice("That web address is badly formed, so it is not opened."),
+            .notice("That web address is badly formed, so it is not copied."),
             .notice("That web address is badly formed, so it is not opened."),
             .notice("That web address is badly formed, so it is not copied."),
         ])

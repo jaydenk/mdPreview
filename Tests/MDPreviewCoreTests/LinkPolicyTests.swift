@@ -19,6 +19,10 @@ import MDPreviewCore
         ("https:apple.com@evil.example/", "https"), ("https:/x", "https"), ("https:\\\\x", "https"),
         ("http:///x", "http"), ("https://\\evil.example/", "https"), ("https://evil.example\\@apple.com/", "https"),
         ("https:", "https"), ("https://", "https"), ("http:evil.example", "http"), ("HTTPS:/\\evil.example", "https"),
+        // A `%` in the host: shown encoded, while a browser decodes it (U+3002 is a full stop to
+        // it), so `apple.com%e3%80%82evil.example` goes to evil.example.
+        ("https://apple.com%e3%80%82evil.example/", "https"), ("http://%65vil.example/x", "http"),
+        ("https://user@apple.com%2eevil.example:443/", "https"),
     ])
     func malformedWebAddressesAreRefused(href: String, scheme: String) {
         #expect(classify(href) == .refused(scheme))

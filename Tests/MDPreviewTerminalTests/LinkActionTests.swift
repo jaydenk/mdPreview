@@ -78,6 +78,7 @@ struct LinkActionTests {
     @Test func aBadlyFormedWebAddressGivesANotice() {
         #expect(decide("https:apple.com@evil.example/") == .notice("Not opened: badly formed https address"))
         #expect(decide("http:///x") == .notice("Not opened: badly formed http address"))
+        #expect(decide("https://apple.com%e3%80%82evil.example/") == .notice("Not opened: badly formed https address"))
     }
 
     @Test(arguments: [("ftp://example.com/x", "ftp"), ("ssh://host", "ssh"), ("javascript:alert(1)", "javascript"),

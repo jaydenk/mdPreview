@@ -406,7 +406,7 @@ struct LayoutTests {
     /// shared link policy (a browser would read a host into it that Foundation does not), so it gets
     /// no hyperlink, no listed address and no address to open.
     @Test(arguments: ["https:apple.com@evil.example/", "https:/x", "https:\\\\x", "http:///x",
-                      "https://evil.example\\@apple.com/"])
+                      "https://evil.example\\@apple.com/", "https://apple.com%e3%80%82evil.example/"])
     func malformedWebLinksGetNoHyperlink(destination: String) {
         #expect(LinkResolver.hyperlinkAddress(destination) == nil)
         // In Markdown a backslash escapes the next character, so each one is written twice.

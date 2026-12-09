@@ -82,12 +82,17 @@ public enum LinkTarget: Sendable, Equatable {
     /// `https:/x`, `https:\\x`, `http:///x`, `https://evil.example\\@apple.com/`) is read with a
     /// host by a browser's parser (WHATWG URL, which treats a backslash as a slash in these schemes)
     /// but with none, or a different one, by Foundation, so what the app shows and what opens could
-    /// differ: those are refused.
+    /// differ: those are refused. So is a host written with `%`: Foundation keeps it encoded, and
+    /// so does what the app and the terminal show, while a browser decodes it before reading the
+    /// host (`apple.com%e3%80%82evil.example` holds U+3002, which it takes as a full stop, and goes
+    /// to evil.example). The host is judged as written, after the authority's last `@` as a
+    /// browser reads it, since Foundation itself percent-encodes a host written in Unicode.
     private static func webURL(_ href: String, scheme: String) -> URL? {
         let rest = href.dropFirst(scheme.count + 1)
         guard rest.hasPrefix("//") else { return nil }
         let authority = rest.dropFirst(2).prefix { $0 != "/" && $0 != "?" && $0 != "#" }
-        guard !authority.contains("\\"), let url = URL(string: href),
+        let writtenHost = authority.split(separator: "@", omittingEmptySubsequences: false).last ?? authority
+        guard !authority.contains("\\"), !writtenHost.contains("%"), let url = URL(string: href),
               let host = url.host(percentEncoded: true), !host.isEmpty
         else { return nil }
         return url
