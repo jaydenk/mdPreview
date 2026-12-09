@@ -355,6 +355,7 @@ only: prove the update path" in `docs/release-checklist.md`, and from 0.3.0 its 
 ## Failures and recovery
 
 - [ ] Open a document, then open Activity Monitor, choose View > All Processes, Hierarchically, expand mdPreview, and select its Web Content process (the one under mdPreview, not Safari's). Click the stop button and choose Force Quit → the document window rebuilds itself within a moment and shows the same content at the same place, with no error shown.
+- [ ] Force Quit the Web Content process four times within a minute → the window shows "This document could not be displayed." with Try Again; open the Go, Edit ▸ Find and File menus → Next and Previous Heading, Top, Bottom, Find Next, Find Previous, Print… and Export as PDF… are dimmed. Click Try Again → the document comes back and they work again.
 - [ ] After that recovery, press Undo Tick for a tick made before it → nothing is undone (earlier ticks can no longer be undone), and no tick is made elsewhere.
 - [ ] Open a document with a Swift code block (`long.md` has 600) → the code shows in colours. (A block requested while the highlighter is recovering from an overrun stays plain until the page is next rendered again, when the file changes; that is a known limit, not a failure.)
 - [ ] Try to open a file larger than 16 MB (`mkfile 17m big.md`) → a message says the document could not be opened because the file is larger than 16 MB, suggests opening it in a text editor instead or splitting it into smaller files, and no window opens.

@@ -780,6 +780,8 @@ import WebKit
         defer { fixture.cleanUp() }
         let controller = try fixture.makeController()
         defer { controller.stop() }
+        // Both are off until the page has rendered (`pageCommandsAreEnabledOnlyWithALivePage`).
+        #expect(await eventually { controller.session.hasRendered })
         let next = NSMenuItem(title: "Next Heading", action: #selector(DocumentWindowController.nextHeading(_:)),
                               keyEquivalent: "")
         let previous = NSMenuItem(title: "Previous Heading",

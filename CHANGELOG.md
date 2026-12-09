@@ -57,6 +57,7 @@ All notable changes to mdPreview are recorded here. The format follows [Keep a C
 - Mac app: Export as PDF started in whichever folder a save panel last used; it now starts in the document's folder, with the document's name.
 - Mac app: ⌘↑ and ⌘↓ scrolled the page while the Find field had the keyboard, instead of moving its cursor to the start and end.
 - Mac app: the About panel's copyright line now names the MIT licence.
+- Mac app: Next and Previous Heading, Top, Bottom, Find Next and Previous, Print, Export as PDF and Load Remote Images were enabled before the page had appeared and on the "could not be displayed" screen, where they did nothing; they are now dimmed there.
 - Terminal tool: reopening a file whose saved place had been corrupted (extreme numbers in the positions file) could crash the viewer.
 - Terminal tool: Escape then `O` swallowed a following control key, and rxvt's Home and End keys did nothing.
 - Terminal tool: with nothing focused, lines added above the view by another program moved the text you were reading; the view now keeps the top line's text in place.

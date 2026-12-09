@@ -749,6 +749,10 @@ extension DocumentWindowController {
         }
     }
 
+    /// Whether the page is showing the document: it has rendered once and the session runs. Not
+    /// before the first render, nor on the failure screen (its session stopped), nor once closed.
+    private var hasLivePage: Bool { !session.isStopped && session.hasRendered }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(undoTick(_:)):
@@ -768,19 +772,21 @@ extension DocumentWindowController {
             menuItem.title = collapsed ? "Show Sidebar" : "Hide Sidebar"
             return true
         case #selector(loadRemoteImages(_:)):
-            return session.blockedRemoteImages > 0 && !session.allowsRemoteImages
+            return hasLivePage && session.blockedRemoteImages > 0 && !session.allowsRemoteImages
         case #selector(findNextMatch(_:)), #selector(findPreviousMatch(_:)):
-            return !searchText.isEmpty || findPasteboardSearch != nil
+            return hasLivePage && (!searchText.isEmpty || findPasteboardSearch != nil)
         case #selector(nextHeading(_:)):
-            return session.adjacentHeading(forward: true) != nil
+            return hasLivePage && session.adjacentHeading(forward: true) != nil
         case #selector(previousHeading(_:)):
-            return session.adjacentHeading(forward: false) != nil
+            return hasLivePage && session.adjacentHeading(forward: false) != nil
+        case #selector(scrollToTop(_:)), #selector(scrollToBottom(_:)):
+            return hasLivePage
         case #selector(goBackInDocument(_:)):
             return session.canGoBack
         case #selector(goForwardInDocument(_:)):
             return session.canGoForward
         case #selector(printDocument(_:)), #selector(exportAsPDF(_:)):
-            return printCompletion == nil
+            return hasLivePage && printCompletion == nil
         case #selector(actualSize(_:)):
             return page.webView.magnification != 1 || services.settings.zoom != 1
         case #selector(startSpeaking(_:)), #selector(stopSpeaking(_:)):

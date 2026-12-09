@@ -825,6 +825,37 @@ private let longDocument = (0..<6).map { section in
         #expect(shown.view?.isHidden == false)
     }
 
+    /// Commands that act on the page do nothing before its first render and on the failure screen,
+    /// so they are not enabled then: Next and Previous Heading, Top and Bottom, Find Next and
+    /// Previous, Print, Export as PDF and Load Remote Images.
+    @Test func pageCommandsAreEnabledOnlyWithALivePage() async throws {
+        let fixture = try WindowFixture("# One\n\nsome text\n\n# Two\n\n# Three\n\n![pic](https://example.com/a.png)\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        controller.searchField?.stringValue = "text"
+        let actions: [Selector] = [
+            #selector(DocumentWindowController.nextHeading(_:)), #selector(DocumentWindowController.previousHeading(_:)),
+            #selector(DocumentWindowController.scrollToTop(_:)), #selector(DocumentWindowController.scrollToBottom(_:)),
+            #selector(DocumentWindowController.findNextMatch(_:)), #selector(DocumentWindowController.findPreviousMatch(_:)),
+            #selector(DocumentWindowController.printDocument(_:)), #selector(DocumentWindowController.exportAsPDF(_:)),
+            #selector(DocumentWindowController.loadRemoteImages(_:)),
+        ]
+        func enabled(_ action: Selector) -> Bool {
+            controller.validateMenuItem(NSMenuItem(title: "", action: action, keyEquivalent: ""))
+        }
+        #expect(!controller.session.hasRendered)
+        for action in actions { #expect(!enabled(action), "before the first render: \(action)") }
+
+        #expect(await eventually { controller.session.hasRendered })
+        // Between headings, so both Next and Previous Heading have somewhere to go.
+        controller.page.onMessage?(.scroll(position: SavedPosition(line: 5, offset: 0), heading: 1))
+        for action in actions { #expect(enabled(action), "rendered: \(action)") }
+
+        for _ in 0...DocumentWindowController.rebuildLimit { controller.page.onTerminate?() }
+        for action in actions { #expect(!enabled(action), "on the failure screen: \(action)") }
+    }
+
     @Test func showsAFailureAfterTheRebuildLimitAndCanTryAgain() throws {
         let fixture = try WindowFixture()
         defer { fixture.cleanUp() }

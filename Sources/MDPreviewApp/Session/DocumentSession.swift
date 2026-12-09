@@ -122,7 +122,7 @@ import os
     private(set) var isStopped = false
 
     // What the page shows. Meaningful once `hasRendered`.
-    private var hasRendered = false
+    private(set) var hasRendered = false
     private var shown: [Chunk] = []
     private var shownBlockedImages = 0
     /// The theme the page was last given, and the revision of its stylesheet.
