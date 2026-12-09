@@ -162,6 +162,8 @@ import Testing
         #expect(!UpdateConfiguration.isWellFormedPublicKey(" " + Self.randomKey().dropFirst()))
         #expect(!UpdateConfiguration.isWellFormedPublicKey(32))
         #expect(!UpdateConfiguration.isWellFormedPublicKey("NO KEY YET: see docs/releasing.md"))
+        // Thirty-two zero bytes have a key's shape but are no one's key (a placeholder someone typed).
+        #expect(!UpdateConfiguration.isWellFormedPublicKey(Data(count: 32).base64EncodedString()))
     }
 
     /// Without a well-formed key, or with a feed that is not `https`, Sparkle is never started: the
@@ -215,12 +217,21 @@ import Testing
         let key = try #require(info["SUPublicEDKey"] as? String)
         if !UpdateConfiguration.isWellFormedPublicKey(key) {
             #expect(key.hasPrefix("NO KEY YET") && key.contains("docs/releasing.md"), "SUPublicEDKey is \(key)")
+            // And the placeholder leaves updates unavailable: Sparkle is never started.
+            #expect(!UpdateConfiguration.isComplete(info))
         }
         #expect(info["SUEnableSystemProfiling"] as? Bool == false)
         #expect(info["SUVerifyUpdateBeforeExtraction"] as? Bool == true)
         #expect(info["SURequireSignedFeed"] as? Bool == true)
         // Unset, so automatic checks start only after the reader says yes to Sparkle's prompt.
         #expect(info["SUEnableAutomaticChecks"] == nil)
+        // Every install is the reader's choice: Sparkle may never download and install on its own, and its
+        // windows offer no switch for it (SPUUpdaterSettings.m: automaticallyDownloadsUpdates needs
+        // allowsAutomaticUpdates, which this key fixes to NO).
+        #expect(info["SUAllowsAutomaticUpdates"] as? Bool == false)
+        #expect(info["SUAutomaticallyUpdate"] == nil || info["SUAutomaticallyUpdate"] as? Bool == false)
+        // Release notes are shown without scripts (Sparkle's default when this key is absent).
+        #expect(info["SUEnableJavaScript"] == nil || info["SUEnableJavaScript"] as? Bool == false)
         // Neither XPC service: the app is not sandboxed (Sparkle's sandboxing guide).
         #expect(info["SUEnableInstallerLauncherService"] == nil)
         #expect(info["SUEnableDownloaderService"] == nil)

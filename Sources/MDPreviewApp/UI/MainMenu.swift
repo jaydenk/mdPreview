@@ -88,7 +88,9 @@ import UniformTypeIdentifiers
         let menu = NSMenu(title: "mdPreview")
         menu.addItem(item("About mdPreview", #selector(NSApplication.orderFrontStandardAboutPanel(_:))))
         // Where Sparkle's documentation and most Mac apps put it.
-        if checksForUpdates { menu.addItem(item("Check for Updates…", #selector(AppDelegate.checkForUpdates(_:)))) }
+        if checksForUpdates {
+            menu.addItem(item("Check for Updates…", #selector(AppDelegate.checkForUpdates(_:))))
+        }
         menu.addItem(item("Acknowledgements", #selector(AppDelegate.showAcknowledgements(_:))))
         menu.addItem(.separator())
         menu.addItem(item("Settings…", #selector(AppDelegate.showSettings(_:)), ","))

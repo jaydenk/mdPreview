@@ -77,15 +77,18 @@ mdPreview ▸ Settings… (⌘,) holds the theme, whether remote images always l
 
 ## Updates
 
-mdPreview can keep itself up to date. It looks for a newer version only when you ask, or automatically once you have said yes:
+mdPreview can keep itself up to date. It looks for a newer version only when you ask, or automatically once you have said yes, and it installs one only when you choose to:
 
-- mdPreview ▸ Check for Updates… asks now. If a newer version is out, mdPreview shows what is new in it and offers to install it and relaunch.
-- The second time you open mdPreview, it asks whether to check automatically. If you say yes, it asks once a day; you can change your mind in Settings (⌘,), with Check for updates automatically.
-- A check asks the project's releases page on GitHub. The request says which version of mdPreview you have, and nothing about your Mac or your documents. Nothing is sent before you say yes or choose Check for Updates….
-- Before installing anything, mdPreview checks that the update is signed by the project, with its own update key and its Apple Developer ID, so a file changed on the way is refused.
+- mdPreview ▸ Check for Updates… asks now. If a newer version is out, mdPreview shows what is new in it, and installs it and relaunches only if you choose Install Update. It never downloads or installs an update by itself.
+- The second time you open mdPreview, it asks whether to check automatically. If you say yes, it asks once a day and tells you when there is something new; you can change your mind in Settings (⌘,), with Check for updates automatically.
+- A check asks the project's releases page on GitHub. Like any web request, it shows GitHub your Mac's internet (IP) address and preferred language, and it says that it comes from mdPreview and which version you have. It sends nothing about your documents and no profile of your Mac. Nothing is sent before you say yes or choose Check for Updates….
+- What is new in a version is shown in mdPreview's update window, from the same signed release list, with no scripts run.
+- Before installing anything, mdPreview checks that the update is signed by the project with its update key (or, when the project changes that key, with its Apple Developer ID), so a file changed on the way is refused.
 - Homebrew keeps track of this: once installed with Homebrew, the app updates itself, and `brew upgrade` leaves it to do so.
 
 The terminal tool is not updated this way: update it with `brew upgrade mdpreview`, or download it again from the project's releases page.
+
+If you build mdPreview yourself from its source, Check for Updates… stays greyed out unless your build carries the project's update key: such a copy never checks. The copies on the releases page and from Homebrew carry it.
 
 ## Menus
 
@@ -98,7 +101,7 @@ Some items change their title as you use them: Show Toolbar reads Hide Toolbar w
 | About mdPreview | | The version, the licence and a link to the project's page |
 | Check for Updates… | | Asks whether a newer version is out, and offers to install it |
 | Acknowledgements | | The licences of the software mdPreview includes |
-| Settings… | ⌘, | Theme, remote images and editor |
+| Settings… | ⌘, | Theme, remote images, editor and update checks |
 | Services | | The Mac's services for the selected text |
 | Hide mdPreview | ⌘H | Hides mdPreview's windows |
 | Hide Others | ⌥⌘H | Hides every other app |

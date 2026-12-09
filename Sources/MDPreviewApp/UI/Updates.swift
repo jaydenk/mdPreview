@@ -19,12 +19,13 @@ import Foundation
 /// (`docs/releasing.md`); until then the plist holds a placeholder, which is not a key.
 public enum UpdateConfiguration {
     /// A key is 32 bytes, written as base64: 44 characters ending in "=" (what `generate_keys` prints).
+    /// Thirty-two zero bytes have that shape but are a placeholder, not anyone's key, and are refused.
     public static func isWellFormedPublicKey(_ value: Any?) -> Bool {
         guard let text = value as? String, text.count == 44,
               text.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "+/=".contains($0)) }),
               let data = Data(base64Encoded: text)
         else { return false }
-        return data.count == 32
+        return data.count == 32 && data.contains { $0 != 0 }
     }
 
     /// The plist's feed, when it is an `https` address.

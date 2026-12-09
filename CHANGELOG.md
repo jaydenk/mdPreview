@@ -6,7 +6,7 @@ All notable changes to mdPreview are recorded here. The format follows [Keep a C
 
 ### Added
 
-- Mac app: mdPreview ▸ Check for Updates… looks for a newer release, shows what is new in it, and installs it and relaunches (using Sparkle). On the second launch the app asks whether to check automatically once a day; nothing is checked before you say yes or choose Check for Updates…, and Settings changes the choice later. A check asks GitHub for the release feed and sends only the app's name and version: Sparkle's system profile is off.
+- Mac app: mdPreview ▸ Check for Updates… looks for a newer release, shows what is new in it, and installs it and relaunches when you choose to (using Sparkle); it never downloads or installs an update by itself. On the second launch the app asks whether to check automatically once a day; nothing is checked before you say yes or choose Check for Updates…, and Settings changes the choice later. A check asks GitHub for the release feed; like any web request it shows GitHub your IP address and language, and it names the app and its version. Sparkle's system profile is off.
 - Mac app: Find shares its search with other apps through the system find pasteboard, as Safari and TextEdit do, and shows a match count beside the Find field (`12 matches`, `1,000+ matches` or `Not found`); a document of more than a million characters shows no count, and Find itself still works.
 - Mac app: Edit ▸ Find ▸ Jump to Selection (⌘J) brings the selected text back into view.
 - Mac app: Go ▸ Back and Forward (⌘[ and ⌘]) for jumps within a document: `#section` links, the sidebar, Next and Previous Heading, Top and Bottom. A run of steps in a row, such as arrow keys in the sidebar or Next Heading pressed again and again, is one step back, and places you are already at are skipped.
@@ -42,7 +42,7 @@ All notable changes to mdPreview are recorded here. The format follows [Keep a C
 - Mac app: an alert for a file that cannot be opened suggests what to try, such as a text editor for a file over 16 MB.
 - Mac app: macOS's Start Dictation is taken out of the Edit menu, since the only place to type is the Find field; Emoji & Symbols stays.
 - Mac app: the toolbar's task counter is a toolbar item labelled Progress, showing only its numbers (for example `3 / 12`).
-- The Homebrew cask says the app updates itself, so `brew upgrade` leaves it to Check for Updates… unless you pass `--greedy`. The terminal tool is updated by Homebrew or by downloading it again.
+- The Homebrew cask says the app updates itself, so `brew upgrade` leaves it to Check for Updates… unless you pass `--greedy`, and `brew uninstall --cask --zap` also removes the app's cache folder, where Sparkle keeps downloads. The terminal tool is updated by Homebrew or by downloading it again.
 - Terminal tool: only web and email links are terminal hyperlinks; links to local files are followed with Enter inside the viewer, and printed output lists them by their full path.
 - Terminal tool: search ignores case unless the search has a capital letter, and Escape clears the search's highlights and count and the link focus.
 - Terminal tool: `--help` fits 79 columns and lists every key, the environment variables and the exit statuses.
@@ -70,7 +70,7 @@ All notable changes to mdPreview are recorded here. The format follows [Keep a C
 - Both tools keep only the address and the fields `to`, `cc`, `bcc`, `subject` and `body` of an email link; any other field (some mail apps attach a file from your Mac for `attach`) and anything after `#` are dropped. The app used to open email links with every field.
 - The terminal tool writes no `file://` hyperlinks, so no link in a document can hand a script, a `.command` file or an app to macOS to run.
 - Text from a document has its control and bidirectional characters removed wherever the tools show it outside the page itself, such as the terminal's window title and the app's link status box and print title. The link status shows a web address without any user name before its host, and an international domain name in its ASCII form, so a look-alike cannot pass for the real address.
-- An update is installed only if it is signed with the project's update key and its Apple Developer ID, from a feed that is itself signed.
+- An update is installed only if its signature verifies with the project's update key (or, when the key is changed, it is signed by the same Apple Developer ID team), from a feed that is itself signed.
 
 ## [0.1.0] - 2026-12-08
 

@@ -438,8 +438,11 @@ refine; the table sets the intended coverage.
   (1) remote images, only when the user allows them; (2) Sparkle's update
   check (the appcast on github.com, whose request names the app's version)
   and the update's download, only when the user chooses Check for Updates…
-  or has said yes to automatic checks. Sparkle's system profile is off. The
-  terminal tool uses no network.
+  or has said yes to automatic checks. Sparkle's system profile is off, and
+  every install is the user's choice: Sparkle never downloads or installs on
+  its own (`SUAllowsAutomaticUpdates` is NO). A release's notes are shown in
+  Sparkle's own window, from the signed feed, with no scripts
+  (`SUEnableJavaScript` is off by default). The terminal tool uses no network.
 - The system's own Translate item in the page's Control-click menu may send
   the selected text to Apple when the reader chooses it; that is the
   system's feature, used at the reader's request, not the app's network use.

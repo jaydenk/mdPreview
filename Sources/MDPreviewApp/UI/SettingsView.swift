@@ -90,7 +90,10 @@ import SwiftUI
 /// The Settings form: theme, remote images, editor and, in the app, updates.
 struct SettingsView: View {
     static let remoteImagesCaption = "Loading an image tells its host that you opened the document."
-    static let updatesCaption = "Asks GitHub once a day whether a newer version is out. The request says which version you have, and nothing about your Mac."
+    /// What an automatic check sends: Sparkle's request carries the user agent "mdPreview/<version> Sparkle/<version>"
+    /// (SPUUserAgent+Private.m) and, like any request, the Mac's IP address and preferred languages; no system profile
+    /// (SUEnableSystemProfiling is NO). Installing stays the reader's choice (SUAllowsAutomaticUpdates is NO).
+    static let updatesCaption = "Asks GitHub once a day whether a newer version is out, and tells you; nothing is installed unless you choose. Like any web request, it shows GitHub your IP address and language, and which version you have."
 
     let model: SettingsModel
 
