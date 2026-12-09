@@ -73,6 +73,11 @@ public final class FileWatcher: @unchecked Sendable {
     private var lastSeen: FileIdentity?
     private var firstUnreported: DispatchTime?
 
+    /// Called on `queue` each time the settle timer is (re)scheduled. For tests, which use it to
+    /// act at a known point in the watcher's work rather than after a guessed pause. Set it before
+    /// `start()`.
+    var settleTimerScheduled: (() -> Void)?
+
     /// `queue` defaults to `.main`, which only works in a process that runs the
     /// main queue (an app, or a tool that calls `dispatchMain()`). A tool that
     /// does not must pass a serial queue of its own.
@@ -283,6 +288,7 @@ public final class FileWatcher: @unchecked Sendable {
         let delay = nanoseconds(of: settleDelay)
         let latest = first + .nanoseconds(Int(clamping: UInt64(Self.maximumSettleMultiple) * delay))
         settleTimer.schedule(deadline: min(now + .nanoseconds(Int(clamping: delay)), latest))
+        settleTimerScheduled?()
     }
 
     private func nanoseconds(of duration: Duration) -> UInt64 {

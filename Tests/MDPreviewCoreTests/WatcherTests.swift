@@ -9,9 +9,9 @@ private let settle: Duration = .milliseconds(20)
     /// write: the watcher asks FSEvents for events since an ID taken before its
     /// baseline, so a write made before the stream is live is replayed, not lost.
     private func makeWatcher(
-        _ url: URL, recorder: Recorder, settleDelay: Duration = settle
+        _ url: URL, recorder: Recorder, settleDelay: Duration = settle,
+        queue: DispatchQueue = DispatchQueue(label: "WatcherTests.\(UUID().uuidString)")
     ) -> FileWatcher {
-        let queue = DispatchQueue(label: "WatcherTests.\(UUID().uuidString)")
         let watcher = FileWatcher(url: url, settleDelay: settleDelay, queue: queue) { recorder.record($0) }
         watcher.start()
         return watcher
@@ -120,17 +120,24 @@ private let settle: Duration = .milliseconds(20)
         #expect(await recorder.isQuiet())
     }
 
+    /// The own write and its mark are made on the watcher's queue, as the tools make them (their
+    /// watchers use the main queue, where they tick). Made from the test's thread, a settle timer
+    /// (20 ms here) could fire between the two whenever the test was held up that long, and report
+    /// the write the mark was meant to cover.
     @Test func markSeenSuppressesOwnWriteButNotLaterOnes() async throws {
         let directory = try makeTempDirectory()
         defer { removeTempDirectory(directory) }
         let url = directory.appendingPathComponent("a.md")
         try write("# One\n", to: url)
         let recorder = Recorder()
-        let watcher = makeWatcher(url, recorder: recorder)
+        let queue = DispatchQueue(label: "WatcherTests.\(UUID().uuidString)")
+        let watcher = makeWatcher(url, recorder: recorder, queue: queue)
         defer { watcher.stop() }
 
-        try append("mine\n", to: url)
-        watcher.markSeen()
+        try queue.sync {
+            try append("mine\n", to: url)
+            watcher.markSeen()
+        }
         #expect(await recorder.isQuiet())
 
         try append("theirs\n", to: url)
@@ -206,17 +213,21 @@ private let settle: Duration = .milliseconds(20)
         #expect(await recorder.event() == .changed)
     }
 
+    /// On the watcher's queue, for the reason `markSeenSuppressesOwnWriteButNotLaterOnes` gives.
     @Test func markSeenWithTheCurrentIdentitySuppressesOwnWrite() async throws {
         let directory = try makeTempDirectory()
         defer { removeTempDirectory(directory) }
         let url = directory.appendingPathComponent("a.md")
         try write("# One\n", to: url)
         let recorder = Recorder()
-        let watcher = makeWatcher(url, recorder: recorder)
+        let queue = DispatchQueue(label: "WatcherTests.\(UUID().uuidString)")
+        let watcher = makeWatcher(url, recorder: recorder, queue: queue)
         defer { watcher.stop() }
 
-        try append("mine\n", to: url)
-        watcher.markSeen(try FileIdentity(path: url.path))
+        try queue.sync {
+            try append("mine\n", to: url)
+            watcher.markSeen(try FileIdentity(path: url.path))
+        }
         #expect(await recorder.isQuiet())
 
         try append("theirs\n", to: url)
@@ -383,6 +394,10 @@ private let settle: Duration = .milliseconds(20)
         #expect(await recorder.event() == .removed)
     }
 
+    /// Stopped from the watcher's own queue the moment the settle timer is armed, so the timer
+    /// cannot have fired first. It used to stop after a 200 ms pause with a 1-second timer, and on
+    /// CI's parallel run (2026-12-08) the pause overran the timer, which reported before the stop.
+    /// The quiet check lasts five settle delays, so a timer that survived `stop()` would be caught.
     @Test func stopWhileASettleTimerIsArmedProducesNothing() async throws {
         let directory = try makeTempDirectory()
         defer { removeTempDirectory(directory) }
@@ -390,18 +405,20 @@ private let settle: Duration = .milliseconds(20)
         try write("# One\n", to: url)
         let recorder = Recorder()
         let queue = DispatchQueue(label: "WatcherTests.\(UUID().uuidString)")
-        // The pause lets the event arrive and arm the timer. A long settle delay
-        // keeps the timer from firing first even if the pause overruns badly,
-        // and the quiet check outlasts the delay, so a timer that survived
-        // `stop()` would be caught.
-        let watcher = FileWatcher(url: url, settleDelay: .seconds(1), queue: queue) { recorder.record($0) }
+        let watcher = FileWatcher(url: url, settleDelay: .milliseconds(200), queue: queue) { recorder.record($0) }
+        let box = WatcherBox()
+        box.watcher = watcher
+        let stopped = Signal()
+        watcher.settleTimerScheduled = {
+            box.watcher?.stop()  // runs on `queue`
+            stopped.fire()
+        }
         watcher.start()
 
         try append("more\n", to: url)
-        try await Task.sleep(for: .milliseconds(200))
-        watcher.stop()
-
-        #expect(await recorder.isQuiet(for: .milliseconds(1_500)))
+        #expect(await stopped.wait())
+        #expect(await recorder.isQuiet(for: .seconds(1)))
+        box.watcher = nil
     }
 
     @Test func stopFromTheEventHandlerDoesNotDeadlock() async throws {
