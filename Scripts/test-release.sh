@@ -9,13 +9,31 @@ scripts="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=./release.sh
 source "$scripts/release.sh"
 work="$(mktemp -d)"
+# work_images: every disk image file under the work folder, one per line. These are the only images the tests make,
+# count, detach or look at: the Mac's own images (a Simulator runtime, a cryptex) come and go by themselves, and
+# anyone else's are never the tests' business.
+work_images() { find "$work" -name '*.dmg' -type f 2>/dev/null; }
+# work_attachments: the device of every attachment of an image under the work folder (image_devices on each), one per
+# line. Fails when hdiutil info does, so "can't tell" is never read as "none".
+work_attachments() {
+  local image
+  while IFS= read -r image; do
+    image_devices "$image" || return 1
+  done < <(work_images)
+}
+# no_work_image_attached: no image under the work folder is attached; otherwise says which are.
+no_work_image_attached() {
+  local devices
+  devices=$(work_attachments) || { echo "couldn't list the attached disk images (hdiutil info)"; return 1; }
+  [[ -z "$devices" ]] || { echo "still attached: $(paste -sd ' ' - <<<"$devices")"; return 1; }
+}
 # release_test_images: detaches every disk image under the work folder, so a test stopped part-way (Ctrl-C in the soak,
 # a failed step between attach and detach) leaves nothing attached. Only images under the work folder are touched.
 release_test_images() {
   local image
   while IFS= read -r image; do
     eject_image "$image" >/dev/null 2>&1 || echo "warning: $image is still attached" >&2
-  done < <(find "$work" -name '*.dmg' -type f 2>/dev/null)
+  done < <(work_images)
 }
 trap 'release_test_images; rm -rf "$work"' EXIT
 failures=0
@@ -226,6 +244,35 @@ else
   failures=$((failures + 1))
 fi
 
+echo "the release job's time limit:" >&2
+# Read from the files as written, not from this shell, where later tests change some of them.
+# limit_seconds <name>: the value release.sh gives the variable, in seconds.
+limit_seconds() { sed -n "s/^$1=\\([0-9][0-9]*\\)\$/\\1/p" "$scripts/release.sh"; }
+# job_minutes <workflow>: the timeout-minutes of the workflow's job (each workflow here has one job).
+job_minutes() { sed -n 's/^ *timeout-minutes: *\([0-9][0-9]*\) *$/\1/p' "$scripts/../.github/workflows/$1"; }
+# job_covers_limits: the release job's limit is at least the worst case of what runs in it, in whole minutes: the archive,
+# the export, three notary waits (the app, the DMG, the tool), the wait for the tool's ticket, the checks (ci.yml's own
+# limit for them) and 15 minutes for everything else (setting up, the credentials check, the disk image, the uploads).
+job_covers_limits() {
+  local archive exporting notary ticket checks job steps
+  archive=$(limit_seconds ARCHIVE_LIMIT_SECONDS); exporting=$(limit_seconds EXPORT_LIMIT_SECONDS)
+  notary=$(limit_seconds NOTARY_LIMIT_SECONDS); ticket=$(limit_seconds TICKET_LIMIT_SECONDS)
+  checks=$(job_minutes ci.yml); job=$(job_minutes release.yml)
+  [[ -n "$archive" && -n "$exporting" && -n "$notary" && -n "$ticket" && -n "$checks" && -n "$job" ]] \
+    || { echo "a limit is missing: archive '$archive' export '$exporting' notary '$notary' ticket '$ticket' checks '$checks' job '$job'"; return 1; }
+  steps=$(( (archive + exporting + 3 * notary + ticket + 59) / 60 + checks + 15 ))
+  echo "the job's limit is $job minutes; its steps can take $steps"
+  (( job >= steps ))
+}
+expect 0 "" "release.yml: the release job's timeout covers its step limits" job_covers_limits
+# comment_above <name>: the comment lines directly above the variable's assignment in release.sh.
+comment_above() {
+  awk -v name="$1" '/^#/ { block = block $0 "\n"; next } index($0, name "=") == 1 { printf "%s", block; exit } { block = "" }' \
+    "$scripts/release.sh"
+}
+expect 0 "Three submissions (app, DMG, tool)" "release.sh: the notary limit's comment names three submissions" \
+  comment_above NOTARY_LIMIT_SECONDS
+
 echo "release.sh app_holds_resource:" >&2
 # A stand-in app bundle: only its Resources folder matters here.
 resource_app="$work/Resources.app"
@@ -251,6 +298,7 @@ mkdir -p "$(dirname "$help_path")"
 expect 1 "missing or empty" "app_holds_resource: an empty Help fails" env_call APP="$resource_app" app_holds_resource "MDPreviewCore_MDPreviewApp.bundle/Contents/Resources/Help/mdPreview Help.md"
 printf '# mdPreview Help\n' >"$help_path"
 expect 0 "is present" "app_holds_resource: a non-empty Help passes" env_call APP="$resource_app" app_holds_resource "MDPreviewCore_MDPreviewApp.bundle/Contents/Resources/Help/mdPreview Help.md"
+# shellcheck disable=SC2016 # release.sh holds the literal text $HELP_RESOURCE
 if grep -q '^HELP_RESOURCE="MDPreviewCore_MDPreviewApp.bundle/Contents/Resources/Help/mdPreview Help.md"$' "$scripts/release.sh" \
   && grep -q 'report "mdPreview.app: the Help in Resources" app_holds_resource "$HELP_RESOURCE"' "$scripts/release.sh"; then
   echo "ok: check_signed_tools checks the Help" >&2
@@ -443,23 +491,30 @@ expect 1 "couldn't make the control" "DMG check: a control that can't be made fa
 expect 0 "no image made" "DMG check: and shows make-dmg.sh's message" cat "$sp_report"
 sp_nothing_left "DMG check with a control that can't be made"
 
+# package_dmg with a make-dmg.sh that fails: the run stops before signing, and the failure, with make-dmg.sh's own
+# message, is in the signing report as well as on standard error.
+failed_dmg() { sp_run "$sp_clean" "$sp_clean" STUB_MAKE_DMG=fail APP="$work/sp-app" package_dmg "$work/failed.dmg" "Developer ID Application: Test"; }
+expect 1 "couldn't make the disk image" "package_dmg: a failed make-dmg.sh stops the run" failed_dmg
+expect 1 "no image made" "package_dmg: and shows make-dmg.sh's message" failed_dmg
+expect 0 "== DMG: created" "package_dmg: a failed make-dmg.sh is in the signing report" cat "$sp_report"
+expect 0 "no image made" "package_dmg: with make-dmg.sh's own message" cat "$sp_report"
+expect_absent "package_dmg: and the image is not signed" "codesign" cat "$sp_calls"
+
 expect 1 "no readable findings" "DMG check: output that isn't JSON fails" sp_dmg "$truncated" "$sp_control_internal"
 expect_absent "DMG check: and makes no control image" "make-dmg.sh" cat "$sp_calls"
 expect 1 "no readable findings" "DMG check: a control whose output isn't JSON fails" sp_dmg "$sp_internal" "$truncated"
 sp_nothing_left "DMG check with a control whose output isn't JSON"
 
 # Once with the real make-dmg.sh (one small image, as the make-dmg.sh tests above make): the control image is made,
-# released and removed, and no image is left attached.
-sp_listed_before=$(hdiutil info | grep -c image-path || true)
+# released and removed, and no image of the tests is left attached. (A control left attached keeps its scratch folder,
+# so its image is still under the work folder to be found.)
 unset -f codesign
 expect 0 "$cannot_assess" "DMG check: with a real control image, passes when it has the internal error too" \
   sp_dmg "$sp_internal" "$sp_control_internal" SCRIPTS_DIR="$scripts"
 expect 1 "the control" "DMG check: with a real control image, fails when it has no findings" \
   sp_dmg "$sp_internal" "$sp_clean" SCRIPTS_DIR="$scripts"
 sp_nothing_left "DMG check with a real control image"
-sp_listed_after=$(hdiutil info | grep -c image-path || true)
-expect 0 "" "DMG check: a real control image leaves nothing attached ($sp_listed_before before, $sp_listed_after after)" \
-  test "$sp_listed_before" == "$sp_listed_after"
+expect 0 "" "DMG check: a real control image leaves no image of the tests attached" no_work_image_attached
 unset -f syspolicy_check
 
 echo "release.sh gatekeeper_status (spctl stubbed):" >&2
@@ -494,6 +549,29 @@ expect 1 "rejected" "tool_is_notarised: a visible ticket that Gatekeeper still r
 unset -f codesign spctl
 TICKET_LIMIT_SECONDS=900 TICKET_POLL_SECONDS=15
 
+echo "disk-image.sh whole_disk (canned attach results):" >&2
+# entity <dev-entry> <content-hint>: one system-entities entry as an attach result's plist has it.
+entity() { printf '<dict><key>content-hint</key><string>%s</string><key>dev-entry</key><string>%s</string></dict>' "$2" "$1"; }
+# attach_plist <entity>...: an attach result (diskutil image attach --plist, or one image of hdiutil info -plist).
+attach_plist() {
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>system-entities</key><array>%s</array></dict></plist>\n' "$*"
+}
+is_whole_disk() { [[ "$1" =~ ^/dev/disk[0-9]+$ ]]; }
+# The entities as an APFS image's attachment listed them on this Mac (hdiutil info -plist, 9 December 2026): the GUID
+# partition map's disk, its APFS partition, the synthesised APFS container disk and its volume. Ejecting the partition
+# map's disk removes them all; the container disk, also a whole disk, is the wrong one to choose.
+gpt=$(entity /dev/disk20 GUID_partition_scheme)
+partition=$(entity /dev/disk20s1 7C3457EF-0000-11AA-AA11-00306543ECAC)
+container=$(entity /dev/disk21 EF57347C-0000-11AA-AA11-00306543ECAC)
+volume=$(entity /dev/disk21s1 41504653-0000-11AA-AA11-00306543ECAC)
+whole_disk_of() { attach_plist "$@" | whole_disk; }
+expect 0 "/dev/disk20" "whole_disk: picks the GUID partition scheme entity when it is first" whole_disk_of "$gpt" "$partition" "$container" "$volume"
+expect 0 "/dev/disk20" "whole_disk: picks the GUID partition scheme entity when it is last" whole_disk_of "$container" "$volume" "$partition" "$gpt"
+expect 0 "/dev/disk20" "whole_disk: picks the GUID partition scheme entity when it is in the middle" whole_disk_of "$container" "$gpt" "$volume" "$partition"
+expect_absent "whole_disk: never the container disk" "/dev/disk21" whole_disk_of "$container" "$volume" "$partition" "$gpt"
+expect 1 "" "whole_disk: no GUID partition scheme entity names no device" whole_disk_of "$partition" "$container" "$volume"
+expect 1 "" "whole_disk: an empty result names no device" whole_disk_of
+
 echo "make-dmg.sh, mount_dmg and detach_dmg:" >&2
 dummy_app="$work/mdPreview.app"
 mkdir -p "$dummy_app/Contents/MacOS"
@@ -505,6 +583,7 @@ expect 0 "" "make-dmg.sh: the new image is not left attached" test -z "$(image_d
 expect 0 "" "make-dmg.sh: nothing holds a lock on the new image when it returns" lockf -n -s -k -t 0 "$dmg" true
 mount_dmg "$dmg"
 expect 0 "/dev/disk" "mount_dmg: knows the attached image's device" echo "$DMG_DEVICE"
+expect 0 "" "mount_dmg: the device is a whole disk, not a slice ($DMG_DEVICE)" is_whole_disk "$DMG_DEVICE"
 expect 0 "$DMG_DEVICE" "mount_dmg: hdiutil info lists that device for the image" image_devices "$dmg"
 expect 0 "the DMG holds mdPreview.app" "make-dmg.sh: the image holds the app and the link to /Applications" dmg_holds_app_and_link
 if [[ "$(diskutil info "$MOUNT" 2>/dev/null | sed -n 's/^ *Volume Name: *//p')" == "mdPreview" ]]; then
@@ -542,13 +621,18 @@ expect 3 "" "cleanup: a run that stops with the DMG attached exits as it would" 
 expect 0 "" "cleanup: and leaves the DMG detached" test -z "$(image_devices "$dmg")"
 # An attachment made outside mount_dmg (as a half-finished attach or create leaves one): released by the image's path,
 # and nothing else is touched.
-listed_before=$(hdiutil info | grep -c image-path || true)
+# Another image of the tests' own, attached beside it, stands in for everyone else's: it must still be attached after.
+bystander="$work/bystander.dmg"
+cp "$dmg" "$bystander"
+diskutil image attach --readOnly --noMount "$bystander" >/dev/null 2>&1 || true
+expect 0 "/dev/disk" "eject_image: the bystander image is attached" image_devices "$bystander"
 diskutil image attach --readOnly --noMount "$dmg" >/dev/null 2>&1 || true
 expect 0 "/dev/disk" "eject_image: finds an attachment of the image made elsewhere" image_devices "$dmg"
 expect 0 "" "eject_image: releases it" eject_image "$dmg"
 expect 0 "" "eject_image: none of the image's attachments is left" test -z "$(image_devices "$dmg")"
-listed_after=$(hdiutil info | grep -c image-path || true)
-expect 0 "" "eject_image: every other attached image is still attached ($listed_before before, $listed_after after)" test "$listed_before" == "$listed_after"
+expect 0 "/dev/disk" "eject_image: another image attached beside it is still attached" image_devices "$bystander"
+expect 0 "" "eject_image: releases the bystander too" eject_image "$bystander"
+rm -f "$bystander"
 # make-dmg.sh with a diskutil that leaves the new image attached after creating it (what hdiutil create was seen to do):
 # it must fail, say so, release the attachment and leave no image.
 mkdir -p "$work/linger-bin"
@@ -580,7 +664,6 @@ if [[ -n "${MDP_TEST_DMG_SOAK:-}" ]]; then
     detach_dmg || exit 1
     exit "$contents"
   )
-  soak_listed_before=$(hdiutil info | grep -c image-path || true)
   soak_failed=0 soak_left=0 soak_started=$SECONDS
   for ((cycle = 1; cycle <= MDP_TEST_DMG_SOAK; cycle++)); do
     soak_dmg="$soak_dir/soak-$cycle.dmg"
@@ -596,10 +679,21 @@ if [[ -n "${MDP_TEST_DMG_SOAK:-}" ]]; then
     fi
     rm -f "$soak_dmg"
   done
-  soak_listed_after=$(hdiutil info | grep -c image-path || true)
-  echo "  $MDP_TEST_DMG_SOAK cycles in $((SECONDS - soak_started)) s: $soak_failed failed, $soak_left left attached; hdiutil info listed $soak_listed_before images before and $soak_listed_after after" >&2
+  # Once more over every cycle's image, by its path (the folder is still there, so the paths still resolve), for an
+  # attachment that appeared after its cycle was checked. Only the soak's own images are counted or detached.
+  soak_late=0
+  for ((cycle = 1; cycle <= MDP_TEST_DMG_SOAK; cycle++)); do
+    soak_dmg="$soak_dir/soak-$cycle.dmg"
+    if [[ -n "$(image_devices "$soak_dmg")" ]]; then
+      soak_late=$((soak_late + 1))
+      echo "  $soak_dmg is attached again after its cycle; detaching it" >&2
+      eject_image "$soak_dmg" || true
+    fi
+  done
+  echo "  $MDP_TEST_DMG_SOAK cycles in $((SECONDS - soak_started)) s: $soak_failed failed, $soak_left left attached, $soak_late attached again afterwards" >&2
   expect 0 "" "soak: every cycle made, attached, checked and detached its image" test "$soak_failed" -eq 0
   expect 0 "" "soak: no cycle left its image attached" test "$soak_left" -eq 0
+  expect 0 "" "soak: none of its images is attached once the cycles are done" test "$soak_late" -eq 0
 else
   echo "skipped: the DMG soak test (set MDP_TEST_DMG_SOAK=200 to run it)" >&2
 fi

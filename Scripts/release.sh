@@ -53,7 +53,9 @@ EXPORT_LIMIT_SECONDS=600
 EXPORT_STALLED="the export didn't finish in 10 minutes; a keychain prompt may be waiting (codesign wants to use the Developer ID key: choose Always Allow), then run again from the start"
 EXPORT_STALLED_CI="the export didn't finish in 10 minutes; the signing key's access list may be blocking codesign"
 
-# Two submissions must fit the workflow's job beside the tests and the archive, so each gets 25 minutes.
+# Three submissions (app, DMG, tool) must fit the workflow's job beside the checks, the archive, the export and the wait
+# for the tool's ticket, so each gets 25 minutes. The job's timeout-minutes in release.yml is the sum of these limits
+# plus the checks' own and 15 minutes for the rest; Scripts/test-release.sh checks that it still covers them.
 NOTARY_LIMIT_SECONDS=1500
 NOTARISED_SOURCE="source=Notarized Developer ID"
 # The terminal tool's ticket takes minutes to become visible to the online lookup after the notary service accepts it
@@ -882,7 +884,7 @@ notarise_app() {
 package_dmg() {
   local dmg="$1" identity="$2"
   step "Make the disk image"
-  "$SCRIPTS_DIR/make-dmg.sh" "$APP" "$dmg"
+  report "DMG: created" "$SCRIPTS_DIR/make-dmg.sh" "$APP" "$dmg" || die "make-dmg.sh couldn't make the disk image (its messages are above and in $REPORT)"
   sign_dmg "$dmg" "$identity"
   if (( SKIP_NOTARY == 0 )); then
     notarise "$dmg" "$OUT/notary-log-dmg.json"

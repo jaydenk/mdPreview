@@ -6,15 +6,21 @@
 # by its file's path, is not, and is the one hdiutil verb used here.
 
 # whole_disk: reads an attach result as a plist on standard input (diskutil image attach --plist, or one entry of
-# hdiutil info -plist) and prints its whole-disk device as /dev/diskN: the first of its system entities with no slice
-# number. (An APFS image also brings a synthesised container disk; ejecting the image's own disk removes both.)
+# hdiutil info -plist) and prints its whole-disk device as /dev/diskN: the dev-entry of the system entity whose
+# content-hint is GUID_partition_scheme, the disk holding the image's partition map, wherever it is in the list. An
+# APFS image also brings a synthesised container disk, another whole disk with no slice number, and nothing promises
+# which comes first; ejecting the partition map's disk removes both. The images these scripts make (diskutil image
+# create from) have a GUID partition map; a result without one names no device.
 whole_disk() {
-  local plist dev k=0
+  local plist entity dev k=0
   plist=$(cat)
-  while dev=$(plutil -extract "system-entities.$k.dev-entry" raw -o - - <<<"$plist" 2>/dev/null); do
-    if [[ "$dev" =~ ^(/dev/)?disk[0-9]+$ ]]; then
-      echo "/dev/${dev#/dev/}"
-      return 0
+  while entity=$(plutil -extract "system-entities.$k" xml1 -o - - <<<"$plist" 2>/dev/null); do
+    if [[ "$(plutil -extract content-hint raw -o - - <<<"$entity" 2>/dev/null || true)" == GUID_partition_scheme ]]; then
+      dev=$(plutil -extract dev-entry raw -o - - <<<"$entity" 2>/dev/null || true)
+      if [[ "$dev" =~ ^(/dev/)?disk[0-9]+$ ]]; then
+        echo "/dev/${dev#/dev/}"
+        return 0
+      fi
     fi
     k=$((k + 1))
   done

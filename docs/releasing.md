@@ -303,8 +303,10 @@ than adding a new one), and do (e).
    removes everything it installed), runs `Scripts/ci.sh`, installs the signing material afresh, builds, signs and
    notarises both tools, removes the signing material, and creates a **draft** release holding the DMG, the terminal
    tool's archive and a `.sha256` file for each, with the changelog section as its notes. Apple is asked three times
-   (the app, the DMG, the terminal tool), and each wait is limited to 25 minutes; the archive is limited to 20 minutes
-   and the whole job to 90. If a limit is reached the job fails with a message saying which, and re-running the job
+   (the app, the DMG, the terminal tool), and each wait is limited to 25 minutes; the archive is limited to 20 minutes,
+   the export to 10 and the wait for the terminal tool's ticket to 15. The whole job is limited to 165 minutes, the sum
+   of those limits plus 30 for the checks and 15 for the rest, so it never stops a run before one of them can say
+   what stalled. If a limit is reached the job fails with a message saying which, and re-running the job
    starts again from the beginning, submitting again.
 
    If the job fails in its last step, "Create the draft release", after the draft was made (an asset's upload failed,
@@ -391,7 +393,8 @@ Failures this pipeline is built to name:
   checked), in the `dry-run-logs` artefact. The app's check fails on any finding above Warning. For the DMG, see
   "syspolicy_check and XProtect" below for the one finding that is checked against a control image, and what fails.
 - **The DMG can't be made or attached.** `Scripts/make-dmg.sh` stops with "still attached" or "still holds the lock" if
-  the new image isn't free when it is made, and the final checks stop with "couldn't attach … read-only:" followed by
+  the new image isn't free when it is made (its messages, and `diskutil image create`'s own, are in the signing report
+  under "DMG: created"), and the final checks stop with "couldn't attach … read-only:" followed by
   `diskutil image attach`'s own message, which is also in the signing report. Either way the script has already
   detached its own image, so nothing is left attached. Don't just run the job again: on a tag that means three more
   notary submissions. Read the message, and try the soak test on this Mac ("The disk image soak test") to see
@@ -550,8 +553,9 @@ cycle (make the image, attach it, check it, detach it) and fails if any cycle fa
 env MDP_TEST_DMG_SOAK=200 Scripts/test-release.sh
 ```
 
-It takes some minutes, and detaches only its own images. Its summary line gives the number of failures, the images left
-attached and the number of attached images `hdiutil info` listed before and after.
+It takes some minutes, and counts and detaches only its own images, never the Mac's own (a Simulator runtime, a cryptex)
+or anyone else's. Its summary line gives the number of failures, the images a cycle left attached, and the images found
+attached again once all the cycles were done; any of the three fails it.
 
 ## Renewing
 

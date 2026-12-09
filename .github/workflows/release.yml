@@ -23,9 +23,13 @@ jobs:
     runs-on: xcode-27
     environment: release
     # A normal run takes well under an hour (the checks, a clean archive, three notary waits that Apple usually answers
-    # in minutes). release.sh gives each submission at most 25 minutes, so a stalled one fails the run there; this
-    # limit is the backstop.
-    timeout-minutes: 90
+    # in minutes). Each step that can stall has its own limit, which fails the run with a message saying which; this
+    # limit is the backstop, so it must not cut a run short before they can. It is their worst case added up:
+    # release.sh's archive (20 minutes), export (10), three notary submissions (app, DMG, tool; 25 each, 75), and the
+    # wait for the tool's ticket (15), plus ci.yml's 30 for the checks and 15 for everything else (setting up, the
+    # credentials check, the disk image, the uploads): 20 + 10 + 75 + 15 + 30 + 15 = 165. Scripts/test-release.sh
+    # reads those limits and fails if this one no longer covers them.
+    timeout-minutes: 165
     # The job's token writes the draft release.
     permissions:
       contents: write
