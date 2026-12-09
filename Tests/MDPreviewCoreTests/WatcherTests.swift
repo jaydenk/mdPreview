@@ -281,11 +281,12 @@ private let settle: Duration = .milliseconds(20)
         }
     }
 
-    /// Seconds from now until the recorder's next event (nil if none within five seconds).
-    private func secondsToNextChange(_ recorder: Recorder) async -> Double? {
-        let start = ContinuousClock.now
-        guard await recorder.event() == .changed else { return nil }
-        let elapsed = ContinuousClock.now - start
+    /// Seconds from `start` until the recorder's next event was recorded, on the watcher's queue
+    /// (nil if none within five seconds, or not a change). The end is the event's own stamp, not
+    /// this test's clock after the wait: under load a test can resume long after the event.
+    private func secondsToNextChange(_ recorder: Recorder, from start: ContinuousClock.Instant) async -> Double? {
+        guard let next = await recorder.nextStamped(timeout: .seconds(5)), next.event == .changed else { return nil }
+        let elapsed = next.at - start
         return Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
     }
 
@@ -305,9 +306,10 @@ private let settle: Duration = .milliseconds(20)
         let writer = startWriter(to: busy, every: .milliseconds(5))
         defer { writer.cancel() }
         try await Task.sleep(for: .milliseconds(100))
+        let start = ContinuousClock.now  // Before the write, on this thread while it runs.
         try append("real\n", to: url)
 
-        let delay = try #require(await secondsToNextChange(recorder))
+        let delay = try #require(await secondsToNextChange(recorder, from: start))
         #expect(delay < 0.5, "reported after \(delay) s")
     }
 
@@ -325,10 +327,11 @@ private let settle: Duration = .milliseconds(20)
         let writer = startWriter(to: busy, every: .milliseconds(10))
         defer { writer.cancel() }
         try await Task.sleep(for: .milliseconds(100))
+        let start = ContinuousClock.now  // Before the write, on this thread while it runs.
         try append("real\n", to: url)
 
         // Cap is 4 x the 20 ms settle delay; allow generous scheduling slack.
-        let delay = try #require(await secondsToNextChange(recorder))
+        let delay = try #require(await secondsToNextChange(recorder, from: start))
         #expect(delay < 0.5, "reported after \(delay) s")
     }
 
@@ -421,6 +424,42 @@ private let settle: Duration = .milliseconds(20)
         box.watcher = nil
     }
 
+    /// As above, but `stop()` comes from another thread, so it waits its turn on the watcher's
+    /// queue (`queue.sync`) behind whatever is there. The moment the timer is armed, a new thread
+    /// is started to stop the watcher; both moments are noted on their own threads, which shows
+    /// the stop returned while the 1-second timer was still armed. Then the quiet check lasts two
+    /// settle delays.
+    @Test func stopFromAnotherThreadWhileASettleTimerIsArmedProducesNothing() async throws {
+        let directory = try makeTempDirectory()
+        defer { removeTempDirectory(directory) }
+        let url = directory.appendingPathComponent("a.md")
+        try write("# One\n", to: url)
+        let recorder = Recorder()
+        let queue = DispatchQueue(label: "WatcherTests.\(UUID().uuidString)")
+        let settleDelay = Duration.seconds(1)
+        let watcher = FileWatcher(url: url, settleDelay: settleDelay, queue: queue) { recorder.record($0) }
+        let box = WatcherBox()
+        box.watcher = watcher
+        let moments = StopMoments()
+        let stopped = Signal()
+        watcher.settleTimerScheduled = {
+            guard moments.noteArmed() else { return }  // Only the first arming.
+            Thread.detachNewThread {
+                box.watcher?.stop()
+                moments.noteStopped()
+                stopped.fire()
+            }
+        }
+        watcher.start()
+
+        try append("more\n", to: url)
+        #expect(await stopped.wait())
+        let (armed, stoppedAt) = try #require(moments.both)
+        #expect(stoppedAt - armed < settleDelay, "the stop came after the timer was due")
+        #expect(await recorder.isQuiet(for: settleDelay * 2))
+        box.watcher = nil
+    }
+
     @Test func stopFromTheEventHandlerDoesNotDeadlock() async throws {
         let directory = try makeTempDirectory()
         defer { removeTempDirectory(directory) }
@@ -459,6 +498,28 @@ private let settle: Duration = .milliseconds(20)
 
         try append("after\n", to: url)
         #expect(await recorder.isQuiet(for: .milliseconds(200)))
+    }
+}
+
+/// When the settle timer was first armed and when the stop returned, each noted where it happened.
+private final class StopMoments: @unchecked Sendable {
+    private let lock = NSLock()
+    private var armed: ContinuousClock.Instant?
+    private var stopped: ContinuousClock.Instant?
+
+    /// Notes the first arming; false for any later one.
+    func noteArmed() -> Bool {
+        lock.withLock {
+            guard armed == nil else { return false }
+            armed = ContinuousClock.now
+            return true
+        }
+    }
+
+    func noteStopped() { lock.withLock { stopped = ContinuousClock.now } }
+
+    var both: (ContinuousClock.Instant, ContinuousClock.Instant)? {
+        lock.withLock { armed.flatMap { a in stopped.map { (a, $0) } } }
     }
 }
 
