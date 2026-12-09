@@ -2,9 +2,9 @@
 
 A tag named `vX.Y.Z` makes GitHub build the Mac app and the terminal tool, sign both with a Developer ID certificate,
 notarise them with Apple and attach them to a draft GitHub release. A person checks the draft and publishes it, and
-publishing updates the Homebrew tap. This page covers the one-off setup that lets GitHub do that, how to cut a release,
-how to try the pipeline without releasing, how to run the same script on this Mac, and what to do when the certificate
-expires or a key leaks.
+publishing updates the Homebrew tap and offers the new version to the app's Check for Updates… (Sparkle). This page
+covers the one-off setup that lets GitHub do that, how to cut a release, how to try the pipeline without releasing, how
+to run the same script on this Mac, and what to do when the certificate expires or a key leaks.
 
 The commands on this page are written for Bash, which this Mac's login shell (fish) doesn't read the same way. One
 block needs Bash: the one that makes the tap's repository in (d), which runs several lines together and says to start
@@ -26,13 +26,16 @@ Fixed values used throughout:
 | Signing identity | `Developer ID Application: … (X72LEXP4DY)`, found in the keychain by team, never by a hash |
 | GitHub repository | `jaydenk/mdPreview` |
 | GitHub environments | `release` (signing) and `tap` (the tap's deploy key) |
-| Secrets in `release` | `DEVELOPER_ID_P12_BASE64`, `DEVELOPER_ID_P12_PASSWORD`, `NOTARY_APPLE_ID`, `NOTARY_PASSWORD`, `NOTARY_TEAM_ID` |
+| Secrets in `release` | `DEVELOPER_ID_P12_BASE64`, `DEVELOPER_ID_P12_PASSWORD`, `NOTARY_APPLE_ID`, `NOTARY_PASSWORD`, `NOTARY_TEAM_ID`, and `SPARKLE_ED_PRIVATE_KEY` (Sparkle's update key, setup (f)) |
+| Sparkle | 2.10.1, linked by the app target only (`App/project.yml`); its public key is `SUPublicEDKey` in `App/Info.plist`, the one place it is written |
+| Update feed | `https://github.com/jaydenk/mdPreview/releases/latest/download/appcast.xml` (`SUFeedURL`): the `appcast.xml` asset of the latest published release |
 | Secret in `tap` | `TAP_DEPLOY_KEY` |
 | Notary keychain profile | `mdpreview-notary` |
 | Homebrew tap | `jaydenk/homebrew-tap`: formula `mdpreview` (terminal tool), cask `mdpreview-app` (Mac app) |
 | Runner | `xcode-27` (GitHub-hosted) |
 | Version | `MARKETING_VERSION` in `App/project.yml`; `Arguments.version` in `Sources/MDPreviewTerminal/Arguments.swift` must equal it (`Scripts/version.sh` checks) |
-| Release files | in `build/release/`: `mdPreview-<version>.dmg`, `mdpreview-<version>-macos-arm64.tar.gz`, a `.sha256` file beside each, and `notes.md` |
+| Build | `CURRENT_PROJECT_VERSION` in `App/project.yml`, a whole number raised by one for each release: it is `CFBundleVersion`, which Sparkle compares to decide what is newer (`Scripts/version.sh` refuses anything else) |
+| Release files | in `build/release/`: `mdPreview-<version>.dmg`, `mdpreview-<version>-macos-arm64.tar.gz`, a `.sha256` file beside each, `notes.md` and `appcast.xml` |
 
 Only the Account Holder of the Apple Developer team can create or revoke a Developer ID certificate.
 
@@ -49,6 +52,12 @@ used once and thrown away, in a process list nobody else reads, with GitHub mask
 that does nothing but notarise and that you can revoke on its own (see "If a key leaks"). The `.p12` password and the
 temporary keychain's own password never appear on a command line: they reach `security` on standard input. On this Mac
 the guide always uses the secure prompt.
+
+Sparkle's update key follows the same rule. `Scripts/release.sh` reads `SPARKLE_ED_PRIVATE_KEY` once, takes it out of its
+environment so nothing it runs inherits it, and gives it to Sparkle's `sign_update` only on standard input
+(`--ed-key-file -`, the form Sparkle's documentation gives for CI). It is not put in the runner's temporary keychain:
+`sign_update` looks for a keychain item with a protocol attribute that the `security` tool cannot set (the comment at
+the top of `.github/scripts/signing-material.sh` gives the detail).
 
 ## One-off setup
 
@@ -278,16 +287,102 @@ than adding a new one), and do (e).
    `xcrun notarytool history --keychain-profile mdpreview-notary` lists your past submissions (or none) without an
    error.
 
+### f. Sparkle's update key (once)
+
+Check for Updates… installs an update only if it is signed with Sparkle's EdDSA update key and the app carries the
+matching public key. The key pair is made once, on this Mac, with Sparkle's own `generate_keys`. Until it exists the
+repository holds a placeholder in `App/Info.plist`: an app built from it greys out Check for Updates… and sends nothing,
+and both `Scripts/release.sh` and the Release workflow refuse to cut a release, naming this step.
+
+**The key is for good.** Every installed copy of the app checks updates against the public key it was built with, so
+keep the private key safe from the start. If it is lost, Sparkle accepts a change of key only through its rotation
+fallback: an update signed with the same Apple Developer ID team (which the release's notarised DMG is) that carries a
+new public key (Sparkle 2.10.1's `Sparkle/SUUpdateValidator.m`; Sparkle's documentation, "EdDSA (ed25519) signatures").
+Lose the update key and the Developer ID team together and no installed copy can ever be updated again: everyone would
+have to download the app by hand. So keep two copies: the login keychain's, where `generate_keys` puts it, and one in
+your password manager.
+
+1. Download Sparkle 2.10.1's distribution into a scratch folder outside the checkout, and check it against the SHA-256
+   GitHub publishes for it (`gh api repos/sparkle-project/Sparkle/releases/tags/2.10.1`):
+
+   ```sh
+   mkdir -m 700 /tmp/mdpreview-sparkle
+   curl -fsSL -o /tmp/mdpreview-sparkle/Sparkle-2.10.1.tar.xz https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz
+   shasum -a 256 /tmp/mdpreview-sparkle/Sparkle-2.10.1.tar.xz
+   ```
+
+   The last command must print `1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27`. If it prints
+   anything else, stop and delete the folder. Then unpack it:
+
+   ```sh
+   tar -xf /tmp/mdpreview-sparkle/Sparkle-2.10.1.tar.xz -C /tmp/mdpreview-sparkle
+   ```
+
+2. Make the key pair. `generate_keys` saves the private key in your login keychain (as "Private key for signing Sparkle
+   updates") and prints the public key, a line of 44 characters ending in `=`. Run it once: run again, it reports the
+   key it already has rather than making another, and `generate_keys -p` prints the public key at any time.
+
+   ```sh
+   /tmp/mdpreview-sparkle/bin/generate_keys
+   ```
+
+3. Put the public key into `App/Info.plist` in place of the placeholder (the public key is not a secret). Run this with
+   the printed key in place of `PUBLIC_KEY`; it changes that one line (`plutil` would re-sort the whole file):
+
+   ```sh
+   sed -i '' 's|NO KEY YET:[^<]*|PUBLIC_KEY|' App/Info.plist
+   ```
+
+   Then `git diff App/Info.plist` must show exactly one line changed, and `swift test --filter infoPlistHasTheSparkleKeys`
+   must pass (it fails on a key that is not 32 bytes of base64, such as one pasted a character short). Commit it on a
+   branch and merge it to `main` through a pull request, as for any change.
+
+4. Export the private key into the unsynced secrets folder of (a), set the secret straight from the file (so the key
+   passes through no command line), and copy it into your password manager as the backup:
+
+   ```sh
+   mkdir -m 700 /tmp/mdpreview-secrets
+   /tmp/mdpreview-sparkle/bin/generate_keys -x /tmp/mdpreview-secrets/sparkle-key
+   gh secret set SPARKLE_ED_PRIVATE_KEY --env release --repo jaydenk/mdPreview < /tmp/mdpreview-secrets/sparkle-key
+   pbcopy < /tmp/mdpreview-secrets/sparkle-key
+   ```
+
+   (The first command fails harmlessly if the folder exists; if it is new, check `tmutil isexcluded` as in (a).) Paste
+   the clipboard into a new secure note in your password manager titled "mdPreview Sparkle update key", then copy any
+   harmless text to clear the clipboard. `gh secret list --env release --repo jaydenk/mdPreview` must now list six
+   names.
+
+5. Delete the exported file and the scratch folder:
+
+   ```sh
+   rm -rf /tmp/mdpreview-secrets /tmp/mdpreview-sparkle
+   ```
+
+   The key stays in your login keychain, which desk runs of `Scripts/release.sh` use: with no `SPARKLE_ED_PRIVATE_KEY`
+   set, `sign_update` reads it from there, and macOS may ask once whether `sign_update` may use it (choose Always Allow).
+
+6. Run a dry run ("A dry run"): it is the first run that signs an update with the secret, and its signing report must
+   show "DMG: Sparkle signature verifies with the app's SUPublicEDKey".
+
+To put the key on another Mac, or back after the login keychain is lost: do step 1, put the password manager's copy in a
+file in the unsynced folder (`mkdir -m 700 /tmp/mdpreview-secrets`, copy the note, then
+`pbpaste > /tmp/mdpreview-secrets/sparkle-key`), run `/tmp/mdpreview-sparkle/bin/generate_keys -f /tmp/mdpreview-secrets/sparkle-key`,
+and delete both folders as in step 5. `/tmp/mdpreview-sparkle/bin/generate_keys -p` must then print the public key that is
+in `App/Info.plist`.
+
 ## Cutting a release
 
 1. Set `MARKETING_VERSION` in `App/project.yml` to the new version (the first release is `0.1.0`, already set), and
-   `Arguments.version` in `Sources/MDPreviewTerminal/Arguments.swift` to the same. `Scripts/version.sh` prints the
-   version and fails, naming the file, if they differ.
+   `Arguments.version` in `Sources/MDPreviewTerminal/Arguments.swift` to the same, and raise `CURRENT_PROJECT_VERSION`
+   by one (0.1.0's was `1`): Sparkle offers an update only when its build is higher than the installed copy's.
+   `Scripts/version.sh` prints the version and fails, naming the file, if they differ or the build is not a whole
+   number.
 2. Add a section for that version to `CHANGELOG.md`. The release notes are taken from it, and the release script
    refuses a tag with no section, an empty one, or one with sub-headings and nothing under them.
 3. In the commit that will be tagged, replace `Unreleased` in that version's heading with the release date, from
    `date +%F` (for example `## [0.1.0] - 2026-12-06`). On a tag the release script refuses a heading that still says
-   `Unreleased` or whose date isn't in `YYYY-MM-DD` form.
+   `Unreleased` or whose date isn't in `YYYY-MM-DD` form. The same section becomes the update's notes in Check for
+   Updates….
 4. Merge these changes to `main` through a pull request.
 5. From an up-to-date `main`, tag and push:
 
@@ -301,8 +396,15 @@ than adding a new one), and do (e).
 6. Watch the Release workflow in the repository's Actions tab. In order, it checks the tag, installs XcodeGen, checks
    that the signing secrets work (a wrong password or a refused notary password fails the run early, and the check
    removes everything it installed), runs `Scripts/ci.sh`, installs the signing material afresh, builds, signs and
-   notarises both tools, removes the signing material, and creates a **draft** release holding the DMG, the terminal
-   tool's archive and a `.sha256` file for each, with the changelog section as its notes. Apple is asked three times
+   notarises both tools, signs the DMG for Sparkle and writes and signs `appcast.xml`, removes the signing material,
+   and creates a **draft** release holding the DMG, the terminal tool's archive, a `.sha256` file for each and
+   `appcast.xml`, with the changelog section as its notes. The appcast is made before the draft and uploaded with it,
+   because a published release's assets can't change. Its enclosure is the DMG's address once published
+   (`…/releases/download/vX.Y.Z/mdPreview-X.Y.Z.dmg`), which doesn't answer while the release is a draft. The app's feed
+   is `releases/latest/download/appcast.xml`, and GitHub's latest release is "the most recent non-prerelease, non-draft
+   release" (GitHub's REST documentation, "Get the latest release"), so no installed copy is offered a version before
+   you publish it. Signing the update and writing the appcast are local and quick, so they have no limit of their own.
+   Apple is asked three times
    (the app, the DMG, the terminal tool), and each wait is limited to 25 minutes; the archive is limited to 20 minutes,
    the export to 10, the wait for the terminal tool's ticket to 15 and the checks to 30. The whole job is limited to
    165 minutes, the sum of those limits plus 15 for the rest, so it never stops a run before one of them can say
@@ -375,6 +477,12 @@ Failures this pipeline is built to name:
   certificate isn't valid on this runner". The last can mean the runner lacks Apple's Developer ID G2 intermediate
   certificate, so the certificate doesn't chain to a trusted root; the fix is in `.github/scripts/signing-material.sh`.
   This has not been met yet and the fix has not been tried.
+- **"App/Info.plist has no Sparkle public key", or "the secret SPARKLE_ED_PRIVATE_KEY is missing", or "… isn't a
+  Sparkle private key".** The credentials check stops on these before anything is built. Do setup (f).
+- **"the update key that signed the DMG isn't the one App/Info.plist's SUPublicEDKey names".** The secret and the
+  public key in the plist are from different pairs: `generate_keys -p` on this Mac prints the public key of the key in
+  your login keychain. Set whichever half is wrong as setup (f) says; never ship until they match, or no installed copy
+  could take the next update.
 - **The archive "didn't finish in 20 minutes".** On a runner nobody can answer a prompt, so the signing key's access list
   may be blocking `codesign`. Fix it in `signing-material.sh`'s `security import`.
 - **Notarising a file "didn't finish within the time limit".** Apple may still be processing it. `xcrun notarytool
@@ -462,7 +570,10 @@ for real for the first time at the first tag or publish:
 - the tap workflow: the files it writes are checked by `Scripts/test-release.sh` and, on request, by Homebrew itself (see
   "Running it at a desk"), but the `tap` environment, the deploy key's write access and the push are first used when the
   first release is published;
-- `brew install` of the published formula and cask: the last part of the checklist.
+- `brew install` of the published formula and cask: the last part of the checklist;
+- the feed: `releases/latest/download/appcast.xml` and the DMG address inside it answer only once a release is
+  published, and an installed copy updating from them is the checklist's "Check for Updates" part (before publishing,
+  the checklist checks the draft's appcast against the draft's DMG instead).
 
 The terminal tool's last check waits. A bare executable has nowhere to carry a stapled ticket, so macOS answers from
 Apple's records, and those records lag behind the notary service: on the first notarised run (8 December 2026) the tool
@@ -487,7 +598,8 @@ makes these checks through a pull request with its own test.
 
 `Scripts/release.sh` is the script the workflow runs, and it works on this Mac too. It finds the Developer ID identity in
 your keychain and signs in to the notary service through the `mdpreview-notary` keychain profile that setup (b), step 4,
-stored in your login keychain. It needs no exported secret and takes no argument. It needs Xcode 27 and XcodeGen
+stored in your login keychain, and signs the update for Sparkle with the key setup (f) left there. It needs no exported
+secret and takes no argument. It refuses to start while `App/Info.plist` holds no Sparkle public key. It needs Xcode 27 and XcodeGen
 (`brew install xcodegen`).
 
 1. In the repository, with a clean working tree (no changes and no untracked files, which it lists if it refuses),
@@ -505,9 +617,11 @@ stored in your login keychain. It needs no exported secret and takes no argument
    | `NOTARY_PROFILE` | The keychain profile's name (default `mdpreview-notary`). |
    | `NOTARY_KEYCHAIN` | The path of a keychain file holding that profile (unset means your default keychains). The workflow uses it for its temporary keychain. A desk run needs neither. |
    | `RELEASE_SKIP_NOTARY` | `1` skips notarisation (below), for example `env RELEASE_SKIP_NOTARY=1 Scripts/release.sh`. |
+   | `SPARKLE_ED_PRIVATE_KEY` | Sparkle's update key; the workflow sets it from the secret. Leave it unset at a desk, where `sign_update` uses the login keychain's key. |
 
 3. It writes, in `build/release/`, `mdPreview-<version>.dmg` and `mdpreview-<version>-macos-arm64.tar.gz`, each with its
-   `.sha256` file, and `notes.md` (the version's changelog section, both checksums and the two Homebrew commands). It
+   `.sha256` file, `notes.md` (the version's changelog section, both checksums and the two Homebrew commands) and
+   `appcast.xml` (Sparkle's signed feed offering the DMG). It
    prints the two artefacts' absolute paths, one per line, and nothing else on standard output. Everything else goes to
    standard error. Beside them stay `signing-report.txt` (the output of every check), `notary-*.json` (Apple's reply and
    log for each submission, kept whatever the verdict), `syspolicy-*.json` and `syspolicy-*.err` (`syspolicy_check`'s
@@ -523,7 +637,8 @@ stored in your login keychain. It needs no exported secret and takes no argument
    profile check, sends nothing to Apple, staples nothing, and skips the checks that need a notarised file (Gatekeeper's
    source, the tickets, `syspolicy_check`). The two artefacts and the notes carry `-unnotarised` in their names
    (`mdPreview-<version>-unnotarised.dmg`, `mdpreview-<version>-macos-arm64-unnotarised.tar.gz`,
-   `notes-unnotarised.md`), and `notes-unnotarised.md` begins by saying it isn't a release. The script refuses
+   `notes-unnotarised.md`, `appcast-unnotarised.xml`), and `notes-unnotarised.md` begins by saying it isn't a release.
+   The script refuses
    `RELEASE_SKIP_NOTARY=1` when `CI` or `GITHUB_ACTIONS` is set: it is for a desk only.
 
 ### Trying the tap's files with Homebrew
@@ -583,6 +698,9 @@ difference, but there are things only you can do, in this order:
 An expired certificate drops out of `security find-identity -v` by itself, so a second one is only a problem while both
 are valid.
 
+Sparkle's update key does not expire and is not renewed. A new Developer ID certificate for the same team changes
+nothing for Sparkle, which checks the update key and that the update's code signature is the same team's.
+
 ## If a key leaks
 
 Act on the part that leaked, then replace its secrets. Don't wait to find out whether it was used.
@@ -613,6 +731,16 @@ Act on the part that leaked, then replace its secrets. Don't wait to find out wh
   (`41898282+github-actions[bot]@users.noreply.github.com`); check the author as well as the title. Both are set by
   the workflow, and anyone holding the key could copy them, so a commit you can't match to a published release is
   suspect even when they look right.
+- **Sparkle's update key (`SPARKLE_ED_PRIVATE_KEY`, or a copy of it):** whoever has it can sign an update that passes
+  the key check, though Sparkle also checks the update's Apple code signature, and only what the feed names is ever
+  offered. Make a new pair and ship it first. In Keychain Access, delete the old key from the login keychain (the item
+  "Private key for signing Sparkle updates"; `generate_keys` keeps one key and would otherwise report the old one), then
+  do (f) again from step 1: a new public key in `App/Info.plist`, the new private key in `SPARKLE_ED_PRIVATE_KEY` and
+  in your password manager (in place of the old copy). Cut a release. Installed copies still hold the old public key,
+  and they accept that one update through Sparkle's rotation fallback: its DMG is signed with the same Developer ID
+  team, and Sparkle allows either the update key or the code signing to change in one update, never both. From then on
+  every update is signed with the new key. (Sparkle's documentation also allows signing the first update with the old
+  key; with the key leaked, the Developer ID route above is the one to use.)
 - **The temporary keychain's password:** it is made on the runner for each run and never leaves it, so there is nothing
   to replace.
 
