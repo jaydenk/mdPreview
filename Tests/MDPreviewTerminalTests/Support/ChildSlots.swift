@@ -1,7 +1,8 @@
+import Foundation
 import Synchronization
 import Testing
 
-/// Admits a few tests that run `mdpreview` at a time, so a test's waits measure that test's child
+/// Admits a few tests that run `mdpreview` at a time (two per processor), so a test's waits measure that test's child
 /// and not the whole suite.
 ///
 /// Swift Testing starts every test case of a parallel run at once. Ungated, about 100 `mdpreview`
@@ -14,9 +15,12 @@ import Testing
 /// tests start `mdpreview` checks that it holds one (`requireChildSlot`), so a new suite that
 /// forgets the trait is reported rather than quietly making the run flaky again.
 final class ChildSlots: Sendable {
-    /// Enough to keep the processors busy while children wait on the pty; few enough that a child
-    /// never queues for a processor behind a crowd.
-    static let shared = ChildSlots(capacity: 8)
+    /// Two per processor (six on GitHub's three-core runner, twenty on a ten-core Mac). A child is
+    /// busy mostly at its start (launch, and loading highlight.js) and then waits on the pty, so
+    /// two per processor keeps the processors in use without queueing a child behind a crowd. It
+    /// follows the processor count because the crowd that hurt was too many children per
+    /// processor; at least four, so a small machine still overlaps the waits.
+    static let shared = ChildSlots(capacity: max(4, 2 * ProcessInfo.processInfo.activeProcessorCount))
 
     /// Whether the current test case holds a slot.
     @TaskLocal static var isHeld = false
@@ -45,6 +49,11 @@ final class ChildSlots: Sendable {
             }
             if admitted { continuation.resume() }
         }
+    }
+
+    /// How many are waiting for a slot, for tests.
+    var waitingCount: Int {
+        state.withLock { $0.waiting.count }
     }
 
     /// Hands the slot to the longest waiter, or frees it.

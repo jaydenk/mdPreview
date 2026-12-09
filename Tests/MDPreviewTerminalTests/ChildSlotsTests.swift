@@ -1,7 +1,7 @@
 import Testing
 
 /// The tests' `mdpreview` children are admitted a few at a time (see `ChildSlots`): otherwise a
-/// parallel run starts about 100 at once and the first ones miss their waits.
+/// parallel run starts about 100 at once (see `ChildSlots` for the capacity) and the first ones miss their waits.
 @Suite("ChildSlots")
 struct ChildSlotsTests {
     @Test func startingAChildOutsideASlotIsReported() {
@@ -33,7 +33,10 @@ struct ChildSlotsTests {
             await slots.acquire()
             admitted.append(4)
         }
-        for _ in 0..<20 { await Task.yield() }
+        // Both have reached the gate and are held there: their arrival is recorded, not guessed.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while slots.waitingCount < 2, ContinuousClock.now < deadline { await Task.yield() }
+        #expect(slots.waitingCount == 2)
         #expect(admitted.isEmpty)
         slots.release()
         await third.value

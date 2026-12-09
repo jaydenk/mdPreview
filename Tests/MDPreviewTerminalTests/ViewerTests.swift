@@ -655,8 +655,8 @@ struct ViewerTests {
     /// then) to the moment this helper's reader received the frame showing the task
     /// (`arrivalTime`), so it does not include however long this test took to resume after its
     /// wait. What it does include, as a reader would see it: the file-events daemon, the viewer's
-    /// settle delay (75 ms), its reload and drawing, and the pty. At most eight viewers run at once
-    /// (`ChildSlots`).
+    /// settle delay (75 ms), its reload and drawing, and the pty. At most two viewers per processor
+    /// run at once (`ChildSlots`).
     ///
     /// The old bound read the test's clock after the wait: it failed on CI's parallel run
     /// (2026-12-06, the test taking 12 s) and here under load.
