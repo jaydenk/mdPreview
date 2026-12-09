@@ -86,7 +86,10 @@ DOWNLOAD_BASE="https://github.com/jaydenk/mdPreview/releases/download"
 # The Swift packages are resolved into $OUT/SourcePackages (xcodebuild -clonedSourcePackagesDirPath), for the archive and for
 # Sparkle's tools: sign_update comes with the Sparkle package resolved there, at the revision App/project.yml pins and
 # refuse_unless_sparkle_pinned checks (SwiftPM checks the binary download against the checksum in Sparkle's
-# Package.swift at that revision), so it is the same build of Sparkle as the framework in the app.
+# Package.swift at that revision), so it is the same build of Sparkle as the framework in the app. SPARKLE_TOOLS is
+# where its tools are under $OUT (the documents name the same path, which Scripts/test-release.sh checks); SPARKLE_BIN
+# is set to "$OUT/$SPARKLE_TOOLS" once the packages are resolved.
+SPARKLE_TOOLS="SourcePackages/artifacts/sparkle/Sparkle/bin"
 SPARKLE_BIN=""
 # The update key, captured from SPARKLE_ED_PRIVATE_KEY by capture_update_key; empty at a desk using the login keychain.
 UPDATE_KEY=""
@@ -624,6 +627,8 @@ build_app() {
   report "Sparkle: resolved to the pinned revision" \
     refuse_unless_sparkle_pinned "$OUT/SourcePackages/workspace-state.json" "$(pinned_sparkle_revision App/project.yml)" \
     || die "Sparkle didn't resolve to the revision App/project.yml pins"
+  SPARKLE_BIN="$OUT/$SPARKLE_TOOLS"
+  update_key_signs "$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" App/Info.plist)" "$(update_key_scratch)"
 
   # Its own derived data under build/release, emptied at the start, so every release is a clean build. The packages
   # are the ones just resolved and checked: -disableAutomaticPackageResolution keeps the archive from resolving again.
@@ -1147,6 +1152,28 @@ ed_sign() {
 # signed with the key the app carries, as every installed copy will check it.
 ed25519_verifies() { xcrun swift "$SCRIPTS_DIR/ed25519-verify.swift" "$@"; }
 
+# update_key_scratch: writes a small file of fixed text in $OUT for update_key_signs to sign, and prints its path.
+update_key_scratch() {
+  local scratch="$OUT/update-key-check.txt"
+  echo "mdPreview: the update key signs what App/Info.plist's public key verifies" >"$scratch"
+  echo "$scratch"
+}
+
+# update_key_signs <public-key> <file>: signs the file with the update key (ed_sign, the build's own sign_update) and
+# verifies the signature with the public key (ed25519_verifies), so a wrong key (the public key pasted into the secret,
+# say, which is_private_key cannot tell from a private one) is found straight after the packages are resolved, before
+# the archive and any notary submission, in a dry run as in a release. Neither message names any part of either key,
+# and ed_sign withholds what sign_update prints while the secret is in hand.
+update_key_signs() {
+  local public="$1" file="$2" signature
+  step "Check the update key against App/Info.plist's public key"
+  signature=$(ed_sign -p "$file") \
+    || die "sign_update couldn't sign with the update key; set it again as $UPDATE_KEY_STEP says"
+  ed25519_verifies "$public" "$signature" "$file" >/dev/null 2>&1 \
+    || die "the update key isn't the private half of the public key in App/Info.plist (SUPublicEDKey); set it again as $UPDATE_KEY_STEP says"
+  echo "update key: its signature verifies with App/Info.plist's SUPublicEDKey"
+}
+
 # sign_update_feed <version> <dmg> <appcast>: signs the stapled DMG for Sparkle and writes the appcast for it, then signs
 # the appcast (the app requires a signed feed) and checks both: the DMG's signature against the SUPublicEDKey of the
 # app being released, the appcast's with sign_update --verify, and the appcast with xmllint. The enclosure is the DMG's
@@ -1154,7 +1181,7 @@ ed25519_verifies() { xcrun swift "$SCRIPTS_DIR/ed25519-verify.swift" "$@"; }
 sign_update_feed() {
   local version="$1" dmg="$2" appcast="$3" build minimum public signature length url notes
   step "Sign the update and write the appcast (Sparkle)"
-  SPARKLE_BIN="$OUT/SourcePackages/artifacts/sparkle/Sparkle/bin"
+  SPARKLE_BIN="$OUT/$SPARKLE_TOOLS"
   build=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist")
   minimum=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$APP/Contents/Info.plist")
   public=$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" "$APP/Contents/Info.plist" 2>/dev/null || true)
@@ -1236,8 +1263,9 @@ main() {
   archive="$OUT/work/mdpreview-$version-macos-arm64$suffix.tar.gz"
   if (( SKIP_NOTARY == 0 )); then notarise_app; fi
   package_dmg "$dmg" "$identity"
-  package_tool "$archive"
+  # Before the tool goes to the notary service: nothing in it depends on the tool, and a failure here wastes less.
   sign_update_feed "$version" "$dmg" "$OUT/work/appcast$suffix.xml"
+  package_tool "$archive"
 
   step "Checksums and release notes"
   write_checksum "$dmg"

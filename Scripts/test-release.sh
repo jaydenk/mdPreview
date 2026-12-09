@@ -1447,6 +1447,48 @@ else
   failures=$((failures + 1))
 fi
 
+echo "release.sh update_key_signs (sign_update stubbed, a throwaway key from above):" >&2
+# A sign_update that prints the throwaway signature made above for $verify_dir/file, as a key pair's private half would.
+if [[ -n "${made_sig:-}" ]]; then
+  key_stub="$work/key-check-bin"; mkdir -p "$key_stub"
+  printf '#!/bin/bash\ncat >/dev/null\necho "%s"\n' "$made_sig" >"$key_stub/sign_update"; chmod +x "$key_stub/sign_update"
+  key_check() { env_call SPARKLE_BIN="$key_stub" UPDATE_KEY=throwaway-secret-text update_key_signs "$@"; }
+  expect 0 "" "update_key_signs: the private key that matches App/Info.plist's public key passes" key_check "$right_key" "$verify_dir/file"
+  expect 1 "isn't the private half" "update_key_signs: a key that doesn't match (the public key pasted in, say) is refused" key_check "$wrong_key" "$verify_dir/file"
+  expect_absent "update_key_signs: the refusal names no part of the secret" "throwaway-secret-text" key_check "$wrong_key" "$verify_dir/file"
+  expect_absent "update_key_signs: nor of the public key" "$wrong_key" key_check "$wrong_key" "$verify_dir/file"
+  expect 1 "couldn't sign" "update_key_signs: a key sign_update can't use is refused" env_call SPARKLE_BIN="$leaky_stub" UPDATE_KEY=throwaway-secret-text update_key_signs "$right_key" "$verify_dir/file"
+  expect_absent "update_key_signs: and its output is withheld" "throwaway-secret-text" env_call SPARKLE_BIN="$leaky_stub" UPDATE_KEY=throwaway-secret-text update_key_signs "$right_key" "$verify_dir/file"
+fi
+# The check runs straight after the packages are resolved and checked, before the archive (and so before any notary
+# submission), in a dry run as in a release: build_app runs in both.
+expect 0 "" "release.sh: build_app checks the update key after checking the pin" build_app_order 'refuse_unless_sparkle_pinned' 'update_key_signs'
+expect 0 "" "release.sh: and before the archive signs anything" build_app_order 'update_key_signs' ' archive || status'
+# The update is signed and its appcast written before the terminal tool goes to the notary service (main_order is above).
+# shellcheck disable=SC2016 # the text to find in release.sh, not to expand
+expect 0 "" "release.sh: main signs the update before packaging the terminal tool" main_order 'sign_update_feed "' 'package_tool "$archive"'
+
+echo "the documents' sign_update paths:" >&2
+# docs_sign_update_paths: every path to sign_update under a package checkout that the documents name, one per line.
+docs_sign_update_paths() {
+  # shellcheck disable=SC2016 # backquotes in a pattern, not a command
+  grep -ohE '[^ `(]*SourcePackages[^ `)]*/sign_update' "$scripts/../README.md" "$scripts"/../docs/*.md | sort -u
+}
+# every_docs_path_is_releases: each such path is the one release.sh signs with ($OUT/$SPARKLE_TOOLS, OUT as release.sh
+# sets it: the tests above move OUT into the work folder), at the end of whichever checkout the step names; none named
+# at all is a failure, since the update path proof needs them.
+every_docs_path_is_releases() {
+  local paths path out
+  out=$(sed -n 's/^OUT="\(.*\)"$/\1/p' "$scripts/release.sh")
+  [[ -n "$out" ]] || { echo "release.sh sets no OUT"; return 1; }
+  paths=$(docs_sign_update_paths)
+  [[ -n "$paths" ]] || { echo "no sign_update path in the documents"; return 1; }
+  while IFS= read -r path; do
+    [[ "$path" == *"/$out/$SPARKLE_TOOLS/sign_update" ]] || { echo "not release.sh's path: $path"; return 1; }
+  done <<<"$paths"
+}
+expect 0 "" "docs: every sign_update path they name is the one release.sh uses" every_docs_path_is_releases
+
 echo "release.sh check_sparkle (codesign stubbed with canned output):" >&2
 # A stand-in Sparkle.framework holding Mach-O files where the real one has them (copies of a system tool) and a
 # resource that is not code.
@@ -1547,7 +1589,7 @@ feed_run() {
     sign_update_feed 0.2.0 "$feed_dir/out/work/mdPreview-0.2.0.dmg" "$feed_dir/out/work/appcast.xml"
 }
 expect 0 "" "sign_update_feed: signs, proves, writes and signs the appcast" feed_run
-feed_dmg="$feed_dir/out/work/mdPreview-0.2.0.dmg"; feed_xml="$feed_dir/out/work/appcast.xml"
+feed_xml="$feed_dir/out/work/appcast.xml"
 # The calls, in order, with the paths shortened to their names.
 feed_calls() { sed "s#$feed_dir/out/work/##g" "$feed_dir/log" | paste -sd '|' -; }
 expect 0 "sign_update --ed-key-file - -p mdPreview-0.2.0.dmg|ed25519_verifies $feed_public $feed_sig mdPreview-0.2.0.dmg|sign_update --ed-key-file - appcast.xml|sign_update --ed-key-file - --verify appcast.xml" \

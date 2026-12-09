@@ -17,7 +17,8 @@ here; what happens next depends on the answer.
 - **Smart zoom** ("Zoom"). A two-finger double-tap zooms: the README states it as fact. It does nothing while pinching
   works: the README and the Help say pinch only.
 - **Services in the page's context menu** ("Links"). Listed and acting on the selected text: nothing changes. Missing:
-  the app keeps the Services item WebKit offers in its own place, or the README and the Help stop promising it.
+  log the menu's items in `willOpenMenu` to see whether `keptMenuItems` trims a Services item WebKit supplies, and keep
+  it if so; otherwise the README, the Help and the changelog stop listing Services.
 - **The sidebar's focus indication** ("The sidebar"). An accent-coloured row or a system focus ring shows where the
   keyboard is, with a row selected and with none: nothing changes. In either case neither shows: the sidebar draws a
   focus ring of its own.
@@ -29,8 +30,9 @@ here; what happens next depends on the answer.
 - **Start Dictation staying out of the Edit menu** ("Edit menu: Dictation, Emoji and Speech"). It stays out: nothing
   changes. It comes back: note the macOS version; the app does not use undocumented settings to keep it out, so the
   README and the Help then say macOS may put it back.
-- **A notice while the page is magnified** ("Zoom"). Readable near the top of what is shown: nothing changes. Off screen,
-  cut off or only at the unmagnified page's top: the notice is placed against what is shown, or the README notes it.
+- **A notice while the page is magnified** ("Zoom"). Readable near the top of what is shown: nothing changes. Off screen
+  or cut off: the notice moves into a native overlay like `LinkStatusOverlay`, which magnification does not touch; until
+  then the README and the Help say Actual Size (⌘0) brings it back.
 - **The update prompt, and an update end to end** ("Updates", and "Before 0.2.0 only: prove the update path" in
   `docs/release-checklist.md`). Sparkle asks on the second launch only, and a test build installs over the candidate:
   0.2.0 can be tagged. Either fails: 0.2.0 is not tagged until it is fixed.

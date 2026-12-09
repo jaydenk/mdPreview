@@ -22,7 +22,7 @@ All notable changes to mdPreview are recorded here. The format follows [Keep a C
 - Mac app: in the sidebar, typing a heading's first letters selects it.
 - Mac app: the About panel names the MIT licence and links to the project's page and the acknowledgements.
 - Mac app: with Increase Contrast on, the System theme uses stronger text and border colours. With Reduce Motion on, the page appears without fading in; going to a heading is always an instant jump, whatever the setting.
-- Mac app: printing gives the job the document's name as its title and asks macOS for its standard page header and footer.
+- Mac app: printing gives the job the document's name as its title and asks macOS for its standard page header and footer; whether they appear on the page depends on the system's print view for web content, which has not yet been confirmed to draw them.
 - Terminal tool: `?` shows every key in a box, and the status bar starts with `? help` when it has room.
 - Terminal tool: `d` and `u` scroll half a page, and Ctrl-L clears the screen and draws it again.
 - Terminal tool: search shows which matching line you are on (such as `2/12`) and highlights matches as you type.
@@ -74,7 +74,7 @@ All notable changes to mdPreview are recorded here. The format follows [Keep a C
 - Text from a document has its control and bidirectional characters removed wherever the tools show it outside the page itself, such as the terminal's window title and the app's link status box and print title. The link status shows a web address without any user name before its host, and an international domain name in its ASCII form, so a look-alike cannot pass for the real address.
 - Mac app: a link to a Markdown file that cannot be opened no longer shows macOS's alert, whose text named the file as the document spelt it (bidirectional characters included); a notice of fixed words says the linked document could not be opened.
 - Mac app: the window title, its tab and the Window menu show the file's name with its control and bidirectional characters taken out, as the sidebar and print title already did; a theme named by its file name has them taken out too.
-- An update is installed only if its signature verifies with the project's update key (or, when the key is changed, it is signed by the same Apple Developer ID team), from a feed that is itself signed.
+- An update is installed only if its signature verifies with the project's update key (or, when the key is changed, it is signed by the same Apple Developer ID team), from a feed that is itself signed. A feed signed with a different key is refused; Sparkle reads it anyway only 20 days after a copy first failed to verify one.
 
 ## [0.1.0] - 2026-12-08
 

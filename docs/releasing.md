@@ -295,9 +295,19 @@ repository holds a placeholder in `App/Info.plist`: an app built from it greys o
 and both `Scripts/release.sh` and the Release workflow refuse to cut a release, naming this step.
 
 **The key is for good.** Every installed copy of the app checks updates against the public key it was built with, so
-keep the private key safe from the start. If it is lost, Sparkle accepts a change of key only through its rotation
+keep the private key safe from the start. Sparkle accepts a change of key in the update itself through its rotation
 fallback: an update signed with the same Apple Developer ID team (which the release's notarised DMG is) that carries a
 new public key (Sparkle 2.10.1's `Sparkle/SUUpdateValidator.m`; Sparkle's documentation, "EdDSA (ed25519) signatures").
+The feed has no such fallback. The app requires a signed feed (`SURequireSignedFeed`), and a copy refuses a feed that
+does not verify with the key it holds; only once 20 days (1,728,000 seconds) have passed since that copy first failed
+to verify one does Sparkle read it anyway, and then it never installs from it by itself
+(`Sparkle/SUAppcastDriver.m`, `DEFAULT_APPCAST_FAILURE_EXPIRATION_INTERVAL`, at the commit `App/project.yml` pins). So:
+
+- with the old private key still in hand, a change of key reaches every copy at once, provided the release that
+  carries the new key has its feed signed with the old key (see "If a secret leaks", Sparkle's update key);
+- with the old key lost, every reader who checks sees "The update feed is improperly signed" for up to 20 days from
+  their copy's first failed check, after which Sparkle offers the update; until then they can download the app by hand.
+
 Lose the update key and the Developer ID team together and no installed copy can ever be updated again: everyone would
 have to download the app by hand. So keep two copies: the login keychain's, where `generate_keys` puts it, and one in
 your password manager.
@@ -365,7 +375,10 @@ your password manager.
    set, `sign_update` reads it from there, and macOS may ask once whether `sign_update` may use it (choose Always Allow).
 
 6. Run a dry run ("A dry run"): it is the first run that signs an update with the secret, and its signing report must
-   show "DMG: Sparkle signature verifies with the app's SUPublicEDKey".
+   show "DMG: Sparkle signature verifies with the app's SUPublicEDKey". A dry run runs only from `main`, and it is
+   refused, like a release, until `main` has the public key in `App/Info.plist`. So the order is: steps 1 to 5 here
+   (the public key merged to `main` in step 3), then the dry run, then "Before 0.2.0 only: prove the update path" in
+   [docs/release-checklist.md](release-checklist.md) on the commit to be tagged, and only then the tag.
 
 To put the key on another Mac, or back after the login keychain is lost: do step 1, put the password manager's copy in a
 file in the unsynced folder (`mkdir -m 700 /tmp/mdpreview-secrets`, copy the note, then
@@ -388,7 +401,9 @@ in `App/Info.plist`.
 3. In the commit that will be tagged, replace `Unreleased` in that version's heading with the release date, from
    `date +%F` (for example `## [0.1.0] - 2026-12-06`). On a tag the release script refuses a heading that still says
    `Unreleased` or whose date isn't in `YYYY-MM-DD` form. The same section becomes the update's notes in Check for
-   Updates….
+   Updates…. In the same commit, update the README's availability line (under "Install", above "With Homebrew") so it
+   says this version is out: while no release has been published it says the commands and downloads work only from
+   then.
 4. Merge these changes to `main` through a pull request.
 5. From an up-to-date `main`, tag and push:
 
@@ -401,8 +416,10 @@ in `App/Info.plist`.
    otherwise, before it uses any secret.
 6. Watch the Release workflow in the repository's Actions tab. In order, it checks the tag, installs XcodeGen, checks
    that the signing secrets work (a wrong password or a refused notary password fails the run early, and the check
-   removes everything it installed), runs `Scripts/ci.sh`, installs the signing material afresh, builds, signs and
-   notarises both tools, signs the DMG for Sparkle and writes and signs `appcast.xml`, removes the signing material,
+   removes everything it installed), runs `Scripts/ci.sh`, installs the signing material afresh, checks the update key
+   against `App/Info.plist`'s public key as soon as Sparkle's package is resolved, builds, signs and notarises the app
+   and the DMG, signs the DMG for Sparkle and writes and signs `appcast.xml`, notarises the terminal tool, removes the
+   signing material,
    and creates a **draft** release holding the DMG, the terminal tool's archive, a `.sha256` file for each and
    `appcast.xml`, with the changelog section as its notes. The appcast is made before the draft and uploaded with it,
    because a published release's assets can't change. Its enclosure is the DMG's address once published
@@ -431,8 +448,21 @@ in `App/Info.plist`.
    that neither the draft nor its assets can be seen.
 8. Work through [docs/release-checklist.md](release-checklist.md) on the draft's files. If every step before
    "Publish" passes, publish the draft as a **normal release**, not a pre-release: leave "Set as a pre-release"
-   unticked and "Set as the latest release" ticked. The first release, 0.1.0, is published this way too. The Update the
-   Homebrew tap workflow skips drafts and pre-releases, so a pre-release never reaches the tap. With immutable releases
+   unticked and "Set as the latest release" ticked. Never mark an older version as the latest release once a newer one
+   is published: every installed copy from 0.2.0 on reads its updates from
+   `releases/latest/download/appcast.xml` (`SUFeedURL` in `App/Info.plist`), and a release without an `appcast.xml`
+   (0.1.0 has none) made latest would answer that address with 404 for every copy, while an older one with an appcast
+   would offer no update. The checklist's last "Publish" step checks this. The Update the
+   Homebrew tap workflow skips drafts and pre-releases, so a pre-release never reaches the tap.
+
+   **0.1.0 and 0.2.0.** 0.1.0's draft was made but, at the time of writing, not published. Either path keeps the feed
+   right; take one before tagging 0.2.0:
+
+   - Publish 0.1.0 first (its checklist, then Publish, as above), so it is the latest release until 0.2.0 is
+     published, which then becomes the latest. Do not publish 0.1.0 after 0.2.0 is out.
+   - Or delete 0.1.0's draft (`gh release delete v0.1.0 --yes --repo jaydenk/mdPreview`; the tag stays) and make 0.2.0
+     the first public release. Then, in 0.2.0's dated release commit, add a line under `## [0.1.0]` in
+     `CHANGELOG.md` saying that version was never published and its changes first shipped in 0.2.0. With immutable releases
    on (setup (c), step 4), publishing is final for the files: the tag can't be moved and the DMG, the archive and their
    `.sha256` files can't be changed or deleted, and deleting the release doesn't free the tag name. A mistake found
    after publishing is fixed with a new version.
@@ -486,7 +516,12 @@ Failures this pipeline is built to name:
   This has not been met yet and the fix has not been tried.
 - **"App/Info.plist has no Sparkle public key", or "the secret SPARKLE_ED_PRIVATE_KEY is missing", or "… isn't a
   Sparkle private key".** The credentials check stops on these before anything is built. Do setup (f).
-- **"the update key that signed the DMG isn't the one App/Info.plist's SUPublicEDKey names".** The secret and the
+- **"the update key isn't the private half of the public key in App/Info.plist (SUPublicEDKey)", or "the update key
+  that signed the DMG isn't the one App/Info.plist's SUPublicEDKey names".** The first comes straight after the Swift
+  packages are resolved, before the archive and before anything goes to Apple, in a dry run as in a release: the script
+  signs a small file of its own with the update key (Sparkle's `sign_update` from that package) and checks the
+  signature against `App/Info.plist`'s public key. It catches, for example, the public key pasted into the secret,
+  which has the private key's form. Neither message shows any part of either key. The secret and the
   public key in the plist are from different pairs: `generate_keys -p` on this Mac prints the public key of the key in
   your login keychain. Set whichever half is wrong as setup (f) says; never ship until they match, or no installed copy
   could take the next update.
@@ -752,14 +787,35 @@ Act on the part that leaked, then replace its secrets. Don't wait to find out wh
   copies. What stands in their way is the feed: copies read the latest published release's `appcast.xml`, and
   published releases are immutable, so a published feed can't be swapped; someone who can publish a release on
   `jaydenk/mdPreview`, or who controls a reader's network so that a forged feed is served for github.com, could. So act
-  at once. Make a new pair and ship it first. In Keychain Access, delete the old key from the login keychain (the item
-  "Private key for signing Sparkle updates"; `generate_keys` keeps one key and would otherwise report the old one), then
-  do (f) again from step 1: a new public key in `App/Info.plist`, the new private key in `SPARKLE_ED_PRIVATE_KEY` and
-  in your password manager (in place of the old copy). Cut a release. Installed copies still hold the old public key,
-  and they accept that one update through Sparkle's rotation fallback: its DMG is signed with the same Developer ID
-  team, and Sparkle allows either the update key or the code signing to change in one update, never both. From then on
-  every update is signed with the new key. (Sparkle's documentation also allows signing the first update with the old
-  key; with the key leaked, the Developer ID route above is the one to use.)
+  at once, and keep the old key until the new one has shipped: its feed must be signed with the old key.
+  1. Keep the password manager's copy of the old key (do not delete it yet). In Keychain Access, delete the old key from
+     the login keychain (the item "Private key for signing Sparkle updates"; `generate_keys` keeps one key and would
+     otherwise report the old one), then do (f) again from step 1: a new public key in `App/Info.plist`, the new private
+     key in `SPARKLE_ED_PRIVATE_KEY` and in your password manager, beside the old copy.
+  2. Cut a release. The workflow signs its DMG and its `appcast.xml` with the new key. Installed copies still hold the
+     old public key: they accept the DMG through Sparkle's rotation fallback (it is signed with the same Developer ID
+     team, and Sparkle allows either the update key or the code signing to change in one update, never both), but
+     they would refuse a feed signed with the new key for 20 days ("The key is for good" in (f)).
+  3. So before publishing, sign the draft's feed again with the old key. Put the old key in a file in the unsynced
+     secrets folder (`mkdir -m 700 /tmp/mdpreview-secrets`, copy the old key's note, then
+     `pbpaste > /tmp/mdpreview-secrets/old-sparkle-key`), and in a scratch folder run:
+
+     ```sh
+     gh release download vX.Y.Z --pattern appcast.xml --repo jaydenk/mdPreview
+     /tmp/mdpreview-sparkle/bin/sign_update --ed-key-file /tmp/mdpreview-secrets/old-sparkle-key appcast.xml
+     gh release upload vX.Y.Z appcast.xml --clobber --repo jaydenk/mdPreview
+     ```
+
+     (`sign_update` replaces the feed's signature: Sparkle's `sign_update/main.swift` signs the content without the old
+     one. A draft's assets can still be replaced; a published release's can't.) Then delete the file and the folder,
+     and clear the clipboard.
+  4. Publish. Every installed copy reads the feed (old key), installs the update (Developer ID), and from then on holds
+     the new public key; later releases are signed with the new key alone. Only then delete the old key from your
+     password manager.
+
+  With the old key lost rather than leaked, step 3 can't be done: publish anyway, and say in the release notes and on
+  the project's page that Check for Updates… reports a signing error for up to 20 days, and that the new version can be
+  downloaded from the releases page meanwhile.
 - **The temporary keychain's password:** it is made on the runner for each run and never leaves it, so there is nothing
   to replace.
 

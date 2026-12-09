@@ -83,7 +83,7 @@ mdPreview can keep itself up to date. It looks for a newer version only when you
 - The second time you open mdPreview, it asks whether to check automatically. If you say yes, it asks once a day and tells you when there is something new; you can change your mind in Settings (⌘,), with Check for updates automatically.
 - A check asks the project's releases page on GitHub. Like any web request, it shows GitHub your Mac's internet (IP) address and preferred language, and it says that it comes from mdPreview and which version you have. It sends nothing about your documents and no profile of your Mac. Nothing is sent before you say yes or choose Check for Updates….
 - What is new in a version is shown in mdPreview's update window, from the same signed release list, with no scripts run.
-- Before installing anything, mdPreview checks that the update is signed by the project with its update key (or, when the project changes that key, with its Apple Developer ID), so a file changed on the way is refused.
+- Before installing anything, mdPreview checks that the update is signed by the project with its update key (or, when the project changes that key, with its Apple Developer ID), so a file changed on the way is refused. The list of updates it reads must be signed with that key too; if the project ever loses the key, Check for Updates… reports a signing error for up to 20 days, and you can download the new version from the releases page instead.
 - Homebrew keeps track of this: once installed with Homebrew, the app updates itself, and `brew upgrade` leaves it to do so.
 
 The terminal tool is not updated this way: update it with `brew upgrade mdpreview`, or download it again from the project's releases page.
