@@ -11,8 +11,8 @@ import MDPreviewCore
 ///   inside a package) as readily as they show a document, and a pure layout cannot rule those out.
 /// - `target` is the destination classified by `LinkTarget`, with local paths resolved, for code
 ///   inside mdpreview that follows a link itself. Its URLs must never be written to the terminal.
-/// - `listedText` is what printed output lists: the web address, the absolute path of a local
-///   file (as text, never a `file://` URL), or `#name` for an anchor.
+/// - `listedText` is what printed output lists: the web or mail address, the absolute path of a
+///   local file (as text, never a `file://` URL), or `#name` for an anchor.
 ///
 /// A raw destination holding a control or bidirectional character gets nothing from any of them.
 /// Relative paths and `file:` URLs resolve against the document's folder, or against
@@ -50,12 +50,17 @@ enum LinkResolver {
         return LinkTarget.classify(raw, inFolder: folder)
     }
 
-    /// The text printed output lists for the destination, or nil when it has none. Callers
-    /// neutralise it before printing (`PlainOutput.linkList`): a percent-decoded path or anchor
-    /// can hold any character.
+    /// The text printed output lists for the destination, or nil when it has none: every web,
+    /// mail and local link; not links with other schemes or with control or bidirectional
+    /// characters. Callers neutralise it before printing (`PlainOutput.linkList`): a
+    /// percent-decoded path or anchor can hold any character. It is printed text, not a
+    /// hyperlink, so a web address over the terminals' hyperlink limit is still listed.
     static func listedText(_ raw: String, documentURL: URL?, workingDirectory: URL?) -> String? {
         switch target(raw, documentURL: documentURL, workingDirectory: workingDirectory) {
-        case .web, .mail: return hyperlinkAddress(raw)
+        case .web(let url): return url.absoluteString
+        case .mail:
+            // As `hyperlinkAddress` rebuilds it, from the destination as written.
+            return LinkTarget.mailAddress(raw.trimmingCharacters(in: CharacterSet(charactersIn: " ")))
         case .anchor(let name): return "#" + name
         case .markdownFile(let url, let anchor): return url.path + (anchor.map { "#" + $0 } ?? "")
         case .otherFile(let url): return url.path

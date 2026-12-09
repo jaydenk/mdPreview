@@ -47,10 +47,13 @@ for it.
 When standard output is not a terminal, the rendered document is printed
 instead, wrapped to 80 columns or to
 .Fl \-width .
-Without colour, each link and image is followed by a number, as in
+Without colour, each web, mail and local link and image is followed by a
+number, as in
 .Ql the guide[1] ,
 and the destinations are listed at the end under
 .Ql Links\&: .
+Links with other schemes, or whose destination holds a control or
+bidirectional character, get no number and are not listed.
 .Ss Links
 Only web and mail links
 .Pq Li http , Li https No and Li mailto

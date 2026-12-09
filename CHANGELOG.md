@@ -29,8 +29,8 @@ All notable changes to mdPreview are recorded here. The format follows [Keep a C
 - Terminal tool: `l` and `L` move between links, and Enter or Space follows one. A link to another Markdown file opens it in place, with Backspace to go back; a link to any other local file only reveals it in Finder; web and email links open in your browser and mail app; other kinds of link are not opened, and the status bar says why. mdpreview remembers your place only in the document you opened it with; documents reached by a link open at the top.
 - Terminal tool: `e` opens the file in your editor (`VISUAL`, else `EDITOR`) at the current line and comes back when it ends, `A` opens it in the mdPreview app, and `F` reveals it in Finder.
 - Terminal tool: over SSH, `c` copies the code block through the terminal you are looking at (OSC 52), where that terminal allows it, instead of to the remote Mac's clipboard.
-- Terminal tool: printed output numbers each link and lists the destinations at the end, as `lynx -dump` does.
-- Terminal tool: in iTerm2 and kitty the window title is the file's name while the viewer is open, and the earlier title comes back when it closes. Other terminals' titles are left alone.
+- Terminal tool: printed output numbers each web, mail and local link and lists the destinations at the end, as `lynx -dump` does.
+- Terminal tool: in iTerm2 and kitty the window title is the file's name while the viewer is open, and the earlier title comes back when it closes. Other terminals' titles are left alone, as are titles inside tmux or GNU screen.
 - Terminal tool: a manual page (`man mdpreview`) and completions for bash, zsh and fish, in the release archive and installed by the Homebrew formula from this version.
 - Terminal tool: `CLICOLOR_FORCE` turns colour on, even when the output is not a terminal, and `CLICOLOR=0` turns it off; `--color` and `NO_COLOR` still come first.
 

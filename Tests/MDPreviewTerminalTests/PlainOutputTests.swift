@@ -420,6 +420,18 @@ struct PlainOutputTests {
         #expect(result.output.hasSuffix("\nLinks:\n  [1] https://example.com/\n"))
     }
 
+    /// The list is printed text, not an OSC 8 hyperlink, so the terminals' 2,000-byte hyperlink
+    /// limit does not apply: a longer web address is still numbered and listed in full (the
+    /// viewer gives it no hyperlink).
+    @Test func plainOutputListsAWebAddressLongerThanAHyperlinkMayBe() async throws {
+        let scratch = try Scratch()
+        let long = "https://example.com/" + String(repeating: "a", count: 2_100 - 20)
+        #expect(long.utf8.count == 2_100)
+        let url = try scratch.file("a.md", Data("[long](\(long)) and [mail](mailto:a@example.com?subject=Hi)\n".utf8))
+        let result = await render(.file(url))
+        #expect(result.output == "  long[1] and mail[2]\n\nLinks:\n  [1] \(long)\n  [2] mailto:a@example.com?subject=Hi\n")
+    }
+
     @Test func plainOutputListsPathsAnchorsAndWebAddressesInDocumentOrder() async throws {
         let scratch = try Scratch()
         let markdown = "# Top\n\n[b](https://b.example/) ![pic](p.png) [top](#top) [b again](https://b.example/) "

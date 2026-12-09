@@ -112,7 +112,7 @@ struct TerminalTests {
 
     // MARK: - The window title
 
-    @Test("The title is set only in terminals that push and pop it, never in tmux or with TERM=dumb")
+    @Test("The title is set only in terminals that push and pop it, never in tmux, GNU screen or with TERM=dumb")
     func titleSequencesOnlyForTerminalsThatPushAndPop() throws {
         let iTerm = try #require(TerminalTitle.sequences(forFileName: "plan.md", environment: ["TERM_PROGRAM": "iTerm.app"]))
         #expect(iTerm.enter == "\u{1B}[22;0t\u{1B}]2;plan.md\u{1B}\\")
@@ -129,6 +129,9 @@ struct TerminalTests {
             ["TERM_PROGRAM": "iTerm.app", "TMUX": "/tmp/tmux-501/default,1,0"],
             ["TERM_PROGRAM": "iTerm.app", "TERM": "dumb"],
             ["TERM": "xterm-kitty", "TMUX": ""],
+            // GNU screen sets `STY` in every window it starts and, like tmux, keeps its own title.
+            ["TERM_PROGRAM": "iTerm.app", "STY": "1234.ttys001.host"],
+            ["TERM": "xterm-kitty", "STY": ""],
         ] {
             #expect(TerminalTitle.sequences(forFileName: "plan.md", environment: environment) == nil, "\(environment)")
         }

@@ -403,7 +403,8 @@ final class Controller {
     }
 
     /// Shows a linked Markdown file, which `LinkAction` found to be a regular file, in place of
-    /// this one, at `anchor` when given, else where it was last left. It is read with the size
+    /// this one, at `anchor` when given, else at the top (a followed document never has a saved
+    /// place). It is read with the size
     /// limit and UTF-8 handling of a file named on the command line.
     private func openInPlace(_ url: URL, anchor: String?) {
         let loaded: LoadedDocument

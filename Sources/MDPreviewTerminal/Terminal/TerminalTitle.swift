@@ -12,8 +12,9 @@ import MDPreviewCore
 /// - kitty (`TERM=xterm-kitty`): `vt-parser.c` passes `CSI 22 t` and `CSI 23 t` to
 ///   `screen_manipulate_title_stack`, which keeps a stack of ten titles (`window.py`).
 /// - Left out: Ghostty and WezTerm parse both sequences but ignore them, as does anything not
-///   listed (Terminal.app, for one). Never inside tmux (`TMUX` set), which has its own idea of the
-///   title, nor with `TERM=dumb`.
+///   listed (Terminal.app, for one). Never inside tmux (`TMUX` set) or GNU screen (`STY` set, in
+///   every window it starts: screen(1), "ENVIRONMENT"), which have their own idea of the title,
+///   nor with `TERM=dumb`.
 enum TerminalTitle {
     static let push = "\u{1B}[22;0t"
     static let pop = "\u{1B}[23;0t"
@@ -26,7 +27,7 @@ enum TerminalTitle {
     static func sequences(
         forFileName fileName: String, environment: [String: String]
     ) -> (enter: String, leave: String)? {
-        guard environment["TMUX"] == nil, environment["TERM"] != "dumb" else { return nil }
+        guard environment["TMUX"] == nil, environment["STY"] == nil, environment["TERM"] != "dumb" else { return nil }
         guard environment["TERM_PROGRAM"] == "iTerm.app" || environment["TERM"] == "xterm-kitty" else { return nil }
         return (push + set(fileName), pop)
     }
