@@ -53,9 +53,12 @@ public final class Highlighter: Sendable {
 
     /// `makePerformer` runs once, on the worker thread, and returns the function
     /// that then serves every request on that thread. Tests use it to stand in
-    /// for the engine.
-    init(makePerformer: @escaping @Sendable () -> (HighlightRequest) -> [HighlightToken]?) {
-        worker = HighlightWorker(makePerformer: makePerformer)
+    /// for the engine, and pass `scheduleDeadline` to decide when deadlines pass.
+    init(
+        makePerformer: @escaping @Sendable () -> (HighlightRequest) -> [HighlightToken]?,
+        scheduleDeadline: @escaping HighlightWorker.DeadlineScheduler = HighlightWorker.scheduleOnTimer
+    ) {
+        worker = HighlightWorker(makePerformer: makePerformer, scheduleDeadline: scheduleDeadline)
     }
 
     deinit {
@@ -75,6 +78,11 @@ public final class Highlighter: Sendable {
     /// False while a previous call that overran its deadline is still running.
     public var isAvailable: Bool {
         worker.isAvailable
+    }
+
+    /// How many calls are waiting for their turn, for tests.
+    var queuedCount: Int {
+        worker.queuedCount
     }
 
     /// The highlight.js language name for a fence tag, or nil.
@@ -124,6 +132,8 @@ public final class Highlighter: Sendable {
 final class HighlightEngine {
     private var context: JSContext?
     private var tokenise: JSValue?
+    /// How many times highlight.js has been loaded into a fresh context, for tests.
+    private(set) var loadCount = 0
 
     /// Loads highlight.js now rather than on the first call.
     func prepare() {
@@ -192,6 +202,7 @@ final class HighlightEngine {
               !function.isUndefined else { return nil }
         context = fresh
         tokenise = function
+        loadCount += 1
         return fresh
     }
 }
@@ -213,6 +224,18 @@ struct HighlightRequest: Sendable {
 /// resumed exactly once, however the two race.
 final class HighlightWorker: Sendable {
     private typealias Continuation = CheckedContinuation<[HighlightToken]?, Never>
+
+    /// Arranges for the action to run once `timeout` has passed. Called on the
+    /// worker thread as each job starts.
+    typealias DeadlineScheduler = @Sendable (_ timeout: Duration, _ action: @escaping @Sendable () -> Void) -> Void
+
+    /// The deadline in use outside tests: a Dispatch timer, at a higher quality
+    /// of service than the worker thread so a busy engine cannot hold it up. A
+    /// timeout too long to count in nanoseconds never passes.
+    static let scheduleOnTimer: DeadlineScheduler = { timeout, action in
+        guard let interval = interval(timeout) else { return }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + interval, execute: action)
+    }
 
     private struct Job: Sendable {
         let id: UInt64
@@ -238,8 +261,13 @@ final class HighlightWorker: Sendable {
     /// the queue when queued jobs are dropped; the worker then finds the queue
     /// empty and waits again.
     private let wakeUp = DispatchSemaphore(value: 0)
+    private let scheduleDeadline: DeadlineScheduler
 
-    init(makePerformer: @escaping @Sendable () -> (HighlightRequest) -> [HighlightToken]?) {
+    init(
+        makePerformer: @escaping @Sendable () -> (HighlightRequest) -> [HighlightToken]?,
+        scheduleDeadline: @escaping DeadlineScheduler
+    ) {
+        self.scheduleDeadline = scheduleDeadline
         let thread = Thread { [self] in serve(makePerformer) }
         thread.name = "mdpreview.highlighter"
         thread.qualityOfService = .utility
@@ -251,6 +279,10 @@ final class HighlightWorker: Sendable {
 
     var isAvailable: Bool {
         state.withLock { $0.overrun == nil }
+    }
+
+    var queuedCount: Int {
+        state.withLock { $0.queue.count }
     }
 
     /// Queues `request` and waits for its tokens, or for nil once it has run for
@@ -288,11 +320,7 @@ final class HighlightWorker: Sendable {
     private func serve(_ makePerformer: () -> (HighlightRequest) -> [HighlightToken]?) {
         let perform = makePerformer()
         while let job = nextJob() {
-            if let interval = Self.interval(job.timeout) {
-                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + interval) { [self] in
-                    expire(job.id)
-                }
-            }
+            scheduleDeadline(job.timeout) { [self] in expire(job.id) }
             // Bridged JavaScript values are autoreleased, and this thread has no run loop to drain them.
             let tokens = autoreleasepool { perform(job.request) }
             let continuation: Continuation? = state.withLock { state in

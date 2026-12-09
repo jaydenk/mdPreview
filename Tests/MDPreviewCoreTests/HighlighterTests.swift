@@ -98,20 +98,16 @@ import Testing
         #expect(tokens.allSatisfy { $0.kind?.hasPrefix("language:") != true })
     }
 
+    /// Counts the loads of highlight.js rather than timing calls. The test used to require the
+    /// best of five calls under 100 ms: a busy machine could fail that, and an engine that reloaded
+    /// highlight.js on every call (about 30 ms) could pass it.
     @Test func secondCallReusesEngine() throws {
         let engine = HighlightEngine()
         let code = (1...100).map { "let value\($0) = \"text \($0)\" + other(\($0))" }.joined(separator: "\n")
         _ = try #require(engine.highlight(code, language: "swift"))
-        var best = Duration.seconds(10)
-        for _ in 0..<5 {
-            let clock = ContinuousClock()
-            var result: [HighlightToken]?
-            let elapsed = clock.measure { result = engine.highlight(code, language: "swift") }
-            #expect(result != nil)
-            best = min(best, elapsed)
-        }
-        // About 10 ms idle in a debug build; the limit leaves ten times that.
-        #expect(best < .milliseconds(100), "best of five took \(best)")
+        _ = try #require(engine.highlight(code, language: "swift"))
+        _ = try #require(engine.highlight("print(1)\n", language: "python"))
+        #expect(engine.loadCount == 1)
     }
 }
 
@@ -181,6 +177,12 @@ private func timed(
     }
 
     /// highlight.js backtracks badly on this input: 8 KiB of it takes tens of seconds.
+    ///
+    /// Upper bounds by the test's clock (nil within 2 s; the next call within 0.5 s) used to stand
+    /// for "at the deadline" and "at once"; a loaded machine could fail them. Instead, the
+    /// highlighter still being unavailable when each call has returned shows that neither waited
+    /// for the hostile script, which runs on for tens of seconds. The lower bound stays: load can
+    /// only lengthen the wait, never bring the deadline forward.
     @Test func hostileInputReturnsNilAtTheDeadlineAndLaterCallsReturnNilAtOnce() async throws {
         let highlighter = Highlighter()
         // Load the engine first, so the hostile call is running, not queued, at its deadline.
@@ -190,12 +192,11 @@ private func timed(
         let hostile = String(repeating: "[a](", count: 2_000)
         let stuck = await timed { await highlighter.highlight(hostile, language: "markdown", timeout: .milliseconds(300)) }
         #expect(stuck.tokens == nil)
-        #expect(stuck.seconds >= 0.25 && stuck.seconds < 2, "returned after \(stuck.seconds) s")
+        #expect(stuck.seconds >= 0.25, "returned after \(stuck.seconds) s")
         #expect(!highlighter.isAvailable)
 
-        let ordinary = await timed { await highlighter.highlight("let a = 1\n", language: "swift", timeout: .seconds(10)) }
-        #expect(ordinary.tokens == nil)
-        #expect(ordinary.seconds < 0.5, "returned after \(ordinary.seconds) s")
+        // Queued behind the hostile script, this would wait the tens of seconds it runs for.
+        #expect(await highlighter.highlight("let a = 1\n", language: "swift", timeout: Self.generous) == nil)
         #expect(!highlighter.isAvailable)
     }
 }
@@ -216,15 +217,37 @@ private final class Gate: Sendable {
     }
 }
 
+/// Deadlines that pass only when the test says. Each job's deadline is recorded
+/// as it starts, with its timeout.
+private final class ManualDeadlines: Sendable {
+    private let entries = Mutex<[(timeout: Duration, action: @Sendable () -> Void)]>([])
+
+    var scheduler: HighlightWorker.DeadlineScheduler {
+        { [self] timeout, action in entries.withLock { $0.append((timeout, action)) } }
+    }
+
+    /// The timeouts of the jobs that have started, in order.
+    var timeouts: [Duration] { entries.withLock { $0.map(\.timeout) } }
+
+    /// Makes the deadline of the `index`th job to start pass now.
+    func pass(_ index: Int) {
+        let action = entries.withLock { $0[index].action }
+        action()
+    }
+}
+
 /// A highlighter whose engine echoes the code back as one plain token, except
-/// that the code "block" waits until `gate` opens.
-private func standInHighlighter(gate: Gate) -> Highlighter {
-    Highlighter(makePerformer: {
-        { request in
-            if request.code == "block" { gate.wait() }
-            return [HighlightToken(kind: nil, text: request.code)]
-        }
-    })
+/// that the code "block" waits until `gate` opens. Deadlines are real timers
+/// unless `deadlines` is given.
+private func standInHighlighter(gate: Gate, deadlines: ManualDeadlines? = nil) -> Highlighter {
+    Highlighter(
+        makePerformer: {
+            { request in
+                if request.code == "block" { gate.wait() }
+                return [HighlightToken(kind: nil, text: request.code)]
+            }
+        },
+        scheduleDeadline: deadlines?.scheduler ?? HighlightWorker.scheduleOnTimer)
 }
 
 /// Polls until `condition` holds, for up to `seconds`.
@@ -237,16 +260,29 @@ private func eventually(within seconds: Double, _ condition: () -> Bool) async -
     return condition()
 }
 
+/// Opens `gate` after the standard ten seconds, so a call that wrongly waits for it ends with the
+/// engine's answer, which the test then sees, rather than hanging the run. A correct call has
+/// its answer, nil, long before: the gate opening later changes nothing for it.
+private func openLater(_ gate: Gate) -> Task<Void, Never> {
+    Task.detached {
+        do { try await Task.sleep(for: .seconds(10)) } catch { return }  // Cancelled: not needed.
+        gate.open()
+    }
+}
+
 @Suite struct HighlighterDeadlineTests {
+    /// The real deadline timer ends the stuck call. A refused call then returns nil while the gate
+    /// is still shut: had it queued, it could only finish once the gate opened, with tokens.
     @Test func overrunMakesTheHighlighterUnavailableUntilTheCallFinishes() async {
         let gate = Gate()
         let highlighter = standInHighlighter(gate: gate)
 
         #expect(await highlighter.highlight("block", language: "swift", timeout: .seconds(1)) == nil)
         #expect(!highlighter.isAvailable)
-        let refused = await timed { await highlighter.highlight("a", language: "swift", timeout: .seconds(10)) }
-        #expect(refused.tokens == nil)
-        #expect(refused.seconds < 0.5, "returned after \(refused.seconds) s")
+        let safety = openLater(gate)
+        #expect(await highlighter.highlight("a", language: "swift", timeout: HighlighterTests.generous) == nil)
+        #expect(!highlighter.isAvailable)
+        safety.cancel()
 
         // The stuck call finishes; its caller has had nil already and is not resumed again.
         gate.open()
@@ -255,34 +291,47 @@ private func eventually(within seconds: Double, _ condition: () -> Bool) async -
             == [HighlightToken(kind: nil, text: "a")])
     }
 
+    /// The deadline passes only once the second call is known to be queued. With a real 1-second
+    /// deadline a slow test could queue it after the overrun, where it is refused at once by a
+    /// different path, and the test passed without proving its claim.
     @Test func callQueuedBehindAnOverrunReturnsNilAtTheOverrun() async {
         let gate = Gate()
-        let highlighter = standInHighlighter(gate: gate)
+        let deadlines = ManualDeadlines()
+        let highlighter = standInHighlighter(gate: gate, deadlines: deadlines)
         defer { gate.open() }
 
         async let blocked = highlighter.highlight("block", language: "swift", timeout: .seconds(1))
         #expect(await eventually(within: 10) { gate.hasStarted })
-        let queued = await timed { await highlighter.highlight("a", language: "swift", timeout: .seconds(30)) }
+        async let queued = highlighter.highlight("a", language: "swift", timeout: .seconds(30))
+        #expect(await eventually(within: 10) { highlighter.queuedCount == 1 })
 
-        #expect(queued.tokens == nil)
-        #expect(queued.seconds < 5, "returned after \(queued.seconds) s")
+        let safety = openLater(gate)
+        defer { safety.cancel() }
+        deadlines.pass(0)
+        #expect(await queued == nil)
         #expect(await blocked == nil)
+        // It never started, so it never had a deadline of its own: the overrun ended it.
+        #expect(deadlines.timeouts == [.seconds(1)])
     }
 
+    /// A queued call's deadline is set only when it starts: while it waits, only the running call
+    /// has one. (This used to wait 2.5 s, past the queued call's 1-second timeout.)
     @Test func deadlineCountsFromWhenTheCallStarts() async {
         let gate = Gate()
-        let highlighter = standInHighlighter(gate: gate)
+        let deadlines = ManualDeadlines()
+        let highlighter = standInHighlighter(gate: gate, deadlines: deadlines)
 
         async let blocked = highlighter.highlight("block", language: "swift", timeout: .seconds(60))
         #expect(await eventually(within: 10) { gate.hasStarted })
         async let queued = highlighter.highlight("a", language: "swift", timeout: .seconds(1))
-        // Longer than the queued call's timeout, while it is still waiting its turn.
-        try? await Task.sleep(for: .milliseconds(2_500))
+        #expect(await eventually(within: 10) { highlighter.queuedCount == 1 })
+        #expect(deadlines.timeouts == [.seconds(60)])
         #expect(highlighter.isAvailable)
 
         gate.open()
         #expect(await blocked == [HighlightToken(kind: nil, text: "block")])
         #expect(await queued == [HighlightToken(kind: nil, text: "a")])
+        #expect(deadlines.timeouts == [.seconds(60), .seconds(1)])
         #expect(highlighter.isAvailable)
     }
 }
