@@ -7,7 +7,7 @@ import WebKit
 @testable import MDPreviewApp
 @testable import MDPreviewCore
 
-@MainActor @Suite struct DocumentWindowControllerTests {
+@MainActor @Suite(.webPages) struct DocumentWindowControllerTests {
     @Test func windowIsADocumentViewerWindow() throws {
         let fixture = try WindowFixture()
         defer { fixture.cleanUp() }
@@ -792,7 +792,7 @@ private let longDocument = (0..<6).map { section in
         .joined(separator: "\n\n")
 }.joined(separator: "\n\n") + "\n"
 
-@MainActor @Suite struct DocumentWindowBehaviourTests {
+@MainActor @Suite(.webPages) struct DocumentWindowBehaviourTests {
     @Test func firstLaunchCentresTheWindowAndWidensTheSidebar() throws {
         let fixture = try WindowFixture()
         defer { fixture.cleanUp() }
@@ -1084,7 +1084,7 @@ private let longDocument = (0..<6).map { section in
 
 /// Every pasteboard here is a named one of the test's own, released afterwards: the real find
 /// pasteboard is shared with every app on the Mac and is never read or written by a test.
-@MainActor @Suite struct DocumentWindowFindTests {
+@MainActor @Suite(.webPages) struct DocumentWindowFindTests {
     static func withPasteboard(_ body: (NSPasteboard) throws -> Void) rethrows {
         let pasteboard = NSPasteboard(name: .init("mdPreview.test.\(UUID().uuidString)"))
         defer { pasteboard.releaseGlobally() }
@@ -1498,7 +1498,7 @@ private let longDocument = (0..<6).map { section in
 
 /// None of these shows a panel or prints: they build the panel, print info or operation and look
 /// at it.
-@MainActor @Suite struct DocumentWindowPrintingTests {
+@MainActor @Suite(.webPages) struct DocumentWindowPrintingTests {
     @Test func exportStartsInTheDocumentsFolder() throws {
         let fixture = try WindowFixture()
         defer { fixture.cleanUp() }
@@ -1582,6 +1582,7 @@ private let longDocument = (0..<6).map { section in
         let fixture = try WindowFixture()
         defer { fixture.cleanUp() }
         for reduces in [true, false] {
+            requirePageSlot()
             let controller = DocumentWindowController(
                 url: fixture.file, loaded: try DocumentLoader.load(fixture.file), services: fixture.services,
                 environment: DocumentSession.Environment(
@@ -1602,7 +1603,7 @@ private let longDocument = (0..<6).map { section in
 
 // MARK: - The Find field's caret keys
 
-@MainActor @Suite struct DocumentWindowFindFieldTests {
+@MainActor @Suite(.webPages) struct DocumentWindowFindFieldTests {
     static func key(_ arrow: Int, _ flags: NSEvent.ModifierFlags) -> NSEvent {
         let text = String(UnicodeScalar(arrow)!)
         return NSEvent.keyEvent(

@@ -7,7 +7,7 @@ import WebKit
 @testable import MDPreviewApp
 
 /// Drives a real `WKWebView` through `DocumentPage`. Each test has its own page in an off-screen window.
-@Suite(.serialized) @MainActor struct DocumentPageTests {
+@Suite(.serialized, .webPages) @MainActor struct DocumentPageTests {
     // MARK: Helpers
 
     /// Blocks joined by blank lines: block `k` starts on line `2k + 1`.

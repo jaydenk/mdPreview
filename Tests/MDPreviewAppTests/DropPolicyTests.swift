@@ -247,7 +247,7 @@ private final class DropFolder {
     func resetSpringLoading() {}
 }
 
-@MainActor @Suite struct PageDropTests {
+@MainActor @Suite(.webPages) struct PageDropTests {
     @Test func thePageTakesFileDropsItself() async throws {
         let harness = try await WebHarness.make()
         defer { harness.close() }

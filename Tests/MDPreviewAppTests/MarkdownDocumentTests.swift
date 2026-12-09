@@ -72,9 +72,11 @@ import WebKit
     /// cascades from, or defers to, another test's window.
     func makeController(for url: URL? = nil,
                         otherWindows: @MainActor () -> [NSWindow] = { [] },
-                        documentWindows: @MainActor () -> [DocumentWindowController] = { [] })
+                        documentWindows: @MainActor () -> [DocumentWindowController] = { [] },
+                        sourceLocation: SourceLocation = #_sourceLocation)
         throws -> DocumentWindowController
     {
+        requirePageSlot(sourceLocation: sourceLocation)
         let url = url ?? file
         let controller = DocumentWindowController(
             url: url, loaded: try DocumentLoader.load(url), services: services, environment: environment,
@@ -93,7 +95,7 @@ import WebKit
     }
 }
 
-@MainActor @Suite struct MarkdownDocumentTests {
+@MainActor @Suite(.webPages) struct MarkdownDocumentTests {
     /// The `App` folder of the repository, beside this test's package.
     static let appFolder = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

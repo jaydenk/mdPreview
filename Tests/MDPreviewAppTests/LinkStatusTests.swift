@@ -277,7 +277,7 @@ import Testing
 /// The page reports the raw `href` of the link under the pointer as it changes, through the same
 /// message path as a click (`DocumentPage.receive`, main frame and the app's own scheme only). The
 /// tests send the page the events a pointer would make; nothing moves the real pointer.
-@Suite(.serialized) @MainActor struct LinkStatusPageTests {
+@Suite(.serialized, .webPages) @MainActor struct LinkStatusPageTests {
     private static let document = DocumentPageTests.blocks([
         "# Links", "[up](../x.md)", "[web *em*](https://b.example/)", "Plain words here.",
     ])
@@ -366,7 +366,7 @@ import Testing
 
 /// The window shows the page's hover reports in the overlay, as `LinkStatus` words them, and hides
 /// it when the page changes, the window stops being key or the page is replaced.
-@MainActor @Suite struct LinkStatusWindowTests {
+@MainActor @Suite(.webPages) struct LinkStatusWindowTests {
     @Test func hoverReportsShowAndHideTheOverlay() throws {
         let fixture = try WindowFixture()
         defer { fixture.cleanUp() }

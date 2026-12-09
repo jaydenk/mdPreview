@@ -95,7 +95,8 @@ final class WebHarness {
     private var waiters: [UUID: (from: Int, match: (PageMessage) -> Bool, resume: (PageMessage?) -> Void)] = [:]
 
     /// Loads the shell and waits for `ready`. `load: false` leaves that to the test.
-    static func make(load: Bool = true) async throws -> WebHarness {
+    static func make(load: Bool = true, sourceLocation: SourceLocation = #_sourceLocation) async throws -> WebHarness {
+        requirePageSlot(sourceLocation: sourceLocation)
         let harness = WebHarness()
         if load {
             harness.page.load()

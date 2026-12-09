@@ -5,7 +5,7 @@ import Testing
 
 @testable import MDPreviewApp
 
-@MainActor @Suite struct MainMenuTests {
+@MainActor @Suite(.webPages) struct MainMenuTests {
     let themes = [
         Theme(id: "builtin:system", name: "System", appearance: .auto, isBuiltIn: true),
         Theme(id: "builtin:github", name: "GitHub", appearance: .auto, isBuiltIn: true),
@@ -415,7 +415,7 @@ import Testing
 
 // MARK: - The commands behind the menus
 
-@MainActor @Suite struct MenuCommandTests {
+@MainActor @Suite(.webPages) struct MenuCommandTests {
     /// The window's own actions, which no focused view may answer first.
     static let windowActions: [Selector] = [
         #selector(DocumentWindowController.undoTick(_:)), #selector(DocumentWindowController.redoTick(_:)),
@@ -951,7 +951,7 @@ extension MenuCommandTests {
 /// there. From then on the page reports its true place like after any scroll, so whatever happens
 /// while the print panel is up (an edit, a theme change) is saved as it really is. Pinch and smart
 /// zoom are refused only while a print or export runs.
-@MainActor @Suite struct MagnifiedPrintingTests {
+@MainActor @Suite(.webPages) struct MagnifiedPrintingTests {
     static let document = (0..<6).map { section in
         "# Section \(section)\n\n" + (0..<40).map { "Paragraph \(section).\($0) with enough words to fill a line or so." }
             .joined(separator: "\n\n")

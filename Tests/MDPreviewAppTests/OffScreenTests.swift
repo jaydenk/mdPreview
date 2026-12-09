@@ -6,7 +6,7 @@ import Testing
 /// The test windows are ordered in without AppKit's window animation: in the test runner it never
 /// finishes and keeps a dispatch worker thread for good, and past 64 of them the web tests hang
 /// (see `orderInOffScreen`).
-@MainActor @Suite struct OffScreenTests {
+@MainActor @Suite(.webPages) struct OffScreenTests {
     @Test func theHarnessWindowIsNotAnimated() async throws {
         let harness = try await WebHarness.make(load: false)
         defer { harness.close() }
