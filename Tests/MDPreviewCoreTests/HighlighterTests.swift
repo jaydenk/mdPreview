@@ -240,6 +240,10 @@ private final class ManualDeadlines: Sendable {
 /// that the code "block" waits until `gate` opens. Deadlines are real timers
 /// unless `deadlines` is given.
 private func standInHighlighter(gate: Gate, deadlines: ManualDeadlines? = nil) -> Highlighter {
+    standInHighlighter(gate: gate, scheduler: deadlines?.scheduler ?? HighlightWorker.scheduleOnTimer)
+}
+
+private func standInHighlighter(gate: Gate, scheduler: @escaping HighlightWorker.DeadlineScheduler) -> Highlighter {
     Highlighter(
         makePerformer: {
             { request in
@@ -247,7 +251,34 @@ private func standInHighlighter(gate: Gate, deadlines: ManualDeadlines? = nil) -
                 return [HighlightToken(kind: nil, text: request.code)]
             }
         },
-        scheduleDeadline: deadlines?.scheduler ?? HighlightWorker.scheduleOnTimer)
+        scheduleDeadline: scheduler)
+}
+
+/// When each deadline the production timer was given was set and when it fired, both noted on
+/// the threads that do it (the worker thread and Dispatch's timer queue), never on a test's thread
+/// after an `await`.
+private final class DeadlineLog: Sendable {
+    struct Entry: Sendable {
+        var timeout: Duration
+        var scheduled: ContinuousClock.Instant
+        var fired: ContinuousClock.Instant
+    }
+
+    private let entries = Mutex<[Entry]>([])
+
+    /// `HighlightWorker.scheduleOnTimer`, noting each deadline as it is set and as it fires.
+    var scheduler: HighlightWorker.DeadlineScheduler {
+        { [self] timeout, action in
+            let scheduled = ContinuousClock.now
+            HighlightWorker.scheduleOnTimer(timeout) {
+                let fired = ContinuousClock.now
+                self.entries.withLock { $0.append(Entry(timeout: timeout, scheduled: scheduled, fired: fired)) }
+                action()
+            }
+        }
+    }
+
+    var all: [Entry] { entries.withLock { $0 } }
 }
 
 /// Polls until `condition` holds, for up to `seconds`.
@@ -271,6 +302,36 @@ private func openLater(_ gate: Gate) -> Task<Void, Never> {
 }
 
 @Suite struct HighlighterDeadlineTests {
+    /// The production deadline timer, timed on its own threads: from the moment the worker sets a
+    /// deadline to the moment Dispatch runs it, both noted where they happen, so a starved test
+    /// thread cannot stretch the figure. It must fire no earlier than its timeout and no more than
+    /// 100 ms after. Under load here (both test suites in parallel and 16 busy processes, 90
+    /// timings of a 300 ms timeout) it fired 1-32 ms late, never early; 100 ms is three times the
+    /// worst of those. A timer set ten times too long (3 s) or twice too long (600 ms) fails. The
+    /// default it is given, two seconds, is pinned by `HighlighterTests.limitsAreAsSpecified`.
+    @Test func theDeadlineTimerFiresWithinABandOfItsTimeout() async throws {
+        let gate = Gate()
+        defer { gate.open() }
+        let log = DeadlineLog()
+        let highlighter = standInHighlighter(gate: gate, scheduler: log.scheduler)
+        #expect(await highlighter.highlight("block", language: "swift", timeout: .milliseconds(300)) == nil)
+        let entry = try #require(log.all.first)
+        let late = entry.fired - entry.scheduled - entry.timeout
+        #expect(late >= .zero && late < .milliseconds(100), "fired \(late) after its timeout")
+    }
+
+    /// A call that names no timeout is given the default, two seconds, as its deadline.
+    @Test func aCallWithoutATimeoutGetsTwoSeconds() async {
+        let gate = Gate()
+        let deadlines = ManualDeadlines()
+        let highlighter = standInHighlighter(gate: gate, deadlines: deadlines)
+        async let blocked = highlighter.highlight("block", language: "swift")
+        #expect(await eventually(within: 10) { gate.hasStarted })
+        #expect(deadlines.timeouts == [.seconds(2)])
+        gate.open()
+        #expect(await blocked == [HighlightToken(kind: nil, text: "block")])
+    }
+
     /// The real deadline timer ends the stuck call. A refused call then returns nil while the gate
     /// is still shut: had it queued, it could only finish once the gate opened, with tokens.
     @Test func overrunMakesTheHighlighterUnavailableUntilTheCallFinishes() async {
