@@ -169,7 +169,16 @@ import os
     /// The places this document's jumps started from (`JumpHistory`), for Back and Forward. The
     /// window carries it to the session of a page rebuilt after its web content process ended; it is
     /// never saved.
-    var jumps = JumpHistory()
+    private(set) var jumps = JumpHistory()
+    /// Where the reader is, for Back and Forward: the place the page last reported once it has
+    /// finished the moves asked of it, or else where the latest of those moves is going. Nil until
+    /// the page has reported (or the restore has said) where it stands.
+    private var here: JumpHistory.Place?
+    /// Moves asked of the page (jumps, Back, Forward) that it has not yet reported done (`.moved`).
+    private var movesUnderway = 0
+    /// Where the page reported it stood while moves were under way: where the last of them landed,
+    /// once the page reports it done.
+    private var landing: SavedPosition?
 
     /// What an undo (or redo) looks for: the task's line as the tick left it, its index, and how
     /// many outside changes had been adopted when it was made.
@@ -283,6 +292,8 @@ import os
         case .loadRemoteImages:
             remoteImagesAllowedHere = true
             refreshPage()
+        case .moved:
+            moveDone()
         case .hover:
             // The window shows the link's destination (`LinkStatus`); the document is not involved.
             break
@@ -391,25 +402,18 @@ import os
     /// How many remote images the page shows as blocked.
     public var blockedRemoteImages: Int { hasRendered ? shownBlockedImages : 0 }
 
-    /// Goes to a heading: a jump, which Back undoes (a sidebar pick, a heading command or a link to
-    /// an anchor).
-    public func scrollToHeading(_ index: Int) {
-        goToHeading(index, isJump: true)
-    }
-
-    /// `isJump` is false only for a heading the document is opened at, straight after its first
-    /// render: the place restored before it was never seen, so there is nothing to go back to.
-    private func goToHeading(_ index: Int, isJump: Bool) {
+    /// Goes to a heading: a jump, which Back undoes. `kind` is `.leap` for a click in the sidebar or
+    /// a link to an anchor; a keyboard move in the sidebar or a heading command is a step, and a run
+    /// of steps of one kind is one jump (`JumpHistory`).
+    func scrollToHeading(_ index: Int, as kind: JumpHistory.Kind = .leap) {
         guard !isStopped, hasRendered, document.headings.indices.contains(index) else { return }
-        if isJump { recordJump() }
-        page?.scrollToHeading(index)
+        jump(to: .heading(index), kind: kind)
     }
 
     /// Go ▸ Top and Bottom: a jump to the start or the end of the document.
     public func scrollToEdge(bottom: Bool) {
         guard !isStopped, hasRendered else { return }
-        recordJump()
-        page?.scrollToEdge(bottom: bottom)
+        jump(to: .edge(bottom: bottom), kind: .leap)
     }
 
     // MARK: - Back and Forward
@@ -417,34 +421,70 @@ import os
     public var canGoBack: Bool { canMoveThroughJumps && jumps.canGoBack }
     public var canGoForward: Bool { canMoveThroughJumps && jumps.canGoForward }
 
-    /// Back and Forward start from the place the page last reported, which there always is once a
-    /// jump has been recorded, unless the page was rebuilt and has not rendered yet.
-    private var canMoveThroughJumps: Bool { !isStopped && hasRendered && latestPosition != nil }
+    /// Back and Forward start from where the reader is, which is known once a jump has been
+    /// recorded, unless the page was rebuilt and has not rendered yet.
+    private var canMoveThroughJumps: Bool { !isStopped && hasRendered && here != nil }
+
+    /// A page rebuilt after its web content process ended shows the same document in the same window:
+    /// its session takes over the retired one's history, with any run of steps ended.
+    func carryJumps(from retired: DocumentSession) {
+        jumps = retired.jumps
+        jumps.breakRun()
+    }
 
     /// Returns to where the last jump started.
     public func goBack() {
-        guard canMoveThroughJumps, let current = latestPosition, let place = jumps.back(from: current) else { return }
-        go(to: place)
+        guard canMoveThroughJumps, let here, let place = jumps.back(from: here) else { return }
+        move(to: place)
     }
 
     /// Goes again to where Back was last pressed.
     public func goForward() {
-        guard canMoveThroughJumps, let current = latestPosition, let place = jumps.forward(from: current) else { return }
-        go(to: place)
+        guard canMoveThroughJumps, let here, let place = jumps.forward(from: here) else { return }
+        move(to: place)
     }
 
-    /// A jump is starting from the place the page last reported. Plain scrolling records nothing.
-    private func recordJump() {
-        guard let latestPosition else { return }
-        jumps.record(from: latestPosition)
+    /// Records a jump of `kind` from where the reader is (if that is known yet) and makes it.
+    private func jump(to target: JumpHistory.Place, kind: JumpHistory.Kind) {
+        if let here { jumps.record(from: here, kind: kind) }
+        move(to: target)
     }
 
-    /// Scrolls to a place in the history. It is taken as the reader's place at once, so a second
-    /// Back or Forward pressed before the page reports where it landed goes on from there; the
-    /// page's report then replaces it with exactly where the page stands.
-    private func go(to place: SavedPosition) {
-        page?.scroll(to: place)
-        latestPosition = place
+    /// Asks the page to go to `place`, which is where the reader is from now on for Back and Forward,
+    /// so a command given before the page reports landing goes on from there. The page reports where
+    /// it landed and then that the move is done (`moveDone()`).
+    private func move(to place: JumpHistory.Place) {
+        switch place {
+        case .position(let position): page?.scroll(to: position)
+        case .heading(let index): page?.scrollToHeading(index)
+        case .edge(let bottom): page?.scrollToEdge(bottom: bottom)
+        }
+        here = place
+        movesUnderway += 1
+    }
+
+    /// A report of where the page stands. While moves are under way it is where one of them landed.
+    /// Otherwise it is the reader's own scrolling, which ends a run of steps, unless it is where the
+    /// page already stood (the scroll event's second report of a landing, a theme settling in place).
+    private func noteReport(_ position: SavedPosition) {
+        if movesUnderway > 0 {
+            landing = position
+            return
+        }
+        if case .position(let standing) = here, standing.isSame(as: position) { return }
+        if here != nil { jumps.breakRun() }
+        here = .position(position)
+    }
+
+    /// The page has done one of the moves asked of it. Once all are done, the reader is where the
+    /// last landed, and a jump that landed where it started leaves nothing (`JumpHistory.landed(at:)`).
+    private func moveDone() {
+        guard movesUnderway > 0 else { return }
+        movesUnderway -= 1
+        guard movesUnderway == 0, let landing else { return }
+        self.landing = nil
+        here = .position(landing)
+        jumps.landed(at: landing)
     }
 
     /// The heading whose anchor is `anchor`, compared exactly, then ignoring case.
@@ -487,6 +527,7 @@ import os
             // replace it before the reader has moved.
             reportsBeforeRestore = 1
             latestPosition = position
+            here = .position(position)
             lastSavedPosition = position
             lastSaveTime = .now
         }
@@ -502,7 +543,12 @@ import os
         requestHighlights(rendered.wantedHighlights)
         if let anchor = pendingAnchor {
             pendingAnchor = nil
-            if let index = headingIndex(forAnchor: anchor) { goToHeading(index, isJump: false) }
+            // Not a jump: the place restored just before was never seen, so there is nothing to go
+            // back to. The reader is at the heading from now on.
+            if let index = headingIndex(forAnchor: anchor) {
+                here = .heading(index)
+                page.scrollToHeading(index)
+            }
         }
     }
 
@@ -860,6 +906,7 @@ import os
             return
         }
         latestPosition = position
+        noteReport(position)
         if let last = lastSaveTime, ContinuousClock.now - last < positionSaveInterval {
             scheduleSave(at: last + positionSaveInterval)
         } else {

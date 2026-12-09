@@ -368,7 +368,7 @@ final class PageInputs: Sendable {
         // Before the page is ready this only sets the allowance; the first render uses it.
         if remoteImagesAllowedHere { newSession.handle(.loadRemoteImages) }
         // The same document in the same window: Back and Forward go where they went before.
-        newSession.jumps = session.jumps
+        newSession.carryJumps(from: session)
         page = newPage
         session = newSession
         attach(page: newPage, session: newSession)
@@ -494,8 +494,10 @@ final class PageInputs: Sendable {
         linkStatus.show(LinkStatus.display(for: href, document: session.url, home: NSHomeDirectory()))
     }
 
+    /// A click in the sidebar is a jump of its own; moving the selection with the keyboard is a step,
+    /// and a run of such steps is one jump for Back (`JumpHistory`).
     func headingPicked(_ index: Int, byClick: Bool) {
-        session.scrollToHeading(index)
+        session.scrollToHeading(index, as: byClick ? .leap : .sidebarKeys)
         // A click hands the keyboard back to the document; arrow keys stay in the sidebar.
         if byClick { window?.makeFirstResponder(page.webView) }
     }
@@ -859,11 +861,11 @@ extension DocumentWindowController {
     }
 
     @objc func nextHeading(_ sender: Any?) {
-        if let index = session.adjacentHeading(forward: true) { session.scrollToHeading(index) }
+        if let index = session.adjacentHeading(forward: true) { session.scrollToHeading(index, as: .headingCommand) }
     }
 
     @objc func previousHeading(_ sender: Any?) {
-        if let index = session.adjacentHeading(forward: false) { session.scrollToHeading(index) }
+        if let index = session.adjacentHeading(forward: false) { session.scrollToHeading(index, as: .headingCommand) }
     }
 
     /// Actual Size (Command-0) undoes both zooms: this window's magnification (pinch or smart zoom,

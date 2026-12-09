@@ -33,6 +33,8 @@ extension PageMessage {
             self = .scroll(position: SavedPosition(line: line, offset: offset), heading: heading)
         case "loadRemoteImages":
             self = .loadRemoteImages
+        case "moved":
+            self = .moved
         case "hover":
             // null when there is no link to show. Any length is passed on: `LinkStatus` shows a
             // fixed text for one over `LinkLimit.maximumLength`.
@@ -508,8 +510,7 @@ public final class DocumentPage: NSObject, PageSink {
 
     /// Scrolls to the top of the document, or to its bottom.
     public func scrollToEdge(bottom: Bool) {
-        call("window.scrollTo({ left: 0, top: bottom ? document.documentElement.scrollHeight : 0, behavior: 'instant' })",
-             ["bottom": bottom])
+        call("mdp.scrollToEdge(bottom)", ["bottom": bottom])
     }
 
     /// Returns once the page has drawn what it was sent before this call: the theme stylesheet

@@ -554,14 +554,26 @@
         if (box && isTaskBox(box)) box.checked = Boolean(checked);
     };
 
+    /**
+     * Each of the app's scrolls (`scrollTo`, `scrollToHeading`, `scrollToEdge`) reports where the page
+     * landed and then that it is done, so the app can tell the report of where its move landed from
+     * the reader's own scrolling (Back and Forward rely on it). `moved` is sent even when nothing
+     * could be scrolled, so the app never waits for one.
+     */
+    const reportMoved = () => post({ type: 'moved' });
+
     const scrollTo = (position) => {
-        if (!position || !Number.isSafeInteger(position.line) || !Number.isFinite(position.offset)) return;
+        if (!position || !Number.isSafeInteger(position.line) || !Number.isFinite(position.offset)) {
+            reportMoved();
+            return;
+        }
         const element = elementForLine(position.line);
         if (element) placeAt(element, position.offset);
         rememberWhileThemeLoads({
             element, line: element ? lineOf(element) : position.line, offset: position.offset,
         });
         reportScroll();
+        reportMoved();
     };
 
     /**
@@ -570,7 +582,10 @@
      * the app's current heading (which Next and Previous Heading start from) would be stale.
      */
     const scrollToHeading = (index) => {
-        if (!Number.isSafeInteger(index)) return;
+        if (!Number.isSafeInteger(index)) {
+            reportMoved();
+            return;
+        }
         const heading = findInChunks(firstHeadings, 'data-h', index);
         if (heading) {
             heading.scrollIntoView({ block: 'start', behavior: 'instant' });
@@ -578,6 +593,19 @@
             rememberWhileThemeLoads({ heading, index });
         }
         reportScroll();
+        reportMoved();
+    };
+
+    /**
+     * Go ▸ Top and Bottom: a jump to the start or the end of the document. Not noted as a place the
+     * page put itself at, so while a theme loads the scroll event takes it as the place to keep, as
+     * it did when the app scrolled the window itself.
+     */
+    const scrollToEdge = (bottom) => {
+        const top = bottom ? document.documentElement.scrollHeight : 0;
+        window.scrollTo({ left: 0, top, behavior: 'instant' });
+        reportScroll();
+        reportMoved();
     };
 
     /**
@@ -607,6 +635,7 @@
         setChecked,
         scrollTo,
         scrollToHeading,
+        scrollToEdge,
         setTheme,
         /**
          * The app hid the link status for a reason of its own (the window stopped being key, a menu

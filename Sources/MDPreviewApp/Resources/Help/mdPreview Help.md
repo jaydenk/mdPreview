@@ -33,7 +33,7 @@ The boxes below cannot be ticked: this Help lives inside the app, and mdPreview 
 - The sidebar (View ▸ Show Sidebar, ⌃⌘S) lists the document's headings; click one to go to it. In the sidebar, typing a heading's first letters selects it.
 - Tab and Shift-Tab move between headings and boxes in the page; Option-Tab also stops at links, code blocks' Copy buttons and expandable sections.
 - The Go menu moves to the next or previous heading, and to the top or bottom. Going to a heading is always an instant jump.
-- Back and Forward (⌘[ and ⌘]) return to where you were before a jump within the document (a `#section` link, a heading picked in the sidebar, Next or Previous Heading, Top or Bottom) and go forward again. Each window keeps its own history while it is open.
+- Back and Forward (⌘[ and ⌘]) return to where you were before a jump within the document (a `#section` link, a heading picked in the sidebar, Next or Previous Heading, Top or Bottom) and go forward again. Moving through the sidebar with the arrow keys, or pressing Next or Previous Heading several times in a row, counts as one jump, so one Back returns to where you started; scrolling in between makes the next step a new jump. A jump that does not move the page (Top when already at the top) is not remembered. Each window keeps its own history while it is open.
 
 ## Finding text
 

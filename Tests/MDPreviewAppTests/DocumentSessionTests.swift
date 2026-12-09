@@ -1349,10 +1349,19 @@ private let tasksText = """
     // MARK: Back and Forward
 
     private static let threeSections = "# One\n\nText.\n\n# Two\n\nText.\n\n# Three\n\nText.\n"
+    private static let sixSections = (0..<6).map { "# Part \($0)\n\nText.\n" }.joined(separator: "\n")
 
-    /// The page reports where it now stands, as it does after any scroll.
+    /// The page reports where it now stands, as it does after any scroll (the reader's own, or
+    /// a second report of where a jump landed).
     private func report(_ harness: Harness, _ line: Int, heading: Int? = nil) {
         harness.session.handle(.scroll(position: SavedPosition(line: line, offset: 0), heading: heading))
+    }
+
+    /// The page carries out the move the app asked for: it reports where it landed, then that the
+    /// move is done, as `page.js` does after each of the app's scrolls.
+    private func land(_ harness: Harness, _ line: Int, heading: Int? = nil) {
+        report(harness, line, heading: heading)
+        harness.session.handle(.moved)
     }
 
     private func place(_ line: Int) -> RecordingPage.Event { .scroll(SavedPosition(line: line, offset: 0)) }
@@ -1365,7 +1374,7 @@ private let tasksText = """
         #expect(!harness.session.canGoBack)
 
         harness.session.scrollToHeading(1)
-        report(harness, 4, heading: 1)
+        land(harness, 4, heading: 1)
         #expect(harness.session.canGoBack)
         #expect(!harness.session.canGoForward)
 
@@ -1373,7 +1382,7 @@ private let tasksText = """
         #expect(harness.page.events.last == place(2))
         #expect(!harness.session.canGoBack)
         #expect(harness.session.canGoForward)
-        report(harness, 2, heading: 0)
+        land(harness, 2, heading: 0)
 
         harness.session.goForward()
         #expect(harness.page.events.last == place(4))
@@ -1389,21 +1398,23 @@ private let tasksText = """
         harness.open()
         report(harness, 0)
         harness.session.handleLink("#two")
-        report(harness, 4, heading: 1)
+        land(harness, 4, heading: 1)
         harness.session.scrollToEdge(bottom: true)
-        report(harness, 10, heading: 2)
+        land(harness, 10, heading: 2)
         harness.session.scrollToEdge(bottom: false)
-        report(harness, 0)
-        harness.session.scrollToHeading(2)
-        report(harness, 8, heading: 2)
+        land(harness, 0)
+        harness.session.scrollToHeading(2, as: .headingCommand)
+        land(harness, 8, heading: 2)
+        harness.session.scrollToHeading(0, as: .sidebarKeys)
+        land(harness, 1, heading: 0)
 
         let mark = harness.page.mark
-        for line in [0, 10, 4, 0] {
+        for line in [8, 0, 10, 4, 0] {
             harness.session.goBack()
-            report(harness, line)
+            land(harness, line)
         }
         #expect(!harness.session.canGoBack)
-        #expect(harness.page.events(since: mark) == [place(0), place(10), place(4), place(0)])
+        #expect(harness.page.events(since: mark) == [place(8), place(0), place(10), place(4), place(0)])
     }
 
     @Test func topAndBottomGoToThePage() throws {
@@ -1456,7 +1467,7 @@ private let tasksText = """
         #expect(harness.page.events.last == .heading(2))
         #expect(!harness.session.canGoBack)
 
-        report(harness, 8, heading: 2)
+        land(harness, 8, heading: 2)
         harness.session.scrollToAnchor("one")
         #expect(harness.session.canGoBack)
     }
@@ -1469,9 +1480,9 @@ private let tasksText = """
         harness.open()
         report(harness, 0)
         harness.session.scrollToHeading(1)
-        report(harness, 4, heading: 1)
+        land(harness, 4, heading: 1)
         harness.session.scrollToHeading(2)
-        report(harness, 8, heading: 2)
+        land(harness, 8, heading: 2)
 
         let mark = harness.page.mark
         harness.session.goBack()
@@ -1479,6 +1490,106 @@ private let tasksText = """
         harness.session.goForward()
         harness.session.goForward()
         #expect(harness.page.events(since: mark) == [place(4), place(0), place(4), place(8)])
+    }
+
+    // Without the page reporting between steps, each move starts from where the last one was going.
+
+    /// Command-Down, then Command-[ before the page has reported: Back returns to the start, and
+    /// Forward goes to the bottom.
+    @Test func aJumpThenBackThenForwardWithoutReportsReturnsToTheJumpsTarget() throws {
+        let harness = try Harness(Self.threeSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 4, heading: 1)
+        let mark = harness.page.mark
+        harness.session.scrollToEdge(bottom: true)
+        harness.session.goBack()
+        #expect(harness.session.canGoForward)
+        harness.session.goForward()
+        #expect(harness.page.events(since: mark) == [.edge(bottom: true), place(4), .edge(bottom: true)])
+        #expect(harness.session.canGoBack)
+        #expect(!harness.session.canGoForward)
+    }
+
+    @Test func twoPicksWithoutReportsThenBackLandsOnTheFirstThenTheStart() throws {
+        let harness = try Harness(Self.threeSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 0)
+        harness.session.scrollToHeading(1)
+        harness.session.scrollToHeading(2)
+        let mark = harness.page.mark
+        harness.session.goBack()
+        harness.session.goBack()
+        #expect(harness.page.events(since: mark) == [.heading(1), place(0)])
+        #expect(!harness.session.canGoBack)
+    }
+
+    @Test func aPickThenTopThenBackTwiceWithoutReports() throws {
+        let harness = try Harness(Self.threeSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 4, heading: 1)
+        harness.session.scrollToHeading(2)
+        harness.session.scrollToEdge(bottom: false)
+        let mark = harness.page.mark
+        harness.session.goBack()
+        harness.session.goBack()
+        #expect(harness.page.events(since: mark) == [.heading(2), place(4)])
+        #expect(!harness.session.canGoBack)
+        harness.session.goForward()
+        harness.session.goForward()
+        #expect(harness.page.events(since: mark).suffix(2) == [.heading(2), .edge(bottom: false)])
+    }
+
+    // Jumps that do not move, and runs of steps.
+
+    @Test func topAtTheTopLeavesNothingToGoBackTo() throws {
+        let harness = try Harness(Self.threeSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        harness.session.handle(.scroll(position: SavedPosition(line: 0, offset: -16), heading: nil))
+        harness.session.scrollToEdge(bottom: false)
+        harness.session.handle(.scroll(position: SavedPosition(line: 0, offset: -16.4), heading: nil))
+        harness.session.handle(.moved)
+        #expect(!harness.session.canGoBack)
+    }
+
+    /// Arrowing through the sidebar, or Next Heading again and again, is one step back.
+    @Test func aRunOfStepsGoesBackInOneStep() throws {
+        for kind in [JumpHistory.Kind.sidebarKeys, .headingCommand] {
+            let harness = try Harness(Self.sixSections)
+            defer { harness.cleanUp() }
+            harness.open()
+            report(harness, 0)
+            for heading in 1...5 {
+                harness.session.scrollToHeading(heading, as: kind)
+                land(harness, heading * 4, heading: heading)
+                // The scroll event's own report of the same landing.
+                report(harness, heading * 4, heading: heading)
+            }
+            harness.session.goBack()
+            #expect(harness.page.events.last == place(0), "\(kind)")
+            #expect(!harness.session.canGoBack, "\(kind)")
+        }
+    }
+
+    /// The reader's own scrolling between two steps ends the run: two entries.
+    @Test func stepScrollStepIsTwoEntries() throws {
+        let harness = try Harness(Self.sixSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 0)
+        harness.session.scrollToHeading(1, as: .headingCommand)
+        land(harness, 4, heading: 1)
+        report(harness, 6, heading: 1)
+        harness.session.scrollToHeading(2, as: .headingCommand)
+        land(harness, 8, heading: 2)
+        let mark = harness.page.mark
+        harness.session.goBack()
+        land(harness, 6, heading: 1)
+        harness.session.goBack()
+        #expect(harness.page.events(since: mark) == [place(6), place(0)])
     }
 
     /// The history belongs to the window while it is open: a stopped session has none, and the same
@@ -1489,7 +1600,7 @@ private let tasksText = """
         harness.open()
         report(harness, 0)
         harness.session.scrollToHeading(2)
-        report(harness, 8, heading: 2)
+        land(harness, 8, heading: 2)
         harness.session.stop()
         #expect(!harness.session.canGoBack)
 
@@ -1504,6 +1615,33 @@ private let tasksText = """
         #expect(page.events.contains(place(8)))
         #expect(!reopened.canGoBack)
         #expect(!reopened.canGoForward)
+    }
+
+    /// A rebuilt page's session takes the window's history over, with any run ended.
+    @Test func carriedJumpsGoBackFromTheNewSession() throws {
+        let harness = try Harness(Self.threeSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 0)
+        harness.session.scrollToHeading(2, as: .headingCommand)
+        land(harness, 8, heading: 2)
+        harness.session.stop()
+
+        let page = RecordingPage()
+        let rebuilt = DocumentSession(
+            url: harness.file, loaded: try DocumentLoader.load(harness.file), page: page, settings: harness.settings,
+            positions: harness.positions, highlights: harness.highlights, undoManager: UndoManager(),
+            environment: DocumentSession.Environment(writeClipboard: { _ in }, open: { _ in }))
+        defer { rebuilt.stop() }
+        rebuilt.carryJumps(from: harness.session)
+        rebuilt.start()
+        rebuilt.handle(.ready)
+        #expect(rebuilt.canGoBack)
+        rebuilt.scrollToHeading(1, as: .headingCommand)
+        rebuilt.handle(.scroll(position: SavedPosition(line: 4, offset: 0), heading: 1))
+        rebuilt.handle(.moved)
+        rebuilt.goBack()
+        #expect(page.events.last == place(8), "the carried run is over: the new step is its own entry")
     }
 
     // MARK: Links and copying

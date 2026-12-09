@@ -10,6 +10,9 @@ public enum PageMessage: Equatable, Sendable {
     /// The raw `href` of the link the pointer is now over (or, with the pointer on none, the link
     /// with keyboard focus), as written in the document, or nil when there is none.
     case hover(String?)
+    /// The page has carried out one of the app's scrolls (`scroll(to:)`, `scrollToHeading`,
+    /// `scrollToEdge`); the scroll report just before it is where that scroll landed.
+    case moved
 }
 
 /// The one limit on a link destination's length in the app: a destination longer than this is not

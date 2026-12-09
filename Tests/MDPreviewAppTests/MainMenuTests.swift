@@ -804,20 +804,38 @@ import WebKit
 
     /// Command-[ and Command-] reach the window controller from the focused page (whose web view
     /// answers WebKit's `goBack:` and `goForward:`, not these) and from the sidebar.
+    ///
+    /// The chain is walked here as AppKit walks it for a menu item with no target: from the key
+    /// window's first responder along `nextResponder`, taking the first responder that responds to the
+    /// action or offers a `supplementalTarget(forAction:sender:)` (`NSResponder.h`).
+    /// `NSApp.target(forAction:to:from:)` (pre-flight ruling 2) cannot be used for it in a test: with
+    /// a nil target it starts from the key window, and no test window is ever key; with the web view
+    /// as the target it returns the web view itself without searching (seen when this test was first
+    /// written that way).
     @Test func backAndForwardReachTheWindowControllerFromThePageAndTheSidebar() throws {
         let fixture = try WindowFixture()
         defer { fixture.cleanUp() }
         let controller = try fixture.makeController()
         defer { controller.stop() }
         let table = try #require((controller.sidebar.view as? NSScrollView)?.documentView)
+        func answering(_ action: Selector, from start: NSResponder) -> AnyObject? {
+            for responder in sequence(first: start, next: \.nextResponder) {
+                if responder.responds(to: action) { return responder }
+                if let supplemental = responder.supplementalTarget(forAction: action, sender: nil) {
+                    return supplemental as AnyObject
+                }
+            }
+            return nil
+        }
         for action in [#selector(DocumentWindowController.goBackInDocument(_:)),
                        #selector(DocumentWindowController.goForwardInDocument(_:))]
         {
             for start in [controller.page.webView as NSResponder, table] {
-                let answering = sequence(first: start, next: \.nextResponder).first { $0.responds(to: action) }
-                #expect(answering === controller, "\(action) from \(type(of: start))")
+                #expect(answering(action, from: start) === controller, "\(action) from \(type(of: start))")
             }
         }
+        // WebKit's own actions stop at the web view, which is why the menu does not use them.
+        #expect(answering(#selector(WKWebView.goBack(_:)), from: controller.page.webView) === controller.page.webView)
     }
 
     /// Picking a heading in the sidebar, then Back, puts the real page back where it was; Forward
@@ -867,6 +885,51 @@ import WebKit
         #expect(controller.validateMenuItem(Self.backItem))
         controller.goBackInDocument(nil)
         #expect(await eventually { controller.session.currentHeading == 0 })
+    }
+
+    /// Next Heading pressed five times, or the sidebar's selection moved by five rows with the
+    /// keyboard, then Back: the real page returns to where it was before the first step, at once.
+    @Test func aRunOfStepsGoesBackInOneStepOnTheRealPage() async throws {
+        let fixture = try WindowFixture(Self.sections)
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        #expect(await eventually { controller.session.currentHeading == 0 })
+        for heading in 1...5 {
+            controller.nextHeading(nil)
+            #expect(await eventually { controller.session.currentHeading == heading })
+        }
+        controller.goBackInDocument(nil)
+        #expect(await eventually { controller.session.currentHeading == 0 })
+        #expect(!controller.validateMenuItem(Self.backItem))
+
+        for heading in 1...5 {
+            controller.headingPicked(heading, byClick: false)
+            #expect(await eventually { controller.session.currentHeading == heading })
+        }
+        controller.goBackInDocument(nil)
+        #expect(await eventually { controller.session.currentHeading == 0 })
+        #expect(!controller.validateMenuItem(Self.backItem))
+    }
+
+    /// Top at the top of the real page moves nothing, so there is nothing to go back to.
+    @Test func topAtTheTopLeavesNoEntryOnTheRealPage() async throws {
+        let fixture = try WindowFixture(Self.sections)
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        #expect(await eventually { controller.session.currentHeading == 0 })
+        var moves = 0
+        let forward = controller.page.onMessage
+        controller.page.onMessage = { message in
+            forward?(message)
+            if message == .moved { moves += 1 }
+        }
+        controller.scrollToTop(nil)
+        #expect(await eventually { moves == 1 })
+        #expect(!controller.validateMenuItem(Self.backItem))
     }
 
     /// A page rebuilt after its web content process ended is the same document in the same window,
