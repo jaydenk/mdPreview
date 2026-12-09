@@ -275,6 +275,9 @@ import os
         case .loadRemoteImages:
             remoteImagesAllowedHere = true
             refreshPage()
+        case .hover:
+            // The window shows the link's destination (`LinkStatus`); the document is not involved.
+            break
         }
     }
 

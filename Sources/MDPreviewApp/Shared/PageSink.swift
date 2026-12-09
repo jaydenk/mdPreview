@@ -7,6 +7,9 @@ public enum PageMessage: Equatable, Sendable {
     case copy(String)
     case scroll(position: SavedPosition, heading: Int?)
     case loadRemoteImages
+    /// The raw `href` of the link the pointer is now over, as written in the document, or nil when it
+    /// is over none (or the href is too long to show).
+    case hover(String?)
 }
 
 @MainActor public protocol PageSink: AnyObject {

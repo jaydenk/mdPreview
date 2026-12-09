@@ -192,6 +192,7 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] With VoiceOver on and remote images off, open `images.md` → VoiceOver reads the bar's sentence ("This document has 1 remote image…") **exactly once** as it appears, and the rotor lists a region named "Remote images" holding the Load Remote Images button (read as "Load Remote Images").
 - [ ] With the bar showing, add a second remote image to `images.md` in another editor and save → VoiceOver reads the new sentence ("This document has 2 remote images…") exactly once. Save the file again without changing the images → nothing is read.
 - [ ] Tick a box in a read-only file, so a notice shows, and tick again while it is still showing → VoiceOver reads each notice exactly once (the second one replacing the first), never twice.
+- [ ] With VoiceOver on, move the pointer over several links → VoiceOver does not read the link status box as the pointer moves, and moving the VoiceOver cursor never lands on it.
 
 ## Accessibility settings
 
@@ -230,6 +231,15 @@ printf '# Edited elsewhere\n\n- [ ] one\n- [ ] two\n- [ ] three\n' > live.md
 - [ ] Control-click a link → Open Link and Copy Link are offered; there is no Share, Open Link in New Window, Download Linked File, Reload or Inspect Element. Select some text first and Control-click it → Copy, Look Up, Translate, Speech, Share and Services are offered, and the Services items act on the selected text.
 - [ ] Control-click `[to target](other.md#target-heading)` and choose Open Link → `other.md` opens scrolled to "Target heading", as a click would. Do the same on `[a script](run-me.command)` → Finder opens with the file selected and the script does not run. Do the same on a link to `https://example.com` → it opens in your default browser.
 - [ ] Control-click `[to other](other.md)`, choose Copy Link, and paste into TextEdit → the pasted text is the file's full `file:///…/mdp-checks/other.md` address (not one starting `mdpreview-app:`), and a "Copied." notice shows. Copy Link on a `#section-3` link pastes the document's own `file:` address ending `#section-3`.
+- [ ] Hover a link → its address shows at the bottom-left; move away → it goes.
+- [ ] Hover `[to target](other.md#target-heading)`, `[a script](run-me.command)` and `[to a heading](#section-3)` in turn → the box shows the full path of `other.md` (starting `~/Desktop/mdp-checks/`) with `#target-heading`, then `Reveal in Finder: ~/Desktop/mdp-checks/run-me.command`, then `#section-3`; never an address starting `mdpreview-app:`.
+- [ ] Add `[spoof](https://apple.com@example.com/)`, `[idn](https://аpple.com/)` (the first letter is Cyrillic) and `[rlo](https://example.com/&#x202E;fdp.exe)` and hover each → `https://example.com/`, then `https://xn--pple-43d.com/`, then `https://example.com/%E2%80%AEfdp.exe`, each in order, left to right, with nothing reversed.
+- [ ] Add a link to `https://example.com/` followed by a 500-character path and hover it, with the window narrow → the box is at most two thirds of the page's width, begins `https://example.com/` and ends with the end of the path, with `…` between; the text never wraps.
+- [ ] Hover a link near the bottom-left corner of the page so the pointer is where the box would be → the box shows at the bottom-right instead; move the pointer onto the box → it moves to the other corner. Clicking where the box is clicks the page beneath it.
+- [ ] Hover a link, then scroll with the trackpad, press Command-Tab to another app, or Control-click to open the context menu → the box goes each time, and comes back only when the pointer next moves onto a link. With the pointer resting on a link, nothing else changes on screen (no flicker).
+- [ ] Hover a link with the System theme in Light, then in Dark, then with the High Contrast theme, and with Increase Contrast on → the box matches the window's appearance each time, its text is easy to read, and with Increase Contrast it has a visible border.
+- [ ] Pinch to magnify the page and hover a link → the box is the same size as before, in the same corner. Search for text that is in a link's address (but not in its words) with the Find field → no match is found and the count beside the field does not count the box.
+- [ ] Hover a link, then print or export as PDF → the box is not in the printed or exported page.
 
 ## Printing, export and the editor
 

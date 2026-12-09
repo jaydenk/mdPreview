@@ -234,6 +234,10 @@ final class PageInputs: Sendable {
     private func attach(page: DocumentPage, session: DocumentSession) {
         page.onMessage = { [weak self, weak page] message in
             guard let self, let page, page === self.page else { return }
+            if case .hover(let href) = message {
+                self.showLinkStatus(for: href)
+                return
+            }
             self.session.handle(message)
             // A tick, a scroll or a remote-image allowance may have changed what the server allows.
             self.syncInputs()
@@ -259,6 +263,7 @@ final class PageInputs: Sendable {
         // what the search matches.
         page.onApply = { [weak self, weak page] in
             guard let self, let page, page === self.page else { return }
+            self.linkStatus.hide()
             self.updateMatchCount()
         }
         session.onChange = { [weak self, weak session] in
@@ -324,6 +329,7 @@ final class PageInputs: Sendable {
 
     private func retirePage() {
         stopCounting()
+        linkStatus.hide()
         remoteImagesAllowedHere = session.allowsRemoteImages && !services.settings.alwaysLoadRemoteImages
         session.onChange = nil
         session.stop()
@@ -379,6 +385,7 @@ final class PageInputs: Sendable {
         isStopped = true
         holdsFrameAutosave = false
         stopCounting()
+        linkStatus.hide()
         session.stop()
         page.onMessage = nil
         page.onLink = nil
@@ -444,6 +451,22 @@ final class PageInputs: Sendable {
     func windowDidBecomeKey(_ notification: Notification) {
         applyAppearance()
         takeFindPasteboard()
+    }
+
+    /// The link status belongs to the pointer in the key window; it goes when the window stops being key.
+    func windowDidResignKey(_ notification: Notification) {
+        linkStatus.hide()
+    }
+
+    // MARK: - Link status
+
+    /// The overlay showing where the link under the pointer goes (`LinkStatusOverlay`).
+    var linkStatus: LinkStatusOverlay { content.linkStatus }
+
+    /// Shows what following `href` (raw, from the page) would do, worded by `LinkStatus` against
+    /// this document; hides the status for nil.
+    private func showLinkStatus(for href: String?) {
+        linkStatus.show(href.flatMap { LinkStatus.display(for: $0, document: session.url, home: NSHomeDirectory()) })
     }
 
     func headingPicked(_ index: Int, byClick: Bool) {
@@ -990,19 +1013,35 @@ extension DocumentWindowController {
     }
 }
 
-/// Holds the web view below the toolbar, so a rebuilt page can replace it in place.
+/// Holds the web view below the toolbar, so a rebuilt page can replace it in place, and the link
+/// status overlay above it.
 @MainActor final class PageContainerViewController: NSViewController {
+    /// Stays in the container whatever it shows, always in front.
+    let linkStatus = LinkStatusOverlay()
+
     override func loadView() {
         view = NSView()
+        linkStatus.attach(to: view)
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        linkStatus.maximumWidth = view.bounds.width * 2 / 3
     }
 
     private var onRetry: (() -> Void)?
 
+    /// Everything shown but the link status.
+    private func removeContent() {
+        view.subviews.filter { $0 !== linkStatus }.forEach { $0.removeFromSuperview() }
+    }
+
     func show(_ webView: WKWebView) {
         onRetry = nil
-        view.subviews.forEach { $0.removeFromSuperview() }
+        removeContent()
+        linkStatus.hide()
         webView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(webView)
+        view.addSubview(webView, positioned: .below, relativeTo: linkStatus)
         NSLayoutConstraint.activate([
             webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -1014,7 +1053,8 @@ extension DocumentWindowController {
     /// Shows that the page could not be displayed, with a button that calls `onRetry`.
     func showFailure(onRetry: @escaping () -> Void) {
         self.onRetry = onRetry
-        view.subviews.forEach { $0.removeFromSuperview() }
+        removeContent()
+        linkStatus.hide()
         let label = NSTextField(labelWithString: "This document could not be displayed.")
         label.font = .preferredFont(forTextStyle: .title3)
         label.textColor = .secondaryLabelColor
@@ -1026,7 +1066,7 @@ extension DocumentWindowController {
         stack.alignment = .centerX
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+        view.addSubview(stack, positioned: .below, relativeTo: linkStatus)
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),

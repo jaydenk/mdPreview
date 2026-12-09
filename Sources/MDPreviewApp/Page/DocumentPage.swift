@@ -7,6 +7,8 @@ import os
 extension PageMessage {
     /// The largest index or line a message may carry. No document comes near it; anything larger is malformed.
     private static let maximumIndex = Double(Int32.max)
+    /// The longest `href` a hover report may carry, in UTF-16 units (as JavaScript counts).
+    static let maximumHoverLength = 4_096
 
     /// Decodes a body posted by the page's script: a dictionary with a string `type`. Returns nil
     /// for anything malformed or unknown.
@@ -33,6 +35,17 @@ extension PageMessage {
             self = .scroll(position: SavedPosition(line: line, offset: offset), heading: heading)
         case "loadRemoteImages":
             self = .loadRemoteImages
+        case "hover":
+            // null when the pointer left a link. An href too long to show hides the status rather
+            // than being dropped, which would leave the previous link's status showing.
+            switch fields["href"] {
+            case is NSNull:
+                self = .hover(nil)
+            case let href as String:
+                self = .hover(href.utf16.count <= Self.maximumHoverLength ? href : nil)
+            default:
+                return nil
+            }
         default:
             return nil
         }
@@ -57,9 +70,10 @@ extension PageMessage {
 ///
 /// The page is the fixed shell served by `ResourceServer`. Swift changes it only through the
 /// functions of `window.mdp`, called with arguments rather than script text, and queued until the
-/// script reports `ready`. The page sends back the messages `PageMessage` describes, plus the raw
-/// `href` of a clicked link, which goes to `onLink`, and of the link under a secondary click, which
-/// the context menu's Open Link and Copy Link act on. Nothing else may load: the shell is loaded
+/// script reports `ready`. The page sends back the messages `PageMessage` describes (among them the
+/// raw `href` of the link under the pointer, for the window's link status), plus the raw `href` of a
+/// clicked link, which goes to `onLink`, and of the link under a secondary click, which the context
+/// menu's Open Link and Copy Link act on. Nothing else may load: the shell is loaded
 /// once and every other navigation is cancelled.
 @MainActor
 public final class DocumentPage: NSObject, PageSink {

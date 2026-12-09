@@ -35,6 +35,20 @@ import Testing
         #expect(PageMessage(body: ["type": "loadRemoteImages"]) == .loadRemoteImages)
     }
 
+    /// The raw href of the link under the pointer, or null when it left one. An href longer than
+    /// 4,096 UTF-16 units is not shown at all: it decodes as `.hover(nil)`, which hides the status,
+    /// rather than as a malformed message, which would leave the previous link's status showing.
+    @Test func hoverMessageDecodes() {
+        #expect(PageMessage(body: ["type": "hover", "href": "x"]) == .hover("x"))
+        #expect(PageMessage(body: ["type": "hover", "href": NSNull()]) == .hover(nil))
+        #expect(PageMessage(body: ["type": "hover", "href": ""]) == .hover(""))
+        let limit = String(repeating: "a", count: 4_096)
+        #expect(PageMessage(body: ["type": "hover", "href": limit]) == .hover(limit))
+        #expect(PageMessage(body: ["type": "hover", "href": String(repeating: "a", count: 5_000)]) == .hover(nil))
+        // Counted in UTF-16 units: 2,049 emoji are 4,098 units.
+        #expect(PageMessage(body: ["type": "hover", "href": String(repeating: "😀", count: 2_049)]) == .hover(nil))
+    }
+
     // MARK: Malformed bodies
 
     /// Built on each use: `Any` is not `Sendable`, so these cannot be test arguments or a stored static.
@@ -72,6 +86,11 @@ import Testing
         // copy: missing or not a string.
         ["type": "copy"] as Any,
         ["type": "copy", "text": 5] as Any,
+        // hover: no href, or one that is neither a string nor null.
+        ["type": "hover"] as Any,
+        ["type": "hover", "href": 5] as Any,
+        ["type": "hover", "href": true] as Any,
+        ["type": "hover", "href": ["x"]] as Any,
         // scroll: missing or bad line, bad offset, bad heading.
         ["type": "scroll", "offset": 0] as Any,
         ["type": "scroll", "line": 1] as Any,

@@ -284,6 +284,7 @@
     // theme loads is the reader moving on: that becomes the place to show once it has loaded.
     window.addEventListener('scroll', () => {
         adoptReadersScroll();
+        forgetHover();
         reportScroll();
     }, { passive: true });
 
@@ -424,6 +425,36 @@
 
     remoteButton.addEventListener('click', () => post({ type: 'loadRemoteImages' }));
 
+    // ---------- The link under the pointer ----------
+
+    /**
+     * The link in the document the pointer is over, as last reported. Each change is reported with
+     * the link's raw href (or null for none), as a click is, so the app words it under its own link
+     * rules; WebKit's resolved address would name the shell. `mouseover` and `mouseout` fire only
+     * when the pointer crosses an element's edge, so a still pointer, or one moving within a link,
+     * costs nothing, and only a change of link is sent.
+     */
+    let hoveredLink = null;
+
+    const linkAt = (node) => {
+        const link = node instanceof Element ? node.closest('a[href]') : null;
+        return link && docElement.contains(link) ? link : null;
+    };
+
+    const hover = (link) => {
+        if (link === hoveredLink) return;
+        hoveredLink = link;
+        post({ type: 'hover', href: link ? link.getAttribute('href') : null });
+    };
+
+    /** Scrolling and new content take the status away, until the pointer next enters a link. */
+    const forgetHover = () => hover(null);
+
+    docElement.addEventListener('mouseover', (event) => hover(linkAt(event.target)));
+    // Leaving for somewhere outside the document (the app's bar, the page's margin, outside the
+    // view) brings no `mouseover` from the document, so leaving is reported here.
+    docElement.addEventListener('mouseout', (event) => hover(linkAt(event.relatedTarget)));
+
     // ---------- The app's functions ----------
 
     /** An array of `length` non-negative integers, each at least the one before. */
@@ -472,6 +503,7 @@
         firstTasks = patch.firstTasks.slice();
         firstHeadings = patch.firstHeadings.slice();
         headingElements = Array.from(docElement.querySelectorAll('[data-h]'));
+        forgetHover();
 
         notePlaced();
         if (anchor) {
