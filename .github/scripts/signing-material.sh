@@ -22,6 +22,14 @@
 # The runner is single-use and GitHub masks the values in its log. Nothing decoded is written to standard output, and
 # commands are never traced.
 # Also reads KEYCHAIN_PATH (the temporary keychain's file) and RUNNER_TEMP. Runs under macOS's bash 3.2.
+#
+# Sparkle's update key (SPARKLE_ED_PRIVATE_KEY) is not put in this keychain: that route does not hold. Sparkle 2.10.1's
+# sign_update finds a keychain key only as a generic password with service "https://sparkle-project.org", account
+# "ed25519" and the protocol attribute kSecAttrProtocolSSH (sign_update/main.swift, findKeysInKeychain, matching what
+# generate_keys/main.swift writes), and `security add-generic-password` has no option to set a protocol (its -h lists
+# -a -c -C -D -G -j -l -s -w -X -A -T -U only), so no item it makes would ever match. Instead Scripts/release.sh gives
+# the key to `sign_update --ed-key-file -` on standard input, which Sparkle's documentation names for CI; it is never an
+# argument and never a file.
 set -euo pipefail
 
 TEAM="X72LEXP4DY"

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Writes the Homebrew tap's three files for a release: Formula/mdpreview.rb (the terminal tool, ready-built, with its
-# manual and shell completions from 0.2.0), Casks/mdpreview-app.rb (the Mac app) and README.md (kept in
+# manual and shell completions from 0.2.0), Casks/mdpreview-app.rb (the Mac app, updating itself from 0.2.0) and README.md (kept in
 # Packaging/homebrew/README.md). The version and both checksums come from the release; the checksums are the 64 hex
 # digits in the release's .sha256 files.
 # Usage: Scripts/tap-files.sh <version> <dmg-sha256> <tool-sha256> <out-dir>
@@ -63,6 +63,12 @@ if ships_from 0.2.0; then
     fish_completion.install "completions/mdpreview.fish"'
 fi
 
+# The app updates itself with Sparkle from 0.2.0 (mdPreview ▸ Check for Updates…), which the Cask Cookbook asks a cask to
+# state with auto_updates true; brew upgrade then leaves the app to it unless --greedy is given.
+auto_updates_line=""
+if ships_from 0.2.0; then auto_updates_line='
+  auto_updates true'; fi
+
 echo "writing the Homebrew formula and cask for $version into $out" >&2
 mkdir -p "$out/Formula" "$out/Casks"
 
@@ -104,7 +110,7 @@ cask "mdpreview-app" do
     url :url
     strategy :github_latest
   end
-
+$auto_updates_line
   depends_on arch: :arm64
   depends_on macos: :golden_gate
 

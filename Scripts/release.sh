@@ -3,8 +3,14 @@
 # file is functions until its last line, so Scripts/test-release.sh can source it. Everything it prints goes to standard
 # error. The workflow runs it on a tag, and it runs the same way at a desk.
 #
-# It takes no secret: the Developer ID identity is found in the keychain search list, and the notary service is reached
-# through a notarytool keychain profile, never raw credentials.
+# The Developer ID identity is found in the keychain search list, and the notary service is reached through a notarytool
+# keychain profile, never raw credentials. The one secret it may take is Sparkle's update key, from the environment:
+#   SPARKLE_ED_PRIVATE_KEY  Sparkle's EdDSA private key (what `generate_keys -x` exports), which signs the DMG and the
+#                        appcast for Check for Updates…. Read once and taken out of the environment, so nothing this
+#                        runs inherits it, and given to sign_update only on its standard input (--ed-key-file -), never
+#                        as an argument or a file. Required on CI; at a desk, without it, sign_update uses the key in the
+#                        login keychain (where generate_keys keeps it). The run is refused before anything is built
+#                        unless App/Info.plist holds a well-formed SUPublicEDKey (docs/releasing.md says how).
 #   TAG_VERSION          when set (0.1.0 form), the run is refused unless it equals the version in App/project.yml,
 #                        and CHANGELOG.md's heading for it must carry the release date (## [0.1.0] - 2026-12-06)
 #   RELEASE_SKIP_NOTARY  1 skips notarisation, for trying the build without uploading anything. Refused when CI or
@@ -16,6 +22,8 @@
 #   mdPreview-<version>.dmg                      the notarised, stapled disk image holding the app
 #   mdpreview-<version>-macos-arm64.tar.gz       the notarised terminal tool, its licence, notices, man page and completions
 #   a .sha256 file beside each, and notes.md     the release notes: the changelog section, checksums, Homebrew commands
+#   appcast.xml                                  Sparkle's feed for this release, signed: the DMG's versioned download
+#                                                address, length and EdDSA signature, and the changelog section
 # and, from the work on the way:
 #   export/mdPreview.app, tool/mdpreview         both tools, signed with Developer ID (the app stapled)
 #   signing-report.txt                           the output of every check, which must all pass
@@ -67,6 +75,17 @@ TICKET_POLL_SECONDS=15
 notary_auth=()
 SKIP_NOTARY=0
 
+# Where a published release's files are (the Homebrew cask uses the same folder). The appcast's enclosure names the DMG
+# there, under its version's tag; the address answers only once the owner publishes the draft, which is also when the
+# appcast first becomes "latest" (the feed's address, SUFeedURL in App/Info.plist).
+DOWNLOAD_BASE="https://github.com/jaydenk/mdPreview/releases/download"
+# Sparkle's tools (sign_update) come with the Sparkle package the archive resolves (App/project.yml pins 2.10.1, and
+# SwiftPM checks the download against the checksum in Sparkle's Package.swift), so they are the same version as the
+# framework in the app. Set once the archive has run.
+SPARKLE_BIN=""
+# The update key, captured from SPARKLE_ED_PRIVATE_KEY by capture_update_key; empty at a desk using the login keychain.
+UPDATE_KEY=""
+
 step() { printf '\n==> %s\n' "$1"; }
 # Messages go to standard error, also from inside a command substitution, which would otherwise swallow them.
 die() { echo "error: $*" >&2; exit 1; }
@@ -109,6 +128,41 @@ refuse_unless_tag_matches() {
   local version="$1"
   if [[ -n "${TAG_VERSION:-}" && "$TAG_VERSION" != "$version" ]]; then
     die "the tag says $TAG_VERSION but the version in App/project.yml is $version"
+  fi
+}
+
+# capture_update_key: keeps SPARKLE_ED_PRIVATE_KEY in a shell variable of this script's own (not exported) and takes it
+# out of the environment, so no command run after this (xcodebuild, codesign, notarytool) inherits it.
+capture_update_key() {
+  UPDATE_KEY="${SPARKLE_ED_PRIVATE_KEY:-}"; unset SPARKLE_ED_PRIVATE_KEY
+}
+
+# UPDATE_KEY_STEP: where docs/releasing.md tells the owner how to make the key pair and set both halves.
+UPDATE_KEY_STEP="docs/releasing.md, \"Sparkle's update key (once)\""
+
+# is_public_key <text>: 32 bytes in base64, 44 characters (what generate_keys prints for SUPublicEDKey).
+is_public_key() {
+  [[ "$1" =~ ^[A-Za-z0-9+/]{43}=$ ]] && (( $(printf '%s' "$1" | base64 --decode 2>/dev/null | wc -c) == 32 ))
+}
+
+# refuse_unless_update_key: a release must be able to sign its update for Sparkle, and the app must carry the public
+# key that checks it, or no copy of it could ever be updated safely. Refuses (naming the step in docs/releasing.md)
+# unless App/Info.plist's SUPublicEDKey is a well-formed key (the placeholder the repository holds until the owner adds
+# the key is not), and unless the private key is there: UPDATE_KEY, which must decode to a key (32 bytes for a key
+# generate_keys makes, 96 for its older format), or, at a desk only, the login keychain. Never prints the secret.
+refuse_unless_update_key() {
+  local public bytes
+  public=$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" App/Info.plist 2>/dev/null || true)
+  is_public_key "$public" \
+    || die "App/Info.plist has no Sparkle public key (SUPublicEDKey is missing or the placeholder); add it as $UPDATE_KEY_STEP says"
+  if [[ -n "$UPDATE_KEY" ]]; then
+    bytes=$(printf '%s' "$UPDATE_KEY" | base64 --decode 2>/dev/null | wc -c | tr -d ' ')
+    [[ "$bytes" == 32 || "$bytes" == 96 ]] \
+      || die "SPARKLE_ED_PRIVATE_KEY isn't a Sparkle private key (base64 of 32 bytes, as generate_keys -x writes); see $UPDATE_KEY_STEP"
+  elif [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
+    die "the secret SPARKLE_ED_PRIVATE_KEY is missing in the release environment; set it as $UPDATE_KEY_STEP says"
+  else
+    echo "SPARKLE_ED_PRIVATE_KEY is not set: sign_update will use the update key in the login keychain"
   fi
 }
 
@@ -382,6 +436,47 @@ app_holds_resource() {
   echo "$file is present ($(wc -c <"$file" | tr -d ' ') bytes)"
 }
 
+# sparkle_code <Sparkle.framework>: every Mach-O file inside the framework, one per line, each once (find does not follow
+# the framework's symbolic links): its library, Autoupdate, Updater.app's executable and the two XPC services'.
+sparkle_code() {
+  local file
+  find "$1" -type f | LC_ALL=C sort | while IFS= read -r file; do
+    if file -b "$file" | grep -q '^Mach-O'; then echo "$file"; fi
+  done
+}
+
+# sparkle_part_verifies <path>: codesign's strict verification of one nested part (not --deep: each part is checked on
+# its own, as Sparkle's documentation signs them one by one).
+sparkle_part_verifies() { codesign --verify --strict --verbose=2 "$1"; }
+
+# sparkle_entitlements <path>: the part's entitlements as codesign shows them, for the report. Sparkle's Downloader
+# service may carry entitlements of its own (Sparkle's sandboxing guide), so these are recorded, never refused.
+sparkle_entitlements() { codesign -d --entitlements - --xml "$1" 2>&1 || true; }
+
+# check_sparkle <Sparkle.framework>: Sparkle's nested parts as the export left them. Sparkle's documentation (Sandboxing,
+# "Code Signing") has archive and export re-sign them: Installer.xpc, Downloader.xpc, Autoupdate, Updater.app, then the
+# framework, each with the Developer ID and the hardened runtime, never with --deep. Each part, and every Mach-O file in
+# the framework, must verify and be signed by the team with the runtime and a secure timestamp, or notarisation and
+# Gatekeeper would refuse the app; the XPC services' entitlements go into the report.
+check_sparkle() {
+  local framework="$1" part name code
+  [[ -d "$framework" ]] || die "the app holds no Sparkle.framework ($framework)"
+  for part in Versions/B/XPCServices/Installer.xpc Versions/B/XPCServices/Downloader.xpc Versions/B/Autoupdate \
+    Versions/B/Updater.app .; do
+    name="Sparkle.framework${part#.}"; name="${name/\/Versions\/B\///}"
+    [[ -e "$framework/$part" ]] || die "$name is missing from the app"
+    report "$name: signature verifies (strict)" sparkle_part_verifies "$framework/$part" || die "$name's signature doesn't verify"
+  done
+  for part in Installer.xpc Downloader.xpc; do
+    report "Sparkle.framework/XPCServices/$part: entitlements (recorded, not a check)" sparkle_entitlements "$framework/Versions/B/XPCServices/$part" || true
+  done
+  while IFS= read -r code; do
+    name="Sparkle.framework${code#"$framework"}"
+    report "$name: signed by Developer ID Application, team $TEAM" signed_by_team "$code" || die "$name isn't signed by a Developer ID Application identity for $TEAM"
+    report "$name: hardened runtime and secure timestamp" has_runtime_and_timestamp "$code" || die "$name lacks the hardened runtime or a secure timestamp"
+  done < <(sparkle_code "$framework")
+}
+
 # check_signed_tools <version>: every check on both tools, each through report; stops at the first failure, but only
 # after printing it, so the report shows which.
 check_signed_tools() {
@@ -394,6 +489,7 @@ check_signed_tools() {
     report "$name: hardened runtime and secure timestamp" has_runtime_and_timestamp "$path" || die "$name lacks the hardened runtime or a secure timestamp"
     report "$name: no entitlements" has_no_entitlements "$path" || die "$name carries entitlements"
   done
+  check_sparkle "$APP/Contents/Frameworks/Sparkle.framework"
   report "mdPreview.app: identifier $APP_IDENTIFIER" has_identifier "$APP" "$APP_IDENTIFIER" || die "the app's signing identifier isn't $APP_IDENTIFIER"
   report "mdpreview: identifier $TOOL_IDENTIFIER" has_identifier "$TOOL" "$TOOL_IDENTIFIER" || die "the tool's signing identifier isn't $TOOL_IDENTIFIER"
   report "mdPreview.app: arm64 only" is_arm64_only "$APP/Contents/MacOS/mdPreview" || die "the app's executable isn't arm64 only"
@@ -909,6 +1005,55 @@ package_tool() {
   make_tool_archive "$TOOL" LICENSE THIRD-PARTY-NOTICES.md Packaging "$archive" "$(git log -1 --format=%ct)"
 }
 
+# ---- Sparkle: the update's signature and the appcast ----
+
+# ed_sign <sign_update arguments…>: Sparkle's sign_update with the update key: UPDATE_KEY on its standard input
+# (--ed-key-file -, which Sparkle's documentation gives for CI; printf is a shell builtin, so the key is in no process's
+# argument list), or at a desk without it, the key in the login keychain. Local and quick: no network, and on CI no
+# keychain to wait on.
+ed_sign() {
+  [[ -x "$SPARKLE_BIN/sign_update" ]] || { echo "error: Sparkle's sign_update isn't at $SPARKLE_BIN/sign_update" >&2; return 1; }
+  if [[ -n "$UPDATE_KEY" ]]; then
+    printf '%s\n' "$UPDATE_KEY" | "$SPARKLE_BIN/sign_update" --ed-key-file - "$@"
+  else
+    "$SPARKLE_BIN/sign_update" "$@"
+  fi
+}
+
+# ed25519_verifies <public-key> <signature> <file>: the signature verifies with that public key (Scripts/ed25519-verify.swift,
+# CryptoKit). sign_update can only check against the private key's own public key, so this is what proves the update is
+# signed with the key the app carries, as every installed copy will check it.
+ed25519_verifies() { xcrun swift "$SCRIPTS_DIR/ed25519-verify.swift" "$@"; }
+
+# sign_update_feed <version> <dmg> <appcast>: signs the stapled DMG for Sparkle and writes the appcast for it, then signs
+# the appcast (the app requires a signed feed) and checks both: the DMG's signature against the SUPublicEDKey of the
+# app being released, the appcast's with sign_update --verify, and the appcast with xmllint. The enclosure is the DMG's
+# address once the release is published; the length and signature are the stapled DMG's, so it must not change after.
+sign_update_feed() {
+  local version="$1" dmg="$2" appcast="$3" build minimum public signature length url notes
+  step "Sign the update and write the appcast (Sparkle)"
+  SPARKLE_BIN="$OUT/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin"
+  build=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist")
+  minimum=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$APP/Contents/Info.plist")
+  public=$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" "$APP/Contents/Info.plist" 2>/dev/null || true)
+  is_public_key "$public" || die "the built app carries no well-formed SUPublicEDKey"
+  signature=$(ed_sign -p "$dmg") || die "sign_update couldn't sign $(basename "$dmg")"
+  report "DMG: Sparkle signature verifies with the app's SUPublicEDKey" ed25519_verifies "$public" "$signature" "$dmg" \
+    || die "the update key that signed the DMG isn't the one App/Info.plist's SUPublicEDKey names; see $UPDATE_KEY_STEP"
+  length=$(stat -f %z "$dmg")
+  url="$DOWNLOAD_BASE/v$version/mdPreview-$version.dmg"
+  notes="$OUT/appcast-notes.md"
+  "$SCRIPTS_DIR/changelog-section.sh" "$version" >"$notes"
+  "$SCRIPTS_DIR/appcast.sh" "$version" "$build" "$url" "$length" "$signature" "$minimum" "$notes" >"$appcast" \
+    || die "appcast.sh couldn't write the appcast"
+  rm -f "$notes"
+  ed_sign "$appcast" >/dev/null || die "sign_update couldn't sign the appcast"
+  report "appcast: signature verifies (sign_update --verify)" ed_sign --verify "$appcast" || die "the appcast's signature doesn't verify"
+  report "appcast: well-formed XML" xmllint --noout "$appcast" || die "the appcast isn't well-formed XML"
+  report "appcast: offers $version (build $build) at $url" grep -F "url=\"$url\" length=\"$length\"" "$appcast" \
+    || die "the appcast doesn't name the DMG's address and length"
+}
+
 # publish_artefacts <work folder> <out folder>: moves the finished files into place, the last act of a release. Every file
 # is built and checked in the work folder under its final name, so a release that stops part-way leaves no file with a
 # release name in the out folder.
@@ -924,6 +1069,7 @@ main() {
   exec 3>&1 1>&2
   trap cleanup EXIT
   trap 'echo "error: interrupted"; exit 130' INT TERM
+  capture_update_key
 
   NOTARY_PROFILE="${NOTARY_PROFILE:-mdpreview-notary}"
   notary_auth=(--keychain-profile "$NOTARY_PROFILE")
@@ -935,6 +1081,7 @@ main() {
   local version identity suffix="" dmg archive
   version=$(Scripts/version.sh)
   refuse_unless_tag_matches "$version"
+  refuse_unless_update_key
   if [[ -n "${TAG_VERSION:-}" ]]; then
     Scripts/changelog-section.sh "$version" --require-date >/dev/null
   else
@@ -967,6 +1114,7 @@ main() {
   if (( SKIP_NOTARY == 0 )); then notarise_app; fi
   package_dmg "$dmg" "$identity"
   package_tool "$archive"
+  sign_update_feed "$version" "$dmg" "$OUT/work/appcast$suffix.xml"
 
   step "Checksums and release notes"
   write_checksum "$dmg"
@@ -979,7 +1127,7 @@ main() {
   dmg="$OUT/$(basename "$dmg")"
   archive="$OUT/$(basename "$archive")"
   echo
-  echo "Released $version: $dmg and $archive, with checksums and $OUT/notes$suffix.md (report: $REPORT)"
+  echo "Released $version: $dmg and $archive, with checksums, $OUT/notes$suffix.md and $OUT/appcast$suffix.xml (report: $REPORT)"
   echo "$PWD/$dmg" >&3
   echo "$PWD/$archive" >&3
 }
