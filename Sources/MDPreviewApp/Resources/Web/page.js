@@ -215,14 +215,20 @@
      * scrolling up from where the page was placed cannot do, so it is not taken for the reader.
      * Called from the scroll event and before a patch is placed, since a patch can land between a
      * reader's scroll and its event.
+     *
+     * Returns whether the scroll is the reader's: not when the page stands where it last put itself
+     * (`placedY`), nor, while a theme loads, for that clamp. The scroll event reports by this same
+     * judgement, so what is kept and what is reported agree.
      */
     const adoptReadersScroll = () => {
-        if (!themeLoading) return;
         const y = window.scrollY;
-        if (Math.abs(y - placedY) < 1) return;
+        if (Math.abs(y - placedY) < 1) return false;
+        if (!themeLoading) return true;
         const bottom = document.documentElement.scrollHeight - window.innerHeight;
-        if (!(y < placedY && y >= bottom - 1)) intended = anchorAtTop();
+        const readers = !(y < placedY && y >= bottom - 1);
+        if (readers) intended = anchorAtTop();
         placedY = y;
+        return readers;
     };
 
     /** Remembers `place` as the one to show once the theme has loaded, if one is loading. */
@@ -271,8 +277,7 @@
     /**
      * `byPage` says whether the page made the scroll it reports (one of the app's moves, a restore, a
      * placement after a patch or a theme settling) rather than the reader. Every report but the scroll
-     * event's comes from the page's own work; the scroll event's is the page's when the page stands
-     * where it last put itself (`placedY`), and the reader's otherwise.
+     * event's comes from the page's own work; the scroll event's is judged by `adoptReadersScroll`.
      */
     const reportScroll = (byPage = true) => {
         const anchor = anchorAtTop();
@@ -290,9 +295,7 @@
     // page is not on screen and frames are not produced. A scroll the page did not make while a
     // theme loads is the reader moving on: that becomes the place to show once it has loaded.
     window.addEventListener('scroll', () => {
-        // Judged before `adoptReadersScroll`, which moves `placedY` to a reader's scroll.
-        const byPage = Math.abs(window.scrollY - placedY) < 1;
-        adoptReadersScroll();
+        const byPage = !adoptReadersScroll();
         forgetPointer();
         reportScroll(byPage);
     }, { passive: true });

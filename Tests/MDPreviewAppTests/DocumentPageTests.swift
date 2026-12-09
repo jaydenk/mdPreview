@@ -855,7 +855,10 @@ import WebKit
                 return scrollY < before && Math.abs(scrollY - bottom) < 1;
                 """)
             #expect(clamped)
-            try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
+            let report = try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
+            // Reported as the page's own scroll, by the same judgement that keeps it from the reader.
+            guard case .scroll(_, _, let byPage) = report else { Issue.record("no report"); return }
+            #expect(byPage, "the clamp is reported as the page's")
             try await h.js("""
                 document.documentElement.style.removeProperty('--mdp-font-size');
                 \(Self.keepSettled)
