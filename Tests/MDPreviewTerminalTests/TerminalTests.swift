@@ -653,7 +653,12 @@ struct TerminalTests {
         try pty.send("fg\r")
         let redrawn = try await pty.waitForOutput(containing: "READY \(size)", afterOffset: foregroundAt, timeout: timeout)
         if let limit {
-            #expect(ContinuousClock.now - sentAt < limit, "READY should follow fg within \(limit)")
+            // Timed to when the reader got `READY`, not to when this task resumed: in a parallel run
+            // a task can resume seconds after its output arrived.
+            let start = redrawn.utf8.index(redrawn.startIndex, offsetBy: foregroundAt)
+            let ready = try #require(redrawn.range(of: "READY \(size)", range: start..<redrawn.endIndex))
+            let arrived = try #require(pty.arrivalTime(ofByteAt: redrawn.utf8.distance(from: redrawn.startIndex, to: ready.upperBound) - 1))
+            #expect(arrived - sentAt < limit, "READY should follow fg within \(limit)")
         }
         #expect(occursInOrder(
             [alternateScreenOn, "READY \(size)"], in: redrawn,

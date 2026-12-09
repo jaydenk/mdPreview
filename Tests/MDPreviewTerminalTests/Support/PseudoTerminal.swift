@@ -114,6 +114,8 @@ final class PseudoTerminal: @unchecked Sendable {
 
     // Confined to `outputQueue`.
     private var output: [UInt8] = []
+    /// For each read, the output's length after it and when it was made, oldest first.
+    private var arrivals: [(end: Int, at: ContinuousClock.Instant)] = []
     /// Set when the read source was suspended at end of file. Written only on `outputQueue`,
     /// while that queue's block holds this object; read in `deinit`, which runs only after every
     /// such block has let go of it.
@@ -514,6 +516,13 @@ final class PseudoTerminal: @unchecked Sendable {
         return job
     }
 
+    /// When this helper read the output's byte at `offset` (in UTF-8 bytes) from the pty: the
+    /// moment the test process had it, however late the task waiting for it resumed. Nil if that
+    /// byte has not arrived.
+    func arrivalTime(ofByteAt offset: Int) -> ContinuousClock.Instant? {
+        outputQueue.sync { arrivals.first { $0.end > offset }?.at }
+    }
+
     /// Everything written to the pty so far.
     var outputSoFar: String {
         outputQueue.sync { String(decoding: output, as: UTF8.self) }
@@ -674,6 +683,7 @@ final class PseudoTerminal: @unchecked Sendable {
             let count = read(primary, &buffer, buffer.count)
             if count > 0 {
                 output += buffer[..<count]
+                arrivals.append((output.count, ContinuousClock.now))
                 continue
             }
             if count < 0 && errno == EINTR { continue }
