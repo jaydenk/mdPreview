@@ -22,7 +22,33 @@ step "Test the package"
 # One test at a time. Many tests start processes and must see a result within a few seconds; run all at once on
 # GitHub's small runner they took 11-19 s, and half the runs failed, each on a different test. One at a time passed
 # 5 runs out of 5, and the tests took about 2 minutes 15 seconds instead of 45.
-swift test --no-parallel
+# A test that hangs prints nothing: the run would sit silent until the job's time limit and leave no clue. So the tests
+# run under a watchdog: after TEST_LIMIT_SECONDS (the tests take about 4 minutes on GitHub's runner) it prints a stack
+# sample of every test process, which names the test that is stuck, then ends them so the step fails at once.
+TEST_LIMIT_SECONDS=900
+test_processes() { pgrep -f 'swiftpm-testing|xctest|\.build/.*PackageTests' || true; }
+swift test --no-parallel &
+tests=$!
+(
+  waited=0
+  while kill -0 "$tests" 2>/dev/null; do
+    if (( waited >= TEST_LIMIT_SECONDS )); then
+      echo "error: the tests have run for $TEST_LIMIT_SECONDS seconds; sampling the test processes, then ending them" >&2
+      for pid in $(test_processes); do sample "$pid" 3 2>&1 | head -400 >&2 || true; done
+      for pid in $(test_processes); do kill -9 "$pid" 2>/dev/null || true; done
+      kill "$tests" 2>/dev/null || true
+      exit 0
+    fi
+    sleep 5
+    waited=$(( waited + 5 ))
+  done
+) &
+watchdog=$!
+status=0
+wait "$tests" || status=$?
+kill "$watchdog" 2>/dev/null || true
+wait "$watchdog" 2>/dev/null || true
+(( status == 0 )) || { echo "error: the tests failed or were ended (status $status)" >&2; exit "$status"; }
 
 step "Build the Mac app (release)"
 Scripts/build-app.sh release
