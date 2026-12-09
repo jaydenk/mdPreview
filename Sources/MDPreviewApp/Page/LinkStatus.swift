@@ -1,32 +1,37 @@
 import Foundation
 import MDPreviewCore
 
-/// What the hover overlay says about a link: what following it would do under the app's link
-/// rules (`LinkTarget.classify`, then `LinkOpener`), never the address WebKit resolved it to
-/// (`mdpreview-app://…`).
+/// What the link status overlay says about a link: what following it would do under the app's
+/// link rules (`DocumentSession.followable`, then `LinkOpener`), never the
+/// address WebKit resolved it to (`mdpreview-app://…`).
 ///
 /// - A web link shows its address, as `URL` parses it (which is what is handed to the browser),
 ///   with three changes so the real host is plain: any user name and password are left out
 ///   (`https://apple.com@evil.example/` goes to evil.example and shows `https://evil.example/`);
 ///   the host is lowercased and always ASCII: macOS's `URL` turns an internationalised host into its
 ///   punycode (`аpple.com` with a Cyrillic "а" becomes `xn--pple-43d.com`), and a percent-encoded
-///   one stays percent-encoded, so no look-alike can pass as the real name.
-/// - A mail link shows its address (as `URL` encodes it, so ASCII too) and its fields.
-/// - A Markdown file shows the path of the file it opens, resolved against the document's folder
-///   (the path as written, such as `../../x.md`, would not say where that is), with the home folder
-///   as `~` and any `#anchor`.
-/// - Any other local file says it will be revealed in Finder, with its path.
-/// - An anchor in this document shows `#name`. Not the heading's text: a heading can say anything,
-///   such as a web address, and the overlay must not show document text as if it were a destination.
-/// - A refused scheme says it is not opened, naming the scheme; an empty link shows nothing.
+///   one stays percent-encoded, so no look-alike can pass as the real name. A web address the link
+///   policy refuses as badly formed (no `//` and host, or a backslash before the path) says so.
+/// - A mail link shows its address (as `URL` encodes it, so ASCII too) and only the fields the app
+///   would open it with (`LinkTarget.mailAddress`).
+/// - Every local target starts with words of the app's, so nothing a document writes can pass for
+///   a web address: `Open: ` and the path of the Markdown file it opens, resolved against the
+///   document's folder (the path as written, such as `../../x.md`, would not say where that is),
+///   with the home folder as `~` and any `#anchor`; `Reveal in Finder: ` and the path for any other
+///   file or folder; `Go to: #name` for an anchor in this document (not the heading's text, which
+///   can say anything); `Not opened: ` for a refused link. An empty link shows nothing.
+/// - A destination over `LinkLimit.maximumLength` shows only `Address too long to show`.
 ///
-/// Every part is neutralised (`ControlCharacters.neutralised`), and a path, query or fragment is
-/// shown decoded only when the decoded text holds no white space or control character (otherwise
-/// as written, percent-encoded), so nothing can start a control sequence, reorder the text, or put
-/// a second, believable address after a space. The whole is cut to `characterLimit` characters.
+/// One rule for every part a document supplies (a path, query, fragment or anchor): it is shown
+/// decoded unless the decoded text holds white space, a control or bidirectional character
+/// (`ControlCharacters`) or a format character (general category Cf, such as U+200B or U+FEFF);
+/// then it is shown percent-encoded. So nothing can start a control sequence, reorder the text,
+/// hide in the text, or put a second, believable address after a space. Every part is also
+/// neutralised (`ControlCharacters.neutralised`), and the whole is cut to `characterLimit` characters.
 enum LinkStatus {
     /// The most characters shown, before fitting to the overlay's width.
     static let characterLimit = 2_000
+    static let tooLongText = "Address too long to show"
 
     /// The overlay's text in three parts, so it can be fitted to a width without losing the part
     /// that says where the link really goes.
@@ -50,8 +55,9 @@ enum LinkStatus {
     }
 
     static func display(for href: String, document: URL, home: String) -> Display? {
+        if LinkLimit.isTooLong(href) { return Display(kept: tooLongText, key: "", rest: "") }
         let shown: Display
-        switch LinkTarget.classify(href, relativeTo: document) {
+        switch DocumentSession.followable(href, document: document) {
         case .web(let url):
             guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
             var key = asciiHost(parts.encodedHost ?? "")
@@ -61,14 +67,17 @@ enum LinkStatus {
             guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
             shown = Display(kept: "mailto:", key: parts.percentEncodedPath, rest: tail(of: parts))
         case .markdownFile(let file, let anchor):
-            shown = Display(kept: "", key: "", rest: path(of: file, home: home) + (anchor.map { "#" + $0 } ?? ""))
+            shown = Display(kept: "Open: ", key: "",
+                            rest: path(of: file, home: home) + (anchor.map { "#" + readable($0, allowed: .urlFragmentAllowed) } ?? ""))
         case .otherFile(let file):
             shown = Display(kept: "Reveal in Finder: ", key: "", rest: path(of: file, home: home))
         case .anchor(let anchor):
-            shown = Display(kept: "", key: "", rest: "#" + anchor)
+            shown = Display(kept: "Go to: ", key: "", rest: "#" + readable(anchor, allowed: .urlFragmentAllowed))
         case .refused(let scheme):
             guard !scheme.isEmpty else { return nil }
-            shown = Display(kept: "Not opened: ", key: "", rest: scheme + " links")
+            shown = DocumentSession.isWebScheme(scheme)
+                ? Display(kept: "Not opened: ", key: "", rest: "badly formed \(scheme) address")
+                : Display(kept: "Not opened: ", key: "", rest: scheme + " links")
         }
         return capped(Display(
             kept: ControlCharacters.neutralised(shown.kept), key: ControlCharacters.neutralised(shown.key),
@@ -110,29 +119,45 @@ enum LinkStatus {
     /// The path, `?query` and `#fragment` of a web or mail address. A mail address's path is its
     /// key, so only its query and fragment are the tail.
     private static func tail(of parts: URLComponents) -> String {
-        var text = parts.scheme?.lowercased() == "mailto" ? "" : readable(parts.percentEncodedPath)
-        if let query = parts.percentEncodedQuery { text += "?" + readable(query) }
-        if let fragment = parts.percentEncodedFragment { text += "#" + readable(fragment) }
+        var text = parts.scheme?.lowercased() == "mailto" ? "" : readable(encoded: parts.percentEncodedPath)
+        if let query = parts.percentEncodedQuery { text += "?" + readable(encoded: query) }
+        if let fragment = parts.percentEncodedFragment { text += "#" + readable(encoded: fragment) }
         return text
     }
 
-    /// `encoded` decoded, unless the decoded text holds white space or a control character (or does
-    /// not decode), when it stays as written.
-    private static func readable(_ encoded: String) -> String {
-        guard let decoded = encoded.removingPercentEncoding,
-              !decoded.unicodeScalars.contains(where: { ControlCharacters.contains($0) || $0.properties.isWhitespace })
-        else { return encoded }
+    /// Whether decoded text must be shown percent-encoded instead: it holds white space, a control
+    /// or bidirectional character, or a format character (Cf).
+    private static func mustEncode(_ decoded: String) -> Bool {
+        decoded.unicodeScalars.contains {
+            ControlCharacters.contains($0) || $0.properties.isWhitespace || $0.properties.generalCategory == .format
+        }
+    }
+
+    /// A part as written (`encoded`), shown decoded when that passes `mustEncode`, else as written.
+    private static func readable(encoded: String) -> String {
+        guard let decoded = encoded.removingPercentEncoding, !mustEncode(decoded) else { return encoded }
         return decoded
     }
 
-    /// `file`'s path, with `home` (and a slash after it) as `~`.
+    /// A decoded part, percent-encoded (keeping the characters `allowed` leaves alone) when it fails
+    /// `mustEncode`.
+    private static func readable(_ decoded: String, allowed: CharacterSet) -> String {
+        guard mustEncode(decoded) else { return decoded }
+        return decoded.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+    }
+
+    /// `file`'s path, with `home` (and a slash after it) as `~`, under the `readable` rule.
     private static func path(of file: URL, home: String) -> String {
-        let path = file.path
+        var path = file.path
         let trimmedHome = home.hasSuffix("/") ? String(home.dropLast()) : home
-        guard !trimmedHome.isEmpty else { return path }
-        if path == trimmedHome { return "~" }
-        if path.hasPrefix(trimmedHome + "/") { return "~" + path.dropFirst(trimmedHome.count) }
-        return path
+        if !trimmedHome.isEmpty {
+            if path == trimmedHome {
+                path = "~"
+            } else if path.hasPrefix(trimmedHome + "/") {
+                path = "~" + path.dropFirst(trimmedHome.count)
+            }
+        }
+        return readable(path, allowed: .urlPathAllowed)
     }
 
     /// At most `characterLimit` characters: `rest` loses its middle first; a key longer than half the

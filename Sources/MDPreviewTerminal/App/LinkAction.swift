@@ -82,6 +82,10 @@ enum LinkAction: Sendable, Equatable {
             case .missing, .unreadable: return missingNotice(kind, url)
             }
         case .refused(let scheme):
+            if scheme == "http" || scheme == "https" {
+                // Refused only when badly formed (`LinkTarget.classify`), not as a kind of link.
+                return .notice("Not opened: badly formed \(scheme) address")
+            }
             return .notice(scheme.isEmpty ? "Not opened: empty link" : "Not opened: \(scheme) links")
         }
     }

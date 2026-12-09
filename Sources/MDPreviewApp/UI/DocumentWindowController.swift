@@ -271,6 +271,10 @@ final class PageInputs: Sendable {
             self.refresh()
         }
         page.webView.pageZoom = services.settings.zoom
+        linkStatus.onHide = { [weak self, weak page] in
+            guard let self, let page, page === self.page else { return }
+            page.forgetLinkStatus()
+        }
         content.show(page.webView)
         window?.initialFirstResponder = page.webView
         syncInputs()
@@ -453,9 +457,11 @@ final class PageInputs: Sendable {
         takeFindPasteboard()
     }
 
-    /// The link status belongs to the pointer in the key window; it goes when the window stops being key.
+    /// The link status belongs to the pointer in the key window; it goes when the window stops being
+    /// key, and the page is told, so the same link shows again once pointed at.
     func windowDidResignKey(_ notification: Notification) {
         linkStatus.hide()
+        page.forgetLinkStatus()
     }
 
     // MARK: - Link status
@@ -463,10 +469,24 @@ final class PageInputs: Sendable {
     /// The overlay showing where the link under the pointer goes (`LinkStatusOverlay`).
     var linkStatus: LinkStatusOverlay { content.linkStatus }
 
+    /// Whether the window is key; tests replace it (their windows never are).
+    lazy var windowIsKey: @MainActor () -> Bool = { [weak self] in self?.window?.isKeyWindow ?? false }
+
     /// Shows what following `href` (raw, from the page) would do, worded by `LinkStatus` against
-    /// this document; hides the status for nil.
+    /// this document; hides the status for nil. A report while the window is not key (WebKit can
+    /// track the pointer over a window in the background) shows nothing.
     private func showLinkStatus(for href: String?) {
-        linkStatus.show(href.flatMap { LinkStatus.display(for: $0, document: session.url, home: NSHomeDirectory()) })
+        guard let href else {
+            linkStatus.hide()
+            return
+        }
+        guard windowIsKey() else {
+            linkStatus.hide()
+            // So the page reports this link again when it is next pointed at in the key window.
+            page.forgetLinkStatus()
+            return
+        }
+        linkStatus.show(LinkStatus.display(for: href, document: session.url, home: NSHomeDirectory()))
     }
 
     func headingPicked(_ index: Int, byClick: Bool) {

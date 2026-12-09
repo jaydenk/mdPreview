@@ -69,6 +69,10 @@ import os
         static let notUTF8 = "This file is not valid UTF-8, so ticking is turned off."
         static func refusedLink(_ scheme: String) -> String { "That kind of link is not opened: \(scheme)" }
         static func refusedLinkCopy(_ scheme: String) -> String { "That kind of link is not copied: \(scheme)" }
+        static let badWebLink = "That web address is badly formed, so it is not opened."
+        static let badWebLinkCopy = "That web address is badly formed, so it is not copied."
+        static let longLink = "That link is too long, so it is not opened."
+        static let longLinkCopy = "That link is too long, so it is not copied."
     }
 
     private static let log = Logger(subsystem: "mdpreview.app", category: "session")
@@ -283,16 +287,43 @@ import os
 
     public func handleLink(_ href: String) {
         guard !isStopped else { return }
-        switch LinkTarget.classify(href, relativeTo: url) {
+        guard !LinkLimit.isTooLong(href) else {
+            notify(Notice.longLink)
+            return
+        }
+        switch Self.followable(href, document: url) {
         case .anchor(let anchor):
             if let index = headingIndex(forAnchor: anchor) { scrollToHeading(index) }
         case .refused(let scheme):
             // An empty link has no scheme to name and nothing to open.
-            if !scheme.isEmpty { notify(Notice.refusedLink(scheme)) }
+            if Self.isWebScheme(scheme) {
+                notify(Notice.badWebLink)
+            } else if !scheme.isEmpty {
+                notify(Notice.refusedLink(scheme))
+            }
         case let target:
             environment.open(target)
         }
     }
+
+    /// What following `href` in the document at `document` does, as the app acts on it: classified
+    /// by `LinkTarget.classify`, and a mail link keeps only the fields `LinkTarget.mailAddress`
+    /// allows, judged from the address as written (as `classify` cleans it), and is refused when
+    /// that cannot be judged. Following, Copy Link and the link status all use this.
+    nonisolated static func followable(_ href: String, document: URL) -> LinkTarget {
+        let target = LinkTarget.classify(href, relativeTo: document)
+        guard case .mail = target else { return target }
+        var scalars = String.UnicodeScalarView()
+        scalars.append(contentsOf: href.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F })
+        let written = String(scalars).trimmingCharacters(in: CharacterSet(charactersIn: " "))
+        guard let kept = LinkTarget.mailAddress(written), let url = URL(string: kept) else {
+            return .refused("mailto")
+        }
+        return .mail(url)
+    }
+
+    /// `http` and `https` are refused only when badly formed (`LinkTarget.classify`).
+    nonisolated static func isWebScheme(_ scheme: String) -> Bool { scheme == "http" || scheme == "https" }
 
     /// Copy Link: copies what following `href` would open, under the same rules. A web or mail
     /// link is copied as its address, a local file (relative ones resolved against the document's
@@ -300,8 +331,12 @@ import os
     /// copies nothing.
     public func copyLink(_ href: String) {
         guard !isStopped else { return }
+        guard !LinkLimit.isTooLong(href) else {
+            notify(Notice.longLinkCopy)
+            return
+        }
         let text: String
-        switch LinkTarget.classify(href, relativeTo: url) {
+        switch Self.followable(href, document: url) {
         case .web(let link), .mail(let link):
             text = link.absoluteString
         case .markdownFile(let file, let anchor):
@@ -311,7 +346,11 @@ import os
         case .anchor(let anchor):
             text = Self.address(of: url, anchor: anchor)
         case .refused(let scheme):
-            if !scheme.isEmpty { notify(Notice.refusedLinkCopy(scheme)) }
+            if Self.isWebScheme(scheme) {
+                notify(Notice.badWebLinkCopy)
+            } else if !scheme.isEmpty {
+                notify(Notice.refusedLinkCopy(scheme))
+            }
             return
         }
         environment.writeClipboard(text)

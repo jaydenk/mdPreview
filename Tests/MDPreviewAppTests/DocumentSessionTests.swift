@@ -1356,6 +1356,56 @@ private let tasksText = """
         #expect(harness.opened.isEmpty)
     }
 
+    /// A mail link opens with only the addressee and the header fields the core keeps
+    /// (`LinkTarget.mailAddress`): some mail apps attach the local file an `attach` field names.
+    /// One whose field names cannot be judged is refused; Copy Link follows the same rule.
+    @Test func mailLinksOpenAndCopyOnlyTheFieldsKept() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        harness.session.handleLink("mailto:a@b.example?subject=Hi&attach=/etc/passwd#x")
+        harness.session.handleLink("mailto:a@b.example?%ZZ=x")
+        harness.session.copyLink("mailto:a@b.example?ATTACH=x&body=B")
+        #expect(harness.opened == [.mail(URL(string: "mailto:a@b.example?subject=Hi")!)])
+        #expect(harness.clipboard == ["mailto:a@b.example?body=B"])
+        #expect(harness.page.events(since: mark) == [
+            .notice("That kind of link is not opened: mailto"), .notice("Copied."),
+        ])
+    }
+
+    /// A web address without `//` and a host is refused by the link policy, so it is not opened.
+    @Test func badlyFormedWebLinksAreNotOpened() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        harness.session.handleLink("https:apple.com@evil.example/")
+        harness.session.copyLink("https:/x")
+        #expect(harness.opened.isEmpty)
+        #expect(harness.clipboard.isEmpty)
+        #expect(harness.page.events(since: mark) == [
+            .notice("That web address is badly formed, so it is not opened."),
+            .notice("That web address is badly formed, so it is not copied."),
+        ])
+    }
+
+    /// A destination over `LinkLimit.maximumLength` is neither followed nor copied.
+    @Test func aLinkTooLongIsNotFollowed() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        let long = "https://example.com/" + String(repeating: "a", count: LinkLimit.maximumLength)
+        harness.session.handleLink(long)
+        harness.session.copyLink(long)
+        #expect(harness.opened.isEmpty)
+        #expect(harness.clipboard.isEmpty)
+        #expect(harness.page.events(since: mark) == [
+            .notice("That link is too long, so it is not opened."), .notice("That link is too long, so it is not copied."),
+        ])
+    }
+
     @Test func linkToAnAnchorScrolls() throws {
         let harness = try Harness("# Intro\n\n## Second Part\n\nText.\n")
         defer { harness.cleanUp() }

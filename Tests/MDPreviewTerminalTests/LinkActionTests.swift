@@ -74,6 +74,12 @@ struct LinkActionTests {
         #expect(decide("mailto:a@b.c?subject=y&%E0%A4=x") == .notice("Not opened: the address cannot be used"))
     }
 
+    /// A web address the shared policy refuses as badly formed says so, rather than "https links".
+    @Test func aBadlyFormedWebAddressGivesANotice() {
+        #expect(decide("https:apple.com@evil.example/") == .notice("Not opened: badly formed https address"))
+        #expect(decide("http:///x") == .notice("Not opened: badly formed http address"))
+    }
+
     @Test(arguments: [("ftp://example.com/x", "ftp"), ("ssh://host", "ssh"), ("javascript:alert(1)", "javascript"),
                       ("things:///show", "things"), ("file://server/share/notes.md", "file")])
     func anyOtherSchemeOrARemoteFileHostGivesANotice(destination: String, scheme: String) {

@@ -51,6 +51,10 @@ import AppKit
     /// The text shown, as fitted.
     var shownText: String { label.stringValue }
     private(set) var side: Side = .leading
+    /// The text's base writing direction: always left to right.
+    var baseWritingDirection: NSWritingDirection { label.baseWritingDirection }
+    /// Called when the overlay hides itself (a menu opened), so the page can be told.
+    var onHide: (() -> Void)?
     /// The border's width: 1 with Increase Contrast, otherwise none.
     var borderWidth: CGFloat { effect.layer?.borderWidth ?? 0 }
 
@@ -88,6 +92,9 @@ import AppKit
         label.font = Self.font
         label.textColor = .labelColor
         label.lineBreakMode = .byTruncatingMiddle
+        // Left to right whatever the text holds: right-to-left letters in a path must not reorder
+        // the slashes and digits beside them (`NSControl.baseWritingDirection`, `NSControl.h`).
+        label.baseWritingDirection = .leftToRight
         label.maximumNumberOfLines = 1
         label.usesSingleLineMode = true
         label.isSelectable = false
@@ -200,7 +207,9 @@ import AppKit
     // MARK: Hiding and contrast
 
     @objc private func menuBeganTracking(_ notification: Notification) {
+        guard !isHidden else { return }
         hide()
+        onHide?()
     }
 
     @objc func accessibilityDisplayOptionsChanged() {

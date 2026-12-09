@@ -5,7 +5,7 @@ import Foundation
 public enum LinkTarget: Sendable, Equatable {
     /// "#x" in this document, percent-decoded.
     case anchor(String)
-    /// http or https.
+    /// http or https, written `scheme://host…` (see `webURL`); otherwise refused.
     case web(URL)
     /// mailto.
     case mail(URL)
@@ -37,7 +37,7 @@ public enum LinkTarget: Sendable, Equatable {
         if let scheme = scheme(of: href) {
             switch scheme {
             case "http", "https":
-                guard let url = URL(string: href) else { return .refused(scheme) }
+                guard let url = webURL(href, scheme: scheme) else { return .refused(scheme) }
                 return .web(url)
             case "mailto":
                 guard let url = URL(string: href) else { return .refused(scheme) }
@@ -75,6 +75,45 @@ public enum LinkTarget: Sendable, Equatable {
         }
         let url = URL(fileURLWithPath: path, relativeTo: folder)
         return localFile(path: url.path, fragment: fragment)
+    }
+
+    /// An `http` or `https` address, only in the form `scheme://host…` with a host as Foundation
+    /// reads it and no backslash before the path. Anything else (`https:apple.com@evil.example/`,
+    /// `https:/x`, `https:\\x`, `http:///x`, `https://evil.example\\@apple.com/`) is read with a
+    /// host by a browser's parser (WHATWG URL, which treats a backslash as a slash in these schemes)
+    /// but with none, or a different one, by Foundation, so what the app shows and what opens could
+    /// differ: those are refused.
+    private static func webURL(_ href: String, scheme: String) -> URL? {
+        let rest = href.dropFirst(scheme.count + 1)
+        guard rest.hasPrefix("//") else { return nil }
+        let authority = rest.dropFirst(2).prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        guard !authority.contains("\\"), let url = URL(string: href),
+              let host = url.host(percentEncoded: true), !host.isEmpty
+        else { return nil }
+        return url
+    }
+
+    /// The header fields a `mailto` address keeps: the ones that only fill in the message (RFC
+    /// 6068). Any other field is dropped: some mail apps act on fields such as `attach`, attaching
+    /// the local file it names to the message they open.
+    public static let mailFields: Set<String> = ["to", "cc", "bcc", "subject", "body"]
+
+    /// The one definition of what a `mailto` address keeps, for every place either tool opens,
+    /// copies, shows or writes one: the address as written, rebuilt from an allowlist: the
+    /// addressee part, then only the `mailFields` (names compared percent-decoded, in any letter
+    /// case), in their order and as they were encoded. The fragment is dropped. Fields are split
+    /// only on a literal `&`; a value is never looked inside. No `?` is left when no field is kept.
+    /// Nil when a field's name cannot be percent-decoded, since a mail app might read it some other way.
+    public static func mailAddress(_ address: String) -> String? {
+        let withoutFragment = address.prefix { $0 != "#" }
+        guard let question = withoutFragment.firstIndex(of: "?") else { return String(withoutFragment) }
+        var kept: [Substring] = []
+        for field in withoutFragment[withoutFragment.index(after: question)...].split(separator: "&") {
+            guard let name = field.prefix(while: { $0 != "=" }).removingPercentEncoding else { return nil }
+            if mailFields.contains(name.lowercased()) { kept.append(field) }
+        }
+        let base = String(withoutFragment[..<question])
+        return kept.isEmpty ? base : base + "?" + kept.joined(separator: "&")
     }
 
     /// The scheme of an absolute URL string, lowercased, or nil for a relative reference.

@@ -284,7 +284,7 @@
     // theme loads is the reader moving on: that becomes the place to show once it has loaded.
     window.addEventListener('scroll', () => {
         adoptReadersScroll();
-        forgetHover();
+        forgetPointer();
         reportScroll();
     }, { passive: true });
 
@@ -425,35 +425,59 @@
 
     remoteButton.addEventListener('click', () => post({ type: 'loadRemoteImages' }));
 
-    // ---------- The link under the pointer ----------
+    // ---------- The link status ----------
 
     /**
-     * The link in the document the pointer is over, as last reported. Each change is reported with
-     * the link's raw href (or null for none), as a click is, so the app words it under its own link
-     * rules; WebKit's resolved address would name the shell. `mouseover` and `mouseout` fire only
-     * when the pointer crosses an element's edge, so a still pointer, or one moving within a link,
-     * costs nothing, and only a change of link is sent.
+     * The link whose destination the app shows: the one under the pointer, or with the pointer on
+     * none, the one with keyboard focus (Option-Tab). Each change is reported with the link's raw
+     * href (or null for none), as a click is, so the app words it under its own link rules; WebKit's
+     * resolved address would name the shell. `mouseover`, `mouseout`, `focusin` and `focusout` fire
+     * only when the pointer crosses an element's edge or focus moves, so a still pointer, or one
+     * moving within a link, costs nothing, and only a change is sent.
      */
-    let hoveredLink = null;
+    let pointerLink = null;
+    let focusLink = null;
+    let shownLink = null;
 
     const linkAt = (node) => {
         const link = node instanceof Element ? node.closest('a[href]') : null;
         return link && docElement.contains(link) ? link : null;
     };
 
-    const hover = (link) => {
-        if (link === hoveredLink) return;
-        hoveredLink = link;
+    const reportLink = () => {
+        const link = pointerLink || focusLink;
+        if (link === shownLink) return;
+        shownLink = link;
         post({ type: 'hover', href: link ? link.getAttribute('href') : null });
     };
 
-    /** Scrolling and new content take the status away, until the pointer next enters a link. */
-    const forgetHover = () => hover(null);
+    const pointAt = (link) => {
+        pointerLink = link;
+        reportLink();
+    };
 
-    docElement.addEventListener('mouseover', (event) => hover(linkAt(event.target)));
+    /** Scrolling takes the pointer's status away until the pointer next enters a link; a focused
+     *  link's stays (moving focus to a link scrolls it into view). */
+    const forgetPointer = () => pointAt(null);
+
+    /** New content: nothing is shown until a link is pointed at or focused again. */
+    const forgetLinks = () => {
+        focusLink = null;
+        pointAt(null);
+    };
+
+    docElement.addEventListener('mouseover', (event) => pointAt(linkAt(event.target)));
     // Leaving for somewhere outside the document (the app's bar, the page's margin, outside the
     // view) brings no `mouseover` from the document, so leaving is reported here.
-    docElement.addEventListener('mouseout', (event) => hover(linkAt(event.relatedTarget)));
+    docElement.addEventListener('mouseout', (event) => pointAt(linkAt(event.relatedTarget)));
+    docElement.addEventListener('focusin', (event) => {
+        focusLink = linkAt(event.target);
+        reportLink();
+    });
+    docElement.addEventListener('focusout', (event) => {
+        focusLink = linkAt(event.relatedTarget);
+        reportLink();
+    });
 
     // ---------- The app's functions ----------
 
@@ -503,7 +527,7 @@
         firstTasks = patch.firstTasks.slice();
         firstHeadings = patch.firstHeadings.slice();
         headingElements = Array.from(docElement.querySelectorAll('[data-h]'));
-        forgetHover();
+        forgetLinks();
 
         notePlaced();
         if (anchor) {
@@ -584,6 +608,16 @@
         scrollTo,
         scrollToHeading,
         setTheme,
+        /**
+         * The app hid the link status for a reason of its own (the window stopped being key, a menu
+         * opened): forget what was reported, without reporting, so the same link is reported again
+         * when it is next pointed at or focused.
+         */
+        forgetLinkStatus() {
+            pointerLink = null;
+            focusLink = null;
+            shownLink = null;
+        },
         /** How long a notice shows, in milliseconds. */
         noticeDuration: 4000,
         /**

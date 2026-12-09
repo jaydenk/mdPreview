@@ -26,23 +26,78 @@ import Testing
         #expect(text("http://a.example:8080/x?y=1#z") == "http://a.example:8080/x?y=1#z")
         #expect(text("mailto:someone@a.example") == "mailto:someone@a.example")
         #expect(text("mailto:someone@a.example?subject=Hello") == "mailto:someone@a.example?subject=Hello")
-        // A Markdown file shows the file it opens, resolved, with the home folder as ~.
-        #expect(text("notes.md") == "~/Docs/notes.md")
-        #expect(text("../Archive/old.md#Intro") == "~/Archive/old.md#Intro")
-        #expect(text("file:///Users/someone/Docs/notes.md") == "~/Docs/notes.md")
-        #expect(text("/etc/notes.md") == "/etc/notes.md")
+        // A Markdown file shows "Open: " and the file it opens, resolved, with the home folder as ~.
+        #expect(text("notes.md") == "Open: ~/Docs/notes.md")
+        #expect(text("../Archive/old.md#Intro") == "Open: ~/Archive/old.md#Intro")
+        #expect(text("file:///Users/someone/Docs/notes.md") == "Open: ~/Docs/notes.md")
+        #expect(text("/etc/notes.md") == "Open: /etc/notes.md")
         // Another local file is only revealed in Finder, and says so.
         #expect(text("run-me.command") == "Reveal in Finder: ~/Docs/run-me.command")
         #expect(text("/Users/someoneelse/x.pdf") == "Reveal in Finder: /Users/someoneelse/x.pdf")
-        // An anchor shows itself, decoded.
-        #expect(text("#section-3") == "#section-3")
-        #expect(text("#caf%C3%A9") == "#café")
+        // An anchor shows "Go to: " and itself, decoded.
+        #expect(text("#section-3") == "Go to: #section-3")
+        #expect(text("#caf%C3%A9") == "Go to: #café")
         #expect(text("notes.md") != nil)
         // A refused scheme says it will not be opened, naming the scheme; an empty link says nothing.
         #expect(text("javascript:x") == "Not opened: javascript links")
         #expect(text("ftp://a.example/x") == "Not opened: ftp links")
         #expect(text("") == nil)
         #expect(text("   ") == nil)
+    }
+
+    /// Every local target starts with words the app supplies, so nothing a document writes (a
+    /// file named `https:`, an anchor spelling an address) can pass for a web address.
+    @Test func localTargetsCarryTheAppsPrefix() {
+        #expect(text("https%3A/apple.com/x.md") == "Open: ~/Docs/https:/apple.com/x.md")
+        #expect(text("#https://apple.com") == "Go to: #https://apple.com")
+        #expect(text("folder/") == "Reveal in Finder: ~/Docs/folder")
+    }
+
+    /// A web address written without `//` and a host is refused by the link policy (a browser would
+    /// read a host into it), so the status says it will not be opened, as a click will not.
+    @Test func badlyFormedWebAddressesAreNotOpened() {
+        #expect(text("https:apple.com@evil.example/") == "Not opened: badly formed https address")
+        #expect(text("https:/x") == "Not opened: badly formed https address")
+        #expect(text("http:///x") == "Not opened: badly formed http address")
+        #expect(text("https://@evil.example/") == "https://evil.example/")
+    }
+
+    /// A mail link shows only what the app would open: the addressee and the header fields the
+    /// core keeps (`LinkTarget.mailAddress`); one it cannot judge is not opened.
+    @Test func mailLinksShowOnlyTheFieldsKept() {
+        #expect(text("mailto:a@b.example?subject=Hi&attach=/etc/passwd") == "mailto:a@b.example?subject=Hi")
+        #expect(text("mailto:a@b.example?subject=Hi#attach") == "mailto:a@b.example?subject=Hi")
+        #expect(text("mailto:a@b.example?%ZZ=x") == "Not opened: mailto links")
+    }
+
+    /// A destination over `LinkLimit.maximumLength` is not shown (nor followed).
+    @Test func aDestinationTooLongShowsAFixedText() {
+        let long = "https://a.example/" + String(repeating: "a", count: LinkLimit.maximumLength)
+        #expect(text(long) == "Address too long to show")
+        #expect(LinkLimit.maximumLength == 4_096)
+        #expect(LinkLimit.isTooLong(String(repeating: "a", count: 4_096)) == false)
+        #expect(LinkLimit.isTooLong(String(repeating: "😀", count: 2_049)))
+    }
+
+    /// One rule for every part of every kind of link: decoded text is shown unless it holds white
+    /// space, a control character or a format character (general category Cf, such as U+200B and
+    /// U+061C), in which case the part is shown percent-encoded.
+    @Test func formatCharactersAndSpacesAreShownEncoded() {
+        #expect(text("https://a.example/a%E2%80%8Bb") == "https://a.example/a%E2%80%8Bb")
+        #expect(text("notes%E2%80%8B.md") == "Open: ~/Docs/notes%E2%80%8B.md")
+        #expect(text("my%20notes.md") == "Open: ~/Docs/my%20notes.md")
+        #expect(text("x%D8%9C.pdf") == "Reveal in Finder: ~/Docs/x%D8%9C.pdf")
+        #expect(text("#a%EF%BB%BFb") == "Go to: #a%EF%BB%BFb")
+        #expect(text("notes.md#part%20two") == "Open: ~/Docs/notes.md#part%20two")
+        #expect(text("caf%C3%A9.md") == "Open: ~/Docs/café.md")
+        for value: UInt32 in [0x061C, 0x200B, 0x200D, 0x2060, 0xFEFF, 0x00AD] {
+            let encoded = String(Unicode.Scalar(value)!).addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+            for href in ["https://a.example/\(encoded)", "n\(encoded).md", "x\(encoded).pdf", "#\(encoded)",
+                         "mailto:a@b.example?subject=\(encoded)"] {
+                let shown = text(href) ?? ""
+                #expect(!shown.unicodeScalars.contains { $0.properties.generalCategory == .format }, "\(href) → \(shown)")
+            }
+        }
     }
 
     /// Never the internal address WebKit resolves a relative link to.
@@ -66,7 +121,7 @@ import Testing
 
         // Every character ControlCharacters names, in every kind of link, in every part of it.
         let controls = (0x00...0x1F).map { $0 } + (0x7F...0x9F).map { $0 }
-            + [0x2028, 0x2029, 0x200E, 0x200F] + (0x202A...0x202E).map { $0 } + (0x2066...0x2069).map { $0 }
+            + [0x2028, 0x2029, 0x200E, 0x200F, 0x061C] + (0x202A...0x202E).map { $0 } + (0x2066...0x2069).map { $0 }
         for value in controls {
             let c = String(Unicode.Scalar(UInt32(value))!)
             let encoded = c.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? c
@@ -96,9 +151,8 @@ import Testing
         #expect(text("https://apple.com@evil.example/") == "https://evil.example/")
         #expect(text("https://user:secret@evil.example:8080/p") == "https://evil.example:8080/p")
         #expect(text("HTTPS://Evil.Example/Path") == "https://evil.example/Path")
-        // Foundation reads a backslash in the user part as part of it (and encodes it as %5C), so
-        // this goes to apple.com, which is what is shown.
-        #expect(text("https://evil.example\\@apple.com/") == "https://apple.com/")
+        // A backslash before the path: browsers and Foundation disagree on the host, so it is refused.
+        #expect(text("https://evil.example\\@apple.com/") == "Not opened: badly formed https address")
         let shown = try #require(display("https://apple.com@evil.example/login"))
         #expect(shown.key == "evil.example")
         #expect(shown.kept == "https://")
@@ -117,7 +171,7 @@ import Testing
 
     /// The text is cut at 2,000 characters, keeping the scheme and host and the end of the address.
     @Test func linkStatusIsCutAt2000Characters() throws {
-        let path = String(repeating: "a", count: 5_000) + "/end"
+        let path = String(repeating: "a", count: 3_000) + "/end"
         let shown = try #require(text("https://a.example/" + path))
         #expect(shown.count <= 2_000)
         #expect(shown.hasPrefix("https://a.example/"))
@@ -162,7 +216,7 @@ import Testing
         let shown = try #require(display(String(repeating: "folder/", count: 40) + "notes.md"))
         let fitted = LinkStatus.fitted(shown, maxWidth: 30, width: Self.width)
         #expect(fitted.count <= 30)
-        #expect(fitted.hasPrefix("~/Docs/"))
+        #expect(fitted.hasPrefix("Open: ~/Docs/"))
         #expect(fitted.hasSuffix("notes.md"))
     }
 }
@@ -235,6 +289,14 @@ import Testing
         #expect(overlay.side == .leading)
     }
 
+    /// Left to right whatever the text holds, so right-to-left letters in a path cannot reorder the
+    /// slashes and digits beside them.
+    @Test func textIsLaidOutLeftToRight() {
+        let (_, overlay) = makeContainer()
+        overlay.show(display("https://a.example/"))
+        #expect(overlay.baseWritingDirection == .leftToRight)
+    }
+
     @Test func sideAvoidsThePointer() {
         let frame = NSRect(x: 6, y: 6, width: 100, height: 20)
         #expect(LinkStatusOverlay.Side.avoiding(pointer: nil, leadingFrame: frame) == .leading)
@@ -257,9 +319,14 @@ import Testing
     @Test func hidesWhenAMenuOpens() {
         let center = NotificationCenter()
         let (_, overlay) = makeContainer(center: center)
+        var told = 0
+        overlay.onHide = { told += 1 }
+        center.post(name: NSMenu.didBeginTrackingNotification, object: NSMenu())
+        #expect(told == 0)
         overlay.show(display("https://a.example/"))
         center.post(name: NSMenu.didBeginTrackingNotification, object: NSMenu())
         #expect(overlay.isHidden)
+        #expect(told == 1)
     }
 
     @Test func increaseContrastAddsABorder() {
@@ -352,6 +419,42 @@ import Testing
         }
     }
 
+    /// A link that takes keyboard focus (Option-Tab) shows its status too; the scroll that brings it
+    /// into view does not hide it; focus leaving it does. The pointer takes over while it is on a
+    /// link, and the focused link's status comes back when it leaves.
+    @Test func keyboardFocusShowsTheStatus() async throws {
+        try await DocumentPageTests.withPage { h in
+            try await h.render(Self.document)
+            let start = h.messages.count
+            try await h.js("\(Self.firstLink).focus()")
+            try await h.nextMessage(from: start) { $0 == .hover("../x.md") }
+            try await h.js("window.dispatchEvent(new Event('scroll'))")
+            try await h.js(Self.pointer("mouseover", Self.secondLink))
+            try await h.nextMessage(from: start + 1) { $0 == .hover("https://b.example/") }
+            try await h.js(Self.pointer("mouseout", Self.secondLink))
+            try await h.nextMessage(from: start + 2) { $0 == .hover("../x.md") }
+            try await h.js("\(Self.firstLink).blur()")
+            try await h.nextMessage(from: start + 3) { $0 == .hover(nil) }
+            try await settle(h)
+            #expect(hovers(h, from: start) == ["../x.md", "https://b.example/", "../x.md", nil])
+        }
+    }
+
+    /// When the app hides the status for its own reasons (the window stopped being key, a menu
+    /// opened), it tells the page, so pointing at the same link again shows it again.
+    @Test func forgettingTheStatusLetsTheSameLinkShowAgain() async throws {
+        try await DocumentPageTests.withPage { h in
+            try await h.render(Self.document)
+            let start = h.messages.count
+            try await h.js(Self.pointer("mouseover", Self.firstLink))
+            try await h.nextMessage(from: start) { $0 == .hover("../x.md") }
+            h.page.forgetLinkStatus()
+            try await h.js(Self.pointer("mouseover", Self.firstLink))
+            try await settle(h)
+            #expect(hovers(h, from: start) == ["../x.md", "../x.md"])
+        }
+    }
+
     @Test func applyingContentHidesTheStatus() async throws {
         try await DocumentPageTests.withPage { h in
             try await h.render(Self.document)
@@ -372,6 +475,7 @@ import Testing
         defer { fixture.cleanUp() }
         let controller = try fixture.makeController()
         defer { controller.stop() }
+        controller.windowIsKey = { true }
         let overlay = controller.linkStatus
         #expect(overlay.isHidden)
 
@@ -380,7 +484,7 @@ import Testing
         #expect(overlay.shownText == "https://evil.example/")
         controller.page.onMessage?(.hover("other.md#part"))
         // The resolved path, fitted to the window (its middle may give way), ending with the file.
-        #expect(overlay.shownText.hasPrefix("/"))
+        #expect(overlay.shownText.hasPrefix("Open: /"))
         #expect(overlay.shownText.hasSuffix("/other.md#part"))
         controller.page.onMessage?(.hover(nil))
         #expect(overlay.isHidden)
@@ -397,6 +501,20 @@ import Testing
         #expect(fixture.opened.isEmpty)
     }
 
+    /// A report arriving while the window is not key (WebKit can track the pointer over a window in
+    /// the background) shows nothing.
+    @Test func hoverWhileTheWindowIsNotKeyIsIgnored() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        controller.windowIsKey = { false }
+        controller.page.onMessage?(.hover("https://a.example/"))
+        #expect(controller.linkStatus.isHidden)
+        // The overlay's own hiding (a menu opening) is passed on to the page.
+        #expect(controller.linkStatus.onHide != nil)
+    }
+
     /// The overlay is a sibling above the web view, never inside it: WebKit's find, the match count,
     /// selection, printing and pinch magnification act on the web view alone.
     @Test func overlayIsOutsideTheWebView() throws {
@@ -404,6 +522,7 @@ import Testing
         defer { fixture.cleanUp() }
         let controller = try fixture.makeController()
         defer { controller.stop() }
+        controller.windowIsKey = { true }
         let overlay = controller.linkStatus
         let webView = controller.page.webView
         #expect(!subviews(of: webView).contains(overlay))
@@ -424,12 +543,19 @@ import Testing
         let controller = try fixture.makeController()
         defer { controller.stop(); controller.window?.orderOut(nil) }
         #expect(await showOffScreen(controller))
+        controller.windowIsKey = { true }
         _ = try await controller.page.evaluateForTesting(
             "document.querySelector('#doc a').dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))")
         #expect(await eventually { controller.linkStatus.shownText == "https://a.example/path" && !controller.linkStatus.isHidden })
         // The words are the app's, outside the page: nothing in the page holds them.
         let text = try await controller.page.evaluateForTesting("return document.documentElement.textContent") as? String
         #expect(text?.contains("a.example") == false)
+        // The window stops being key: hidden, and the page is told, so the same link shows again.
+        controller.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+        #expect(controller.linkStatus.isHidden)
+        _ = try await controller.page.evaluateForTesting(
+            "document.querySelector('#doc a').dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))")
+        #expect(await eventually { !controller.linkStatus.isHidden })
         _ = try await controller.page.evaluateForTesting(
             "document.querySelector('#doc a').dispatchEvent(new MouseEvent('mouseout', { bubbles: true }))")
         #expect(await eventually { controller.linkStatus.isHidden })

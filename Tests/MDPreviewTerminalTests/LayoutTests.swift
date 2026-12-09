@@ -402,6 +402,19 @@ struct LayoutTests {
         #expect(encodedLayout("[x](\(destination))").contains("\u{1B}]8;;\(address)\u{1B}\\"))
     }
 
+    /// A web address without `//` and a host, or with a backslash before its path, is refused by the
+    /// shared link policy (a browser would read a host into it that Foundation does not), so it gets
+    /// no hyperlink, no listed address and no address to open.
+    @Test(arguments: ["https:apple.com@evil.example/", "https:/x", "https:\\\\x", "http:///x",
+                      "https://evil.example\\@apple.com/"])
+    func malformedWebLinksGetNoHyperlink(destination: String) {
+        #expect(LinkResolver.hyperlinkAddress(destination) == nil)
+        // In Markdown a backslash escapes the next character, so each one is written twice.
+        let written = destination.replacingOccurrences(of: "\\", with: "\\\\")
+        #expect(!encodedLayout("[x](<\(written)>)").contains("\u{1B}]8"))
+        #expect(listed(destination) == nil)
+    }
+
     @Test func aMailLinkWithAFieldNameThatCannotBeDecodedHasNoAddress() {
         #expect(LinkResolver.hyperlinkAddress("mailto:a@b.c?%ZZ=x") == nil)
         #expect(LinkResolver.hyperlinkAddress("mailto:a@b.c?subject=y&%E0%A4=x") == nil)

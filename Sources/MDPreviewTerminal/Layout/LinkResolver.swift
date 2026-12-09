@@ -20,7 +20,7 @@ import MDPreviewCore
 enum LinkResolver {
     /// The address to write into a terminal hyperlink, to list in printed output, or to give to
     /// `open` when the link is followed, or nil. Only `http`, `https` and `mailto`; a `mailto`
-    /// address is rebuilt from what it is allowed to keep (see `mailAddress`).
+    /// address is rebuilt from what it is allowed to keep (`LinkTarget.mailAddress`, shared with the app).
     static func hyperlinkAddress(_ raw: String) -> String? {
         guard isSafe(raw) else { return nil }
         // The folder cannot matter: only schemes that name their own address are kept.
@@ -28,32 +28,10 @@ enum LinkResolver {
         case .web(let url): return Sanitiser.cleanLinkDestination(url.absoluteString)
         case .mail:
             // From the destination as written, so a field name is judged exactly as it was spelt.
-            return mailAddress(raw.trimmingCharacters(in: CharacterSet(charactersIn: " ")))
+            return LinkTarget.mailAddress(raw.trimmingCharacters(in: CharacterSet(charactersIn: " ")))
                 .flatMap(Sanitiser.cleanLinkDestination)
         case .anchor, .markdownFile, .otherFile, .refused: return nil
         }
-    }
-
-    /// The header fields a `mailto` address keeps: the ones that only fill in the message (RFC
-    /// 6068). Any other field is dropped: some mail apps act on fields such as `attach`, attaching
-    /// the local file it names to the message they open.
-    static let mailFields: Set<String> = ["to", "cc", "bcc", "subject", "body"]
-
-    /// A `mailto` address as written, rebuilt from an allowlist: the addressee part, then only the
-    /// `mailFields` (names compared percent-decoded, in any letter case), in their order and as
-    /// they were encoded. The fragment is dropped. Fields are split only on a literal `&`; a value
-    /// is never looked inside. No `?` is left when no field is kept. Nil when a field's name cannot
-    /// be percent-decoded, since a mail app might read it some other way.
-    static func mailAddress(_ address: String) -> String? {
-        let withoutFragment = address.prefix { $0 != "#" }
-        guard let question = withoutFragment.firstIndex(of: "?") else { return String(withoutFragment) }
-        var kept: [Substring] = []
-        for field in withoutFragment[withoutFragment.index(after: question)...].split(separator: "&") {
-            guard let name = field.prefix(while: { $0 != "=" }).removingPercentEncoding else { return nil }
-            if mailFields.contains(name.lowercased()) { kept.append(field) }
-        }
-        let base = String(withoutFragment[..<question])
-        return kept.isEmpty ? base : base + "?" + kept.joined(separator: "&")
     }
 
     /// The destination classified, local paths resolved, for following inside mdpreview; nil

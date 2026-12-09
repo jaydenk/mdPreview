@@ -7,8 +7,6 @@ import os
 extension PageMessage {
     /// The largest index or line a message may carry. No document comes near it; anything larger is malformed.
     private static let maximumIndex = Double(Int32.max)
-    /// The longest `href` a hover report may carry, in UTF-16 units (as JavaScript counts).
-    static let maximumHoverLength = 4_096
 
     /// Decodes a body posted by the page's script: a dictionary with a string `type`. Returns nil
     /// for anything malformed or unknown.
@@ -36,13 +34,13 @@ extension PageMessage {
         case "loadRemoteImages":
             self = .loadRemoteImages
         case "hover":
-            // null when the pointer left a link. An href too long to show hides the status rather
-            // than being dropped, which would leave the previous link's status showing.
+            // null when there is no link to show. Any length is passed on: `LinkStatus` shows a
+            // fixed text for one over `LinkLimit.maximumLength`.
             switch fields["href"] {
             case is NSNull:
                 self = .hover(nil)
             case let href as String:
-                self = .hover(href.utf16.count <= Self.maximumHoverLength ? href : nil)
+                self = .hover(href)
             default:
                 return nil
             }
@@ -583,6 +581,13 @@ public final class DocumentPage: NSObject, PageSink {
 
     /// Shows or hides the remote-images bar. Its words are announced when it appears or its count
     /// changes, never for the same count again (each render sends the count).
+    /// Tells the page the app hid the link status for a reason of its own (the window stopped being
+    /// key, a menu opened), so the page forgets the link it last reported and reports the same link
+    /// again when it is next pointed at or focused.
+    func forgetLinkStatus() {
+        call("mdp.forgetLinkStatus()", [:])
+    }
+
     public func setRemoteImageNotice(count: Int) {
         let shown = max(count, 0)
         if shown > 0, shown != announcedRemoteImages { announce(Self.remoteImageText(count: shown)) }

@@ -35,18 +35,14 @@ import Testing
         #expect(PageMessage(body: ["type": "loadRemoteImages"]) == .loadRemoteImages)
     }
 
-    /// The raw href of the link under the pointer, or null when it left one. An href longer than
-    /// 4,096 UTF-16 units is not shown at all: it decodes as `.hover(nil)`, which hides the status,
-    /// rather than as a malformed message, which would leave the previous link's status showing.
+    /// The raw href of the link under the pointer (or focused), or null when there is none. Any
+    /// length is passed on: `LinkStatus` shows a fixed text for one over `LinkLimit.maximumLength`.
     @Test func hoverMessageDecodes() {
         #expect(PageMessage(body: ["type": "hover", "href": "x"]) == .hover("x"))
         #expect(PageMessage(body: ["type": "hover", "href": NSNull()]) == .hover(nil))
         #expect(PageMessage(body: ["type": "hover", "href": ""]) == .hover(""))
-        let limit = String(repeating: "a", count: 4_096)
-        #expect(PageMessage(body: ["type": "hover", "href": limit]) == .hover(limit))
-        #expect(PageMessage(body: ["type": "hover", "href": String(repeating: "a", count: 5_000)]) == .hover(nil))
-        // Counted in UTF-16 units: 2,049 emoji are 4,098 units.
-        #expect(PageMessage(body: ["type": "hover", "href": String(repeating: "😀", count: 2_049)]) == .hover(nil))
+        let long = String(repeating: "a", count: 5_000)
+        #expect(PageMessage(body: ["type": "hover", "href": long]) == .hover(long))
     }
 
     // MARK: Malformed bodies
