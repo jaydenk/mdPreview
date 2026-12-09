@@ -33,11 +33,11 @@ The boxes below cannot be ticked: this Help lives inside the app, and mdPreview 
 - The sidebar (View ▸ Show Sidebar, ⌃⌘S) lists the document's headings; click one to go to it. In the sidebar, typing a heading's first letters selects it.
 - Tab and Shift-Tab move between headings and boxes in the page; Option-Tab also stops at links, code blocks' Copy buttons and expandable sections.
 - The Go menu moves to the next or previous heading, and to the top or bottom. Going to a heading is always an instant jump.
-- Back and Forward (⌘[ and ⌘]) return to where you were before a jump within the document (a `#section` link, a heading picked in the sidebar, Next or Previous Heading, Top or Bottom) and go forward again. Moving through the sidebar with the arrow keys, or pressing Next or Previous Heading several times in a row, counts as one jump, so one Back returns to where you started; scrolling in between makes the next step a new jump. A jump that does not move the page (Top when already at the top) is not remembered. Each window keeps its own history while it is open.
+- Back (⌘[) returns to where you were before a jump within the document (a `#section` link, a heading picked in the sidebar, Next or Previous Heading, Top or Bottom), and Forward (⌘]) goes forward again, to where you were when you pressed Back. Steps in a row count as one jump: moving through the sidebar with the arrow keys (or by typing a heading's name), or pressing Next or Previous Heading several times in a row, is undone by one Back, which returns to where you were before the first step; scrolling, clicking or any other jump in between starts a new one. A jump that does not move the page (Top when already at the top) is not remembered and leaves Forward as it was. Each window keeps its own history while it is open.
 
 ## Finding text
 
-- Edit ▸ Find ▸ Find… (⌘F) puts the cursor in the toolbar's Find field. Return or ⌘G finds the next match, ⇧⌘G the previous one.
+- Edit ▸ Find ▸ Find… (⌘F) puts the cursor in the toolbar's Find field. Return or Find Next (⌘G) finds the next match, Find Previous (⇧⌘G) the previous one.
 - Beside the field, a count shows how many matches there are (`12 matches`, or `1,000+ matches`). Very large documents, over a million characters, are not counted; Find itself still works.
 - The search is shared with other apps, as in Safari and TextEdit: a search made in another app is offered when you come back.
 - If you have hidden the toolbar or removed the Find field from it, a search shows the toolbar and puts the field back.
@@ -45,9 +45,9 @@ The boxes below cannot be ticked: this Help lives inside the app, and mdPreview 
 
 ## Zoom
 
-- Zoom In and Zoom Out (⌘+ and ⌘−; ⌘= zooms in too) make the text larger or smaller and reflow the page. This is one setting for the whole app, kept between launches.
+- Zoom In (⌘+, or ⌘=) and Zoom Out (⌘−) make the text larger or smaller and reflow the page. This is one setting for the whole app, kept between launches.
 - Pinching on a trackpad magnifies the page without reflowing it, in that window only; it is not kept, so a window opened later starts at normal size. Printing or exporting a magnified window returns it to normal size, and it stays at normal size afterwards.
-- Actual Size (⌘0) undoes both for the front window.
+- Actual Size (⌘0) returns the front window to normal magnification and the text to its normal size; as text size is one setting for the whole app, that is in every window.
 
 ## Links
 
@@ -132,7 +132,7 @@ Some items change their title as you use them: Show Toolbar reads Hide Toolbar w
 | Customise Toolbar… | | Adds Share, Open in Editor and Reveal in Finder, or rearranges the toolbar |
 | Show Sidebar | ⌃⌘S | Shows or hides the headings sidebar |
 | Theme ▸ Open Themes Folder | | Opens the folder for your own themes |
-| Actual Size | ⌘0 | Normal text size and magnification |
+| Actual Size | ⌘0 | Normal magnification for the front window, and normal text size in every window |
 | Zoom In | ⌘+ | Larger text, in every window |
 | Zoom Out | ⌘− | Smaller text, in every window |
 | Load Remote Images | | Loads this document's web images |
@@ -142,8 +142,8 @@ Some items change their title as you use them: Show Toolbar reads Hide Toolbar w
 
 | Command | Keys | What it does |
 |---|---|---|
-| Back | ⌘[ | Back to where you were before a jump |
-| Forward | ⌘] | Forward again |
+| Back | ⌘[ | Back to where you were before the last jump; steps in a row count as one, and a jump that did not move you is skipped |
+| Forward | ⌘] | Forward again, to where you were when you pressed Back |
 | Next Heading | ⌥⌘↓ | The next heading |
 | Previous Heading | ⌥⌘↑ | The previous heading |
 | Top | ⌘↑ | The top of the document |
@@ -161,7 +161,7 @@ Some items change their title as you use them: Show Toolbar reads Hide Toolbar w
 
 | Command | Keys | What it does |
 |---|---|---|
-| mdPreview Help | | Opens this Help in its own window |
+| mdPreview Help | | Opens this Help in its own window, or as a tab when macOS prefers tabs |
 
 ## The terminal tool
 
@@ -174,9 +174,9 @@ mdpreview notes.md
 
 Run it with a file to open it full-screen; piped (`mdpreview notes.md | less`) it prints the document instead. Press `A` to open the file in this app.
 
-- Only web and email links are clickable in the terminal. Local links are followed inside the viewer: `l` moves to a link and Enter follows it.
+- Only web and email links are clickable, and only in a terminal that supports hyperlinks. Every link can be followed from the keyboard: `l` moves to a link and Enter follows it. A link to another Markdown file opens it in the viewer, a link to a section goes to it, web and email links open in your browser and mail app, and a link to any other local file only reveals it in Finder.
 - The viewer remembers your place only in the document you opened it with; documents reached through a link open at the top.
-- Over SSH, `c` copies through your terminal rather than to the remote Mac's clipboard.
+- Over SSH, `c` sends the code block to your own terminal (an OSC 52 escape sequence) rather than to the remote Mac's clipboard. It reaches your clipboard only if your terminal lets programs set the clipboard (kitty, Ghostty and WezTerm do; iTerm2 needs a setting; in tmux, `set -s set-clipboard on`). A terminal cannot say whether it took the text, so `Copied … through the terminal` means only that it was sent; where the terminal does not allow it, nothing reaches the clipboard.
 
 `man mdpreview` describes everything in full, and `mdpreview --help` lists the keys.
 

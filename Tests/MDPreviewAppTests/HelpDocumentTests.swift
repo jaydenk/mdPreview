@@ -159,6 +159,182 @@ import Testing
         }
     }
 
+    // MARK: - Honest in its prose
+
+    /// The menu items a sentence can name, by title: every item that is not a submenu (Find,
+    /// Speech and Theme are submenus, so "the Find field" names no command), with a title ending
+    /// in "…" also matched without it ("Settings (⌘,)").
+    static func commandTitles(in bar: NSMenu) -> [String: [NSMenuItem]] {
+        var titles: [String: [NSMenuItem]] = [:]
+        func walk(_ menu: NSMenu) {
+            for item in menu.items where !item.isSeparatorItem {
+                if let submenu = item.submenu, !submenu.items.isEmpty {
+                    walk(submenu)
+                    continue
+                }
+                titles[item.title, default: []].append(item)
+                if item.title.hasSuffix("…") { titles[String(item.title.dropLast()), default: []].append(item) }
+            }
+        }
+        for top in bar.items { top.submenu.map(walk) }
+        return titles
+    }
+
+    /// Whether `range` in `text` starts and ends at word boundaries.
+    static func isWholeWord(_ range: Range<String.Index>, in text: String) -> Bool {
+        let before = range.lowerBound == text.startIndex ? nil : text[text.index(before: range.lowerBound)]
+        let after = range.upperBound == text.endIndex ? nil : text[range.upperBound]
+        return !(before?.isLetter ?? false) && !(before?.isNumber ?? false)
+            && !(after?.isLetter ?? false) && !(after?.isNumber ?? false)
+    }
+
+    /// The shortcuts written with modifier glyphs in `text` (the Help's own lines), each with the
+    /// command the line names nearest before it: the title occurrence that ends closest before the
+    /// shortcut (the longer one when two end together), or nil when the line names none before it.
+    static func proseShortcuts(_ text: String, titles: [String]) -> [(shortcut: String, command: String?, line: String)] {
+        let pattern = /[⌃⌥⇧⌘]+(?:↑|↓|Space|[A-Z0-9,\[\]+=−\-])/
+        var found: [(String, String?, String)] = []
+        for line in text.components(separatedBy: "\n") {
+            for match in line.matches(of: pattern) {
+                let before = String(line[..<match.range.lowerBound])
+                var best: (end: String.Index, length: Int, title: String)?
+                for title in titles {
+                    var start = before.startIndex
+                    while let range = before.range(of: title, range: start..<before.endIndex) {
+                        if isWholeWord(range, in: before),
+                           best == nil || range.upperBound > best!.end
+                            || (range.upperBound == best!.end && title.count > best!.length)
+                        {
+                            best = (range.upperBound, title.count, title)
+                        }
+                        start = before.index(after: range.lowerBound)
+                    }
+                }
+                found.append((String(match.output), best?.title, line))
+            }
+        }
+        return found
+    }
+
+    /// Items macOS adds to the app's menus once it is running, which `MainMenu` does not build: the
+    /// Help may name them in a menu path (`AppDelegate.applicationWillFinishLaunching`).
+    static let systemItems: [String: Set<String>] = ["File": ["Open Recent"]]
+
+    /// Every `Menu ▸ Item` path in the Help's lines, outside the menu tables (which
+    /// `everyCommandTheHelpNamesIsInItsMenuWithItsKeys` checks), resolved in `bar`; paths into
+    /// System Settings are skipped. Returns a problem for each path that does not resolve.
+    static func unresolvedMenuPaths(_ text: String, in bar: NSMenu) -> (problems: [String], resolved: Int) {
+        var problems: [String] = []
+        var resolved = 0
+        let tops = bar.items.compactMap { item in item.submenu.map { (item.title, $0) } }
+        for line in text.components(separatedBy: "\n") where !line.hasPrefix("|") {
+            var searchStart = line.startIndex
+            while let arrow = line.range(of: " ▸ ", range: searchStart..<line.endIndex) {
+                let before = line[..<arrow.lowerBound]
+                if before.hasSuffix("System Settings") {
+                    // Skip this path and every step of it.
+                    var end = arrow.upperBound
+                    while let next = line.range(of: " ▸ ", range: end..<line.endIndex),
+                          !line[end..<next.lowerBound].contains(where: { "().,;".contains($0) }) { end = next.upperBound }
+                    searchStart = end
+                    continue
+                }
+                guard let (topTitle, topMenu) = tops.filter({ title, _ in
+                    before.hasSuffix(title) && (before.dropLast(title.count).last.map { !$0.isLetter } ?? true)
+                }).max(by: { $0.0.count < $1.0.count }) else {
+                    problems.append("no menu before ▸ in: \(line)")
+                    searchStart = arrow.upperBound
+                    continue
+                }
+                var path = [topTitle]
+                var menu: NSMenu? = topMenu
+                var rest = line[arrow.upperBound...]
+                while true {
+                    let candidates = (menu?.items ?? []).filter { !$0.isSeparatorItem }.map(\.title)
+                        + (Self.systemItems[path.count == 1 ? topTitle : ""] ?? [])
+                    let match = candidates.filter { title in
+                        rest.hasPrefix(title)
+                            && (rest.dropFirst(title.count).first.map { !$0.isLetter && !$0.isNumber } ?? true)
+                    }.max(by: { $0.count < $1.count })
+                    guard let match else {
+                        problems.append("\(path.joined(separator: " ▸ ")) ▸ \(rest.prefix(30))… is not in the menus")
+                        break
+                    }
+                    path.append(match)
+                    rest = rest.dropFirst(match.count)
+                    guard rest.hasPrefix(" ▸ ") else {
+                        resolved += 1
+                        break
+                    }
+                    menu = menu?.items.first { $0.title == match }?.submenu
+                    rest = rest.dropFirst(3)
+                }
+                searchStart = rest.startIndex
+            }
+        }
+        return (problems, resolved)
+    }
+
+    /// Every shortcut the Help writes in its text belongs to a command in the menu bar, and to the
+    /// one the line names just before it ("Undo Tick (⌘Z)", "View ▸ Show Sidebar, ⌃⌘S").
+    @Test func everyShortcutInTheHelpsTextBelongsToTheCommandItNames() throws {
+        let problems = Self.shortcutProblems(in: try Self.helpText())
+        #expect(problems.isEmpty, "\(problems.joined(separator: "\n"))")
+    }
+
+    static func shortcutProblems(in text: String) -> [String] {
+        let titles = commandTitles(in: menuBar())
+        let found = proseShortcuts(text, titles: Array(titles.keys))
+        var problems: [String] = []
+        if found.count < 20 { problems.append("only \(found.count) shortcuts found") }
+        for (shortcut, command, line) in found {
+            guard let command else {
+                problems.append("\(shortcut) names no command before it: \(line)")
+                continue
+            }
+            let keys = (titles[command] ?? []).map(keys(of:))
+            if !keys.contains(shortcut) {
+                problems.append("\(shortcut) is not \(command)'s shortcut (\(keys.joined(separator: ", "))): \(line)")
+            }
+        }
+        return problems
+    }
+
+    /// Every menu path in the Help's text ("View ▸ Theme ▸ Open Themes Folder", "mdPreview ▸
+    /// Settings…") is in the menu bar.
+    @Test func everyMenuPathInTheHelpsTextIsInTheMenus() throws {
+        let (problems, resolved) = Self.unresolvedMenuPaths(try Self.helpText(), in: Self.menuBar())
+        #expect(problems.isEmpty, "\(problems.joined(separator: "\n"))")
+        #expect(resolved >= 10, "only \(resolved) paths resolved")
+    }
+
+    /// The two checks above fail on a Help that is wrong: a shortcut given to the wrong command, a
+    /// shortcut no command has, a renamed menu or item.
+    @Test(arguments: [
+        ("Edit ▸ Undo Tick (⇧⌘Z) undoes.", true),
+        ("Jump to Selection (⌘K) scrolls.", true),
+        ("Press ⌘J.", true),
+        ("Back and Forward (⌘[ and ⌘]) go back and forward.", true),
+        ("Back (⌘[) and Forward (⌘]) go back and forward.", false),
+        ("Edit ▸ Undo Tick (⌘Z) undoes.", false),
+    ])
+    func theShortcutCheckFailsOnAWrongShortcut(_ line: String, _ isWrong: Bool) {
+        let problems = Self.shortcutProblems(in: line).filter { !$0.hasPrefix("only ") }
+        #expect(problems.isEmpty == !isWrong, "\(problems)")
+    }
+
+    @Test(arguments: [
+        ("Choose View ▸ Themes ▸ Open Themes Folder.", true),
+        ("Choose Viewer ▸ Theme.", true),
+        ("Choose File ▸ Open Recently.", true),
+        ("Choose View ▸ Theme ▸ Open Themes Folder, then File ▸ Open Recent.", false),
+        ("Open System Settings ▸ Desktop & Dock.", false),
+    ])
+    func theMenuPathCheckFailsOnARenamedPath(_ line: String, _ isWrong: Bool) {
+        let (problems, _) = Self.unresolvedMenuPaths(line, in: Self.menuBar())
+        #expect(problems.isEmpty == !isWrong, "\(problems)")
+    }
+
     // MARK: - What the document holds
 
     @Test func helpIsAustralianEnglish() throws {
@@ -248,14 +424,31 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: url.path))
     }
 
-    /// Where the app carries the Help, Open Recent leaves it out and the live rule counts it as
-    /// inside the app's bundle (which turns off ticking, restoration, Reveal in Finder and the editor).
-    @Test func helpInsideTheAppIsNotRecent() {
-        let app = URL(fileURLWithPath: "/Applications/mdPreview.app", isDirectory: true)
-        let help = app.appending(path: "Contents/Resources/\(Self.resourceBundleName)/Contents/Resources/Help/mdPreview Help.md")
-        #expect(!DocumentController.isRecent(help, appBundle: app))
-        #expect(DocumentSession.Environment.isInsideAppBundle(
-            Bundle.main.bundleURL.appending(path: "Contents/Resources/\(Self.resourceBundleName)/Contents/Resources/Help/mdPreview Help.md")))
+    /// Where the app carries the Help, Open Recent and the bundle rule count it as inside the app's
+    /// bundle (which turns off ticking, restoration, Reveal in Finder and the editor), and only there:
+    /// not in a copy of the app beside it, nor in another app; a symbolic link into the bundle is
+    /// inside it.
+    @Test func helpInsideTheAppIsNotRecent() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "mdpreview-help-bundle-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let helpPath = "Contents/Resources/\(Self.resourceBundleName)/Contents/Resources/Help/mdPreview Help.md"
+        func make(_ app: String) throws -> URL {
+            let url = folder.appending(path: "\(app)/\(helpPath)")
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("# mdPreview Help\n".utf8).write(to: url)
+            return url
+        }
+        let app = folder.appending(path: "mdPreview.app", directoryHint: .isDirectory)
+        let help = try make("mdPreview.app")
+        let copy = try make("mdPreview.app copy")
+        let other = try make("Other.app")
+        let link = folder.appending(path: "help-link.md")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: help)
+        for (url, inside) in [(help, true), (link, true), (copy, false), (other, false)] {
+            #expect(BundlePath.isInside(url, bundle: app) == inside, "\(url.path)")
+            #expect(DocumentController.isRecent(url, appBundle: app) == !inside, "\(url.path)")
+        }
     }
 
     /// Ticking a box in the Help is refused before anything is written: the boxes are drawn
