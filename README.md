@@ -237,7 +237,7 @@ Printing asks macOS to add its standard page header and footer, and gives the pr
 
 The app follows two of the Mac's accessibility settings (System Settings › Accessibility › Display). With **Reduce Motion** on, the page appears without fading in. Going to a heading (from the sidebar, the Go menu or a `#section` link) is always a jump, never a smooth scroll, whatever the setting. With **Increase Contrast** on, the System theme uses the High Contrast theme's text and border colours (light or dark, as the Mac is); the High Contrast theme itself is unchanged, and your own themes change only if they ask for it (see `docs/themes.md`).
 
-A file that cannot be opened gets an alert saying why and what to try (a file over 16 MB, for example, suggests a text editor). **mdPreview ▸ About mdPreview** names the MIT licence and links to the GitHub page; its credits come from `App/Credits.html`, which the Xcode target copies into the app.
+A file you open yourself that cannot be opened gets an alert saying why and what to try (a file over 16 MB, for example, suggests a text editor); a link in a document to a file that cannot be opened gets the notice described above, which names no file and gives no reason. **mdPreview ▸ About mdPreview** names the MIT licence and links to the GitHub page; its credits come from `App/Credits.html`, which the Xcode target copies into the app.
 
 ### Updates and network use
 

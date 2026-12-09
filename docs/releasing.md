@@ -798,17 +798,20 @@ Act on the part that leaked, then replace its secrets. Don't wait to find out wh
      they would refuse a feed signed with the new key for 20 days ("The key is for good" in (f)).
   3. So before publishing, sign the draft's feed again with the old key. Put the old key in a file in the unsynced
      secrets folder (`mkdir -m 700 /tmp/mdpreview-secrets`, copy the old key's note, then
-     `pbpaste > /tmp/mdpreview-secrets/old-sparkle-key`), and in a scratch folder run:
+     `pbpaste > /tmp/mdpreview-secrets/old-sparkle-key`). Step 5 of (f) deleted Sparkle's tools, so download and check them
+     again exactly as in (f) step 1. Then, in a scratch folder, run:
 
      ```sh
      gh release download vX.Y.Z --pattern appcast.xml --repo jaydenk/mdPreview
      /tmp/mdpreview-sparkle/bin/sign_update --ed-key-file /tmp/mdpreview-secrets/old-sparkle-key appcast.xml
+     /tmp/mdpreview-sparkle/bin/sign_update --verify --ed-key-file /tmp/mdpreview-secrets/old-sparkle-key appcast.xml
      gh release upload vX.Y.Z appcast.xml --clobber --repo jaydenk/mdPreview
      ```
 
      (`sign_update` replaces the feed's signature: Sparkle's `sign_update/main.swift` signs the content without the old
-     one. A draft's assets can still be replaced; a published release's can't.) Then delete the file and the folder,
-     and clear the clipboard.
+     one. A draft's assets can still be replaced; a published release's can't.) The second command must
+     succeed before you upload: it checks the new signature with the old key. Then delete the key file, the secrets
+     folder and `/tmp/mdpreview-sparkle`, and clear the clipboard.
   4. Publish. Every installed copy reads the feed (old key), installs the update (Developer ID), and from then on holds
      the new public key; later releases are signed with the new key alone. Only then delete the old key from your
      password manager.
