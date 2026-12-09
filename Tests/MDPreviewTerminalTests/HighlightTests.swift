@@ -1,6 +1,7 @@
 import Foundation
-import MDPreviewCore
+import Synchronization
 import Testing
+@testable import MDPreviewCore
 @testable import MDPreviewTerminal
 
 private func layOut(_ markdown: String, width: Int, highlights: [Int: [HighlightToken]]) -> LaidOutDocument {
@@ -183,6 +184,10 @@ struct HighlightTests {
 
     // MARK: Store
 
+    /// A deadline no block in these tests comes near, so they do not depend on how busy the
+    /// machine is. The engine's own deadline is tested in the core's HighlighterTests.
+    private static let noDeadline = Duration.seconds(3600)
+
     @MainActor
     private final class Updates {
         var count = 0
@@ -196,7 +201,7 @@ struct HighlightTests {
     }
 
     @MainActor @Test func requestHighlightsABlockAndReportsIt() async {
-        let store = HighlightStore()
+        let store = HighlightStore(timeout: Self.noDeadline)
         let block = CodeBlock(language: "swift", text: "let x = 1\n")
         #expect(store.known(for: [block]).isEmpty)
         let updates = Updates()
@@ -208,7 +213,7 @@ struct HighlightTests {
     }
 
     @MainActor @Test func sameLanguageAndTextIsKnownInALaterDocumentWithoutARequest() async {
-        let store = HighlightStore()
+        let store = HighlightStore(timeout: Self.noDeadline)
         let block = CodeBlock(language: "swift", text: "let y = 2\n")
         let updates = Updates()
         store.request([block]) { updates.count += 1 }
@@ -220,7 +225,7 @@ struct HighlightTests {
     }
 
     @MainActor @Test func blocksWithoutAUsableLanguageNeverReport() async {
-        let store = HighlightStore()
+        let store = HighlightStore(timeout: Self.noDeadline)
         let blocks = [
             CodeBlock(language: nil, text: "a\n"), CodeBlock(language: "", text: "b\n"),
             CodeBlock(language: "no-such-language", text: "c\n"),
@@ -234,8 +239,18 @@ struct HighlightTests {
         #expect(Array(store.known(for: blocks).keys) == [3])
     }
 
+    /// The replacement is requested from inside the first update, so the first document's second
+    /// block has not started: the request loop's own check stops it.
+    ///
+    /// What failed on CI's parallel run (2026-12-08): the second document never reported, within
+    /// 10 s. The replacement cannot lose a race here (it is made on the main actor before the first
+    /// request's loop can go on), but the real engine runs at utility priority with a 2-second
+    /// wall-clock deadline, and on a loaded machine a block can miss it and come back plain, with
+    /// nothing reported. These store tests are not about that deadline, so they use a stand-in
+    /// engine, or the real one with a deadline no block comes near.
     @MainActor @Test func aNewRequestStopsReportingForThePreviousDocument() async {
-        let store = HighlightStore()
+        let engine = HeldEngine()
+        let store = HighlightStore(highlighter: engine.highlighter, timeout: Self.noDeadline)
         let first = [CodeBlock(language: "swift", text: "let a = 1\n"), CodeBlock(language: "swift", text: "let b = 2\n")]
         let second = [CodeBlock(language: "swift", text: "let c = 3\n")]
         let firstUpdates = Updates()
@@ -251,5 +266,88 @@ struct HighlightTests {
         #expect(firstUpdates.count == 1)
         #expect(store.known(for: [first[1]]).isEmpty)
         #expect(store.known(for: second).count == 1)
+        #expect(engine.started == ["let a = 1\n", "let c = 3\n"])
+    }
+
+    /// The other order: the first document's second block is already in the engine when the new
+    /// request comes, and its tokens arrive after it. The stand-in engine holds that block until
+    /// the test lets it go, so the order is the test's, not the scheduler's.
+    @MainActor @Test func aResultArrivingAfterANewRequestIsNeitherReportedNorKept() async {
+        let engine = HeldEngine(holding: "let b = 2\n")
+        defer { engine.release() }
+        let store = HighlightStore(highlighter: engine.highlighter, timeout: Self.noDeadline)
+        let first = [CodeBlock(language: "swift", text: "let a = 1\n"), CodeBlock(language: "swift", text: "let b = 2\n")]
+        let second = [CodeBlock(language: "swift", text: "let c = 3\n")]
+        let firstUpdates = Updates()
+        let secondUpdates = Updates()
+        store.request(first) { firstUpdates.count += 1 }
+        #expect(await firstUpdates.wait(for: 1))
+        await engine.waitUntilHeld()
+        store.request(second) { secondUpdates.count += 1 }
+        engine.release()
+        #expect(await secondUpdates.wait(for: 1))
+        #expect(firstUpdates.count == 1)
+        #expect(store.known(for: [first[1]]).isEmpty)
+        #expect(store.known(for: second).count == 1)
+    }
+}
+
+/// A stand-in for highlight.js: each block comes back as one keyword token at once, except the
+/// block it is told to hold, which waits in the engine until `release()`. Records the blocks it
+/// was given, in order.
+private final class HeldEngine: Sendable {
+    private struct State {
+        var started: [String] = []
+        var isHeld = false
+        var heldWaiter: CheckedContinuation<Void, Never>?
+    }
+
+    /// The state, in a class so the engine's thread and the test can both hold it.
+    private final class Shared: Sendable {
+        let state = Mutex(State())
+        let gate = DispatchSemaphore(value: 0)
+    }
+
+    private let shared = Shared()
+    let highlighter: Highlighter
+
+    init(holding held: String? = nil) {
+        let shared = self.shared
+        highlighter = Highlighter(makePerformer: {
+            { request in
+                let waiter = shared.state.withLock { state -> CheckedContinuation<Void, Never>? in
+                    state.started.append(request.code)
+                    guard request.code == held else { return nil }
+                    state.isHeld = true
+                    defer { state.heldWaiter = nil }
+                    return state.heldWaiter
+                }
+                if request.code == held {
+                    waiter?.resume()
+                    shared.gate.wait()
+                }
+                return [HighlightToken(kind: "keyword", text: request.code)]
+            }
+        })
+    }
+
+    /// The blocks the engine has been given, in order.
+    var started: [String] { shared.state.withLock { $0.started } }
+
+    /// Returns once the held block is in the engine.
+    func waitUntilHeld() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let already = shared.state.withLock { state in
+                if state.isHeld { return true }
+                state.heldWaiter = continuation
+                return false
+            }
+            if already { continuation.resume() }
+        }
+    }
+
+    /// Lets the held block finish. Calling it again does nothing harmful.
+    func release() {
+        shared.gate.signal()
     }
 }
