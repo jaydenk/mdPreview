@@ -368,8 +368,12 @@ tool_version_is() {
   [[ "$said" == "mdpreview $1" ]]
 }
 
-# app_holds_resource <file name>: that file is in the app's Resources and is not empty (the third-party notices, which
-# Acknowledgements opens, and Credits.html, which the About panel shows).
+# The Help document (Help > mdPreview Help), inside the app library's resource bundle, which SwiftPM names after the
+# package and the target (Package.swift: .copy("Resources/Help") on MDPreviewApp).
+HELP_RESOURCE="MDPreviewCore_MDPreviewApp.bundle/Contents/Resources/Help/mdPreview Help.md"
+
+# app_holds_resource <path>: that file, relative to the app's Resources, is there and is not empty (the third-party
+# notices, which Acknowledgements opens, Credits.html, which the About panel shows, and the Help).
 app_holds_resource() {
   local file="$APP/Contents/Resources/$1"
   [[ -s "$file" ]] || { echo "$file is missing or empty"; return 1; }
@@ -396,6 +400,7 @@ check_signed_tools() {
   report "mdpreview: version $version" tool_version_is "$version" || die "the tool's version isn't $version"
   report "mdPreview.app: THIRD-PARTY-NOTICES.md in Resources" app_holds_resource THIRD-PARTY-NOTICES.md || die "the app doesn't hold THIRD-PARTY-NOTICES.md in Resources"
   report "mdPreview.app: Credits.html in Resources" app_holds_resource Credits.html || die "the app doesn't hold Credits.html in Resources"
+  report "mdPreview.app: the Help in Resources" app_holds_resource "$HELP_RESOURCE" || die "the app doesn't hold the Help document ($HELP_RESOURCE) in Resources"
 }
 
 # ---- The builds ----

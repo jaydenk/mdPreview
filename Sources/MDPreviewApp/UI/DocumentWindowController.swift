@@ -148,7 +148,10 @@ final class PageInputs: Sendable {
             backing: .buffered, defer: true)
         window.contentMinSize = Self.minimumContentSize
         window.tabbingIdentifier = Self.tabbingIdentifier
-        window.isRestorable = true
+        // A document inside the app's bundle (the Help, the notices) is not reopened at the next
+        // launch: by then the app may have been moved or updated, and the restored window could show
+        // the old app's copy. Choosing it again opens the current one.
+        window.isRestorable = !environment.isInsideAppBundle(url)
         window.toolbarStyle = .unified
         window.titleVisibility = .visible
         super.init(window: window)
@@ -1007,8 +1010,12 @@ extension DocumentWindowController {
 
     // MARK: Validation
 
-    private var canRevealInFinder: Bool { !session.isFileMissing }
-    private func canOpen(in editor: URL?) -> Bool { editor != nil && !session.isFileMissing }
+    /// A document inside the app's bundle (the Help, the notices) is neither revealed in Finder,
+    /// which would open a Finder window inside the app, nor opened in an editor, which must not change
+    /// a file in a signed app. Copy Path and Share still work: they only copy.
+    private var isInsideAppBundle: Bool { environment.isInsideAppBundle(session.url) }
+    private var canRevealInFinder: Bool { !session.isFileMissing && !isInsideAppBundle }
+    private func canOpen(in editor: URL?) -> Bool { editor != nil && !session.isFileMissing && !isInsideAppBundle }
 
     /// The toolbar's Open in Editor and Reveal in Finder are enabled as File's items are; the
     /// editor's tool tip names it, as the menu item's title does.

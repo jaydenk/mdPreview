@@ -62,10 +62,17 @@ import WebKit
                                defaults: defaults)
     }
 
+    /// Whether the windows made from now on treat their file as inside the app's bundle, as the
+    /// Help and the notices are in the app. The real rule asks where `Bundle.main` is, which under
+    /// `swift test` is the test runner, so a test says it instead.
+    var insideAppBundle = false
+
     var environment: DocumentSession.Environment {
-        DocumentSession.Environment(
+        let insideAppBundle = insideAppBundle
+        return DocumentSession.Environment(
             writeClipboard: { [weak self] in self?.clipboard.append($0) },
-            open: { [weak self] in self?.opened.append($0) })
+            open: { [weak self] in self?.opened.append($0) },
+            isInsideAppBundle: { _ in insideAppBundle })
     }
 
     /// `otherWindows` and `documentWindows` are none unless a test says otherwise, so a window never

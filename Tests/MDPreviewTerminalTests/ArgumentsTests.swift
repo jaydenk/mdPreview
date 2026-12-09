@@ -229,6 +229,35 @@ struct ArgumentsTests {
         }
     }
 
+    /// The Mac app's Help document (`Sources/MDPreviewApp/Resources/Help/mdPreview Help.md`) lists
+    /// the viewer's keys in a table under its "Keys in the viewer" heading: each row is a key
+    /// (`keys` in code) and what it does, word for word as `KeyHelp.entries` has them.
+    @Test func helpDocumentListsEveryKey() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let help = try String(
+            contentsOf: root.appending(path: "Sources/MDPreviewApp/Resources/Help/mdPreview Help.md"), encoding: .utf8)
+        var rows: [KeyHelp.Entry] = []
+        var inKeys = false
+        for line in help.components(separatedBy: "\n") {
+            if line.hasPrefix("#") {
+                inKeys = line == "### Keys in the viewer"
+            } else if inKeys, line.hasPrefix("| `") {
+                let cells = line.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+                guard cells.count == 2, cells[0].hasPrefix("`"), cells[0].hasSuffix("`") else {
+                    Issue.record("not a key row: \(line)")
+                    continue
+                }
+                rows.append(KeyHelp.Entry(keys: String(cells[0].dropFirst().dropLast()), action: cells[1]))
+            }
+        }
+        #expect(rows == KeyHelp.entries)
+        for entry in KeyHelp.entries where !rows.contains(entry) {
+            Issue.record("the Help has no row for \(entry.keys): \(entry.action)")
+        }
+        #expect(help.contains("man mdpreview"))
+    }
+
     @Test func manPageCoversTheHelpTextsOptionsEnvironmentAndExitStatus() throws {
         let page = try Self.manPage()
         for section in ["NAME", "SYNOPSIS", "DESCRIPTION", "OPTIONS", "KEYS", "ENVIRONMENT", "FILES",

@@ -25,11 +25,15 @@ import os
 }
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
-    static let helpURL = URL(string: "https://github.com/jaydenk/mdPreview#readme")!
-
     let services: AppServices
     /// The bundled licence notices; nil when they are not bundled (as under `swift test`).
     let acknowledgementsURL: URL?
+    /// The Help document (`bundledHelpURL`); nil when it is not bundled.
+    let helpDocumentURL: URL?
+    /// Opens a file as a document window, as File ▸ Open does (`liveOpenDocument`); a recorder in tests.
+    private let openDocument: @MainActor (URL) -> Void
+    /// Shows the Open panel when there is nothing to open (`liveOpenPanel`); a recorder in tests.
+    private let presentOpenPanel: @MainActor () -> Void
     private var settingsWindow: SettingsWindowController?
     /// The smoke test is running: nothing is asked of the reader, and the app quits after reporting.
     private let isSmokeRun: Bool
@@ -39,12 +43,18 @@ import os
 
     init(services: AppServices,
          acknowledgementsURL: URL? = Bundle.main.url(forResource: "THIRD-PARTY-NOTICES", withExtension: "md"),
+         helpDocumentURL: URL? = AppDelegate.bundledHelpURL,
          environment: [String: String] = [:],
-         documentWindows: @escaping @MainActor () -> [DocumentWindowController] = AppDelegate.openDocumentWindows)
+         documentWindows: @escaping @MainActor () -> [DocumentWindowController] = AppDelegate.openDocumentWindows,
+         openDocument: @escaping @MainActor (URL) -> Void = AppDelegate.liveOpenDocument,
+         presentOpenPanel: @escaping @MainActor () -> Void = AppDelegate.liveOpenPanel)
     {
         self.services = services
         self.acknowledgementsURL = acknowledgementsURL
+        self.helpDocumentURL = helpDocumentURL
         self.documentWindows = documentWindows
+        self.openDocument = openDocument
+        self.presentOpenPanel = presentOpenPanel
         isSmokeRun = SmokeReport.isEnabled(environment: environment)
         super.init()
         // The smoke test opens one document and reports on it: windows from an earlier run must
@@ -95,8 +105,30 @@ import os
     /// shown instead (on the next turn, once AppKit has finished asking).
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
         if isSmokeRun { return false }
-        Task { @MainActor in NSDocumentController.shared.openDocument(nil) }
+        let present = presentOpenPanel
+        Task { @MainActor in present() }
         return false
+    }
+
+    /// The document controller's Open panel, which is non-modal (`beginOpenPanel(_:forTypes:completionHandler:)`,
+    /// `NSDocumentController.h`), so the menus, Help among them, still work while it is up.
+    static func liveOpenPanel() {
+        NSDocumentController.shared.openDocument(nil)
+    }
+
+    /// Opens `url` in a document window of its own (or brings it forward if it is open already), by
+    /// the path File ▸ Open takes, and presents any error.
+    static func liveOpenDocument(_ url: URL) {
+        NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, error in
+            guard let error else { return }
+            MainActor.assumeIsolated { _ = NSDocumentController.shared.presentError(error) }
+        }
+    }
+
+    /// The Help document, bundled with the app library (`Resources/Help` in `Package.swift`); nil if
+    /// the build left it out.
+    nonisolated static var bundledHelpURL: URL? {
+        Bundle.module.url(forResource: "mdPreview Help", withExtension: "md", subdirectory: "Help")
     }
 
     /// Document windows are restored by `NSDocument`'s own restoration, which is secure-coding ready.
@@ -138,13 +170,11 @@ import os
         controller.showWindow(sender)
     }
 
-    /// Opens the licence notices as an ordinary document window.
+    /// Opens the licence notices as a document window. Like the Help, they are inside the app's
+    /// bundle, so they cannot be ticked or edited and are not reopened at the next launch.
     @objc func showAcknowledgements(_ sender: Any?) {
         guard let url = acknowledgementsURL else { return }
-        NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, error in
-            guard let error else { return }
-            MainActor.assumeIsolated { _ = NSDocumentController.shared.presentError(error) }
-        }
+        openDocument(url)
     }
 
     @objc func chooseTheme(_ sender: NSMenuItem) {
@@ -171,8 +201,12 @@ import os
     @objc func zoomIn(_ sender: Any?) { services.settings.zoomIn() }
     @objc func zoomOut(_ sender: Any?) { services.settings.zoomOut() }
 
+    /// Opens the Help document in mdPreview itself, in a window of its own, whether or not any
+    /// window is open (the app delegate answers this from the responder chain's end, and the Open
+    /// panel shown at launch is non-modal).
     @objc func openHelp(_ sender: Any?) {
-        NSWorkspace.shared.open(Self.helpURL)
+        guard let url = helpDocumentURL else { return }
+        openDocument(url)
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -180,6 +214,8 @@ import os
         switch menuItem.action {
         case #selector(showAcknowledgements(_:)):
             return acknowledgementsURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        case #selector(openHelp(_:)):
+            return helpDocumentURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
         case #selector(actualSize(_:)):
             return zoom != 1
         case #selector(zoomIn(_:)):

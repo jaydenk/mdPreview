@@ -243,6 +243,21 @@ else
   echo "FAIL: check_signed_tools checks Credits.html" >&2
   failures=$((failures + 1))
 fi
+# The Help lives in the app library's resource bundle, a path with a space in it.
+help_path="$resource_app/Contents/Resources/MDPreviewCore_MDPreviewApp.bundle/Contents/Resources/Help/mdPreview Help.md"
+expect 1 "missing or empty" "app_holds_resource: a missing Help fails" env_call APP="$resource_app" app_holds_resource "MDPreviewCore_MDPreviewApp.bundle/Contents/Resources/Help/mdPreview Help.md"
+mkdir -p "$(dirname "$help_path")"
+: >"$help_path"
+expect 1 "missing or empty" "app_holds_resource: an empty Help fails" env_call APP="$resource_app" app_holds_resource "MDPreviewCore_MDPreviewApp.bundle/Contents/Resources/Help/mdPreview Help.md"
+printf '# mdPreview Help\n' >"$help_path"
+expect 0 "is present" "app_holds_resource: a non-empty Help passes" env_call APP="$resource_app" app_holds_resource "MDPreviewCore_MDPreviewApp.bundle/Contents/Resources/Help/mdPreview Help.md"
+if grep -q '^HELP_RESOURCE="MDPreviewCore_MDPreviewApp.bundle/Contents/Resources/Help/mdPreview Help.md"$' "$scripts/release.sh" \
+  && grep -q 'report "mdPreview.app: the Help in Resources" app_holds_resource "$HELP_RESOURCE"' "$scripts/release.sh"; then
+  echo "ok: check_signed_tools checks the Help" >&2
+else
+  echo "FAIL: check_signed_tools checks the Help" >&2
+  failures=$((failures + 1))
+fi
 
 echo "release.sh has_no_entitlements:" >&2
 # Ad hoc signed copies of a system tool, with the entitlements each case needs.

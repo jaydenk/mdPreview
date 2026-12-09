@@ -977,7 +977,7 @@ extension MenuCommandTests {
 }
 
 /// Application bundles made in a temporary folder: just enough Info.plist for `Bundle` to read.
-private final class FakeApps {
+final class FakeApps {
     let folder: URL
 
     init() throws {
