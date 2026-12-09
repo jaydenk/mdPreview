@@ -1079,8 +1079,18 @@ struct ViewerTests {
         var offset = pty.offset
         try pty.send("e")
         _ = try await pty.waitForOutput(containing: "editor-ready", afterOffset: offset, timeout: timeout)
+        let editorID = try #require(pid_t(
+            String(contentsOf: workspace.editorProcessFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
         try pty.send("\u{1A}")
+        // Ctrl-Z stops the whole foreground group, viewer and editor, but each process stops when it
+        // next runs, and bash takes the terminal back only once it has seen the stop. Typed before
+        // all three, `fg` was read by an editor not yet stopped: under load here it vanished, the
+        // job stayed stopped, and bash read the next line as a command. (The loop below could not
+        // tell: until bash takes the terminal back, the job is still the foreground group.) So
+        // wait for both stops and for bash to list the job as stopped.
         try await pty.waitForStop(of: job, by: SIGTSTP, timeout: timeout)
+        try await pty.waitForStop(of: editorID, by: SIGTSTP, timeout: timeout)
+        try await pty.waitUntilShellListsJobStopped(timeout: timeout)
 
         offset = pty.offset
         try pty.send("fg\r")
