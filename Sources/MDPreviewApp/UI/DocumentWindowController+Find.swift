@@ -49,8 +49,9 @@ extension DocumentWindowController {
         updateMatchCount(immediately: true)
         let page = page
         let findInPage = findInPage
+        let beep = beep
         Task { @MainActor in
-            if await !findInPage(page, text, backwards) { NSSound.beep() }
+            if await !findInPage(page, text, backwards) { beep() }
         }
     }
 
@@ -152,10 +153,11 @@ extension DocumentWindowController {
     /// on the find pasteboard, so other apps offer it too.
     @objc func useSelectionForFind(_ sender: Any?) {
         let page = page
+        let beep = beep
         Task { @MainActor [weak self] in
             let selected = await page.selectedText()
             guard let self, let text = FindPasteboard.searchString(in: selected) else {
-                NSSound.beep()
+                beep()
                 return
             }
             self.documentToolbar.revealSearchField()
@@ -169,8 +171,9 @@ extension DocumentWindowController {
     /// selected (a caret included) it beeps and does nothing.
     @objc override func centerSelectionInVisibleArea(_ sender: Any?) {
         let page = page
+        let beep = beep
         Task { @MainActor in
-            if await !page.revealSelection() { NSSound.beep() }
+            if await !page.revealSelection() { beep() }
         }
     }
 }

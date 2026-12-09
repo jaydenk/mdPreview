@@ -20,6 +20,8 @@ import WebKit
     let findPasteboard = NSPasteboard(name: .init("mdPreview.test.\(UUID().uuidString)"))
     /// What the window would have VoiceOver announce; nothing reaches the real accessibility system.
     let announced = AnnouncementLog()
+    /// How many times the window would have beeped; no test ever plays the system sound.
+    private(set) var beeps = 0
     private(set) var opened: [LinkTarget] = []
     private(set) var clipboard: [String] = []
     /// The windows an Open panel was asked for on; no panel is ever shown.
@@ -87,7 +89,8 @@ import WebKit
         let url = url ?? file
         let controller = DocumentWindowController(
             url: url, loaded: try DocumentLoader.load(url), services: services, environment: environment,
-            findPasteboard: findPasteboard, announce: { [announced] in announced.items.append($0) }, opener: opener,
+            findPasteboard: findPasteboard, announce: { [announced] in announced.items.append($0) },
+            beep: { [weak self] in self?.beeps += 1 }, opener: opener,
             // No frame or sidebar autosave: they would write to the test runner's defaults.
             autosaves: false, otherWindows: otherWindows, documentWindows: documentWindows)
         // Counting follows the Find field at once: no test waits in real time for typing to pause.

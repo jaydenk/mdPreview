@@ -1085,6 +1085,24 @@ private let longDocument = (0..<6).map { section in
 /// Every pasteboard here is a named one of the test's own, released afterwards: the real find
 /// pasteboard is shared with every app on the Mac and is never read or written by a test.
 @MainActor @Suite(.webPages) struct DocumentWindowFindTests {
+    /// Find Next with no match, Use Selection for Find and Jump to Selection with nothing selected
+    /// beep through the window's injected `beep`, which tests record: no test plays a sound.
+    @Test func failedSearchesBeepThroughTheInjectedSound() async throws {
+        let fixture = try WindowFixture("# Title\n\nSome words here.\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        controller.findInPage = { _, _, _ in false }
+        controller.searchField?.stringValue = "absent"
+        controller.findNextMatch(nil)
+        #expect(await eventually { fixture.beeps == 1 })
+        controller.useSelectionForFind(nil)
+        #expect(await eventually { fixture.beeps == 2 })
+        controller.centerSelectionInVisibleArea(nil)
+        #expect(await eventually { fixture.beeps == 3 })
+    }
+
     static func withPasteboard(_ body: (NSPasteboard) throws -> Void) rethrows {
         let pasteboard = NSPasteboard(name: .init("mdPreview.test.\(UUID().uuidString)"))
         defer { pasteboard.releaseGlobally() }
@@ -1587,7 +1605,8 @@ private let longDocument = (0..<6).map { section in
                 url: fixture.file, loaded: try DocumentLoader.load(fixture.file), services: fixture.services,
                 environment: DocumentSession.Environment(
                     writeClipboard: { _ in }, open: { _ in }, reducesMotion: { reduces }),
-                findPasteboard: fixture.findPasteboard, announce: { _ in }, opener: fixture.opener, autosaves: false,
+                findPasteboard: fixture.findPasteboard, announce: { _ in }, beep: {}, opener: fixture.opener,
+                autosaves: false,
                 otherWindows: { [] }, documentWindows: { [] })
             #expect(controller.revealDuration == (reduces ? 0 : 0.12))
             controller.stop()

@@ -72,6 +72,9 @@ final class PageInputs: Sendable {
     let findPasteboard: NSPasteboard
     /// Asks VoiceOver to speak the page's notices (`DocumentPage.liveAnnounce`; a recorder in tests).
     private let announce: @MainActor (String) -> Void
+    /// Plays the system alert sound for a search or jump that found nothing (`NSSound.beep`; a
+    /// recorder in tests, so no test can beep).
+    let beep: @MainActor () -> Void
     /// Opens other documents (`DocumentOpener.live`; a recorder in tests).
     private let opener: DocumentOpener
     // Search state, used by `DocumentWindowController+Find.swift` (internal only so that file can
@@ -115,14 +118,15 @@ final class PageInputs: Sendable {
     /// which the new window cascades from; `documentWindows` gives every open document window,
     /// whatever its state, which decides whether it takes the saved frame.
     ///
-    /// `findPasteboard` is `liveFindPasteboard` in the app, `announce` is `DocumentPage.liveAnnounce`
-    /// and `opener` is `DocumentOpener.live`; none has a default, so nothing (a test least of all)
-    /// reaches the find pasteboard every app shares, the accessibility system, an Open panel or the
-    /// document controller without saying so.
+    /// `findPasteboard` is `liveFindPasteboard` in the app, `announce` is `DocumentPage.liveAnnounce`,
+    /// `beep` is `NSSound.beep` and `opener` is `DocumentOpener.live`; none has a default, so nothing
+    /// (a test least of all) reaches the find pasteboard every app shares, the accessibility system,
+    /// the speakers, an Open panel or the document controller without saying so.
     init(url: URL, loaded: LoadedDocument, services: AppServices,
          environment: DocumentSession.Environment = DocumentWindowController.liveEnvironment,
          findPasteboard: NSPasteboard,
          announce: @escaping @MainActor (String) -> Void,
+         beep: @escaping @MainActor () -> Void,
          opener: DocumentOpener,
          autosaves: Bool = true,
          otherWindows: @MainActor () -> [NSWindow] = AppDelegate.visibleDocumentWindows,
@@ -132,6 +136,7 @@ final class PageInputs: Sendable {
         self.environment = environment
         self.findPasteboard = findPasteboard
         self.announce = announce
+        self.beep = beep
         self.opener = opener
         let inputs = PageInputs(documentFolder: url.deletingLastPathComponent())
         self.inputs = inputs

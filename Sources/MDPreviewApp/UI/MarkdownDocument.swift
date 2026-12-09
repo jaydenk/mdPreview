@@ -113,7 +113,7 @@ public final class MarkdownDocument: MDPDocumentBase {
         addWindowController(DocumentWindowController(
             url: url, loaded: loadedDocument, services: services,
             findPasteboard: DocumentWindowController.liveFindPasteboard, announce: DocumentPage.liveAnnounce,
-            opener: .live))
+            beep: { NSSound.beep() }, opener: .live))
         presentShareError = { [weak self] error in self?.presentOnWindow(error) }
     }
 
