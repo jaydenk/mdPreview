@@ -303,7 +303,10 @@ have to download the app by hand. So keep two copies: the login keychain's, wher
 your password manager.
 
 1. Download Sparkle 2.10.1's distribution into a scratch folder outside the checkout, and check it against the SHA-256
-   GitHub publishes for it (`gh api repos/sparkle-project/Sparkle/releases/tags/2.10.1`):
+   GitHub publishes for it (`gh api repos/sparkle-project/Sparkle/releases/tags/2.10.1`). (The app and the pipeline
+   don't use this download: `App/project.yml` pins Sparkle to the commit the 2.10.1 tag points at, and
+   `Scripts/release.sh` signs with the `sign_update` that comes with that package. This copy is only for
+   `generate_keys`.)
 
    ```sh
    mkdir -m 700 /tmp/mdpreview-sparkle
@@ -376,7 +379,9 @@ in `App/Info.plist`.
    `Sources/MDPreviewTerminal/Arguments.swift` and the expectation in `ArgumentsTests.versionString` to the same, and
    raise `CURRENT_PROJECT_VERSION` by one (0.1.0's was `1`, 0.2.0's is `2`): Sparkle offers an update only when its
    build is higher than the installed copy's. `Scripts/version.sh` prints the version and fails, naming the file, if
-   they differ or the build is not a whole number. The man page carries no version (its `.Os` line is left blank, as
+   they differ or the build is not a whole number, and `Scripts/release.sh` refuses, before building, a build that is
+   not higher than the previous release tag's (the newest `v*` tag before the commit, its `App/project.yml` read with
+   `git show`; with no earlier tag it says so and goes on). The man page carries no version (its `.Os` line is left blank, as
    `mandoc -T lint` asks); change its `.Dd` date only when its text changes.
 2. Add a section for that version to `CHANGELOG.md`. The release notes are taken from it, and the release script
    refuses a tag with no section, an empty one, or one with sub-headings and nothing under them.
@@ -406,9 +411,10 @@ in `App/Info.plist`.
    release" (GitHub's REST documentation, "Get the latest release"), so no installed copy is offered a version before
    you publish it. Signing the update and writing the appcast are local and quick, so they have no limit of their own.
    Apple is asked three times
-   (the app, the DMG, the terminal tool), and each wait is limited to 25 minutes; the archive is limited to 20 minutes,
-   the export to 10, the wait for the terminal tool's ticket to 15 and the checks to 30. The whole job is limited to
-   165 minutes, the sum of those limits plus 15 for the rest, so it never stops a run before one of them can say
+   (the app, the DMG, the terminal tool), and each wait is limited to 25 minutes; resolving the Swift packages (Sparkle,
+   from GitHub, at the pinned commit) is limited to 10 minutes, the archive to 20, the export to 10, the wait for the
+   terminal tool's ticket to 15 and the checks to 30. The whole job is limited to 175 minutes, the sum of those limits
+   plus 15 for the rest, so it never stops a run before one of them can say
    what stalled. If a limit is reached the job fails with a message saying which, and re-running the job
    starts again from the beginning, submitting again.
 
@@ -484,6 +490,13 @@ Failures this pipeline is built to name:
   public key in the plist are from different pairs: `generate_keys -p` on this Mac prints the public key of the key in
   your login keychain. Set whichever half is wrong as setup (f) says; never ship until they match, or no installed copy
   could take the next update.
+- **"Sparkle resolved to …, not the revision App/project.yml pins", or resolving the packages "didn't finish in 10
+  minutes".** The pin in `App/project.yml` is a commit, and the run stops before anything is signed if SwiftPM resolved
+  anything else (or couldn't reach GitHub). Don't change the pin to make the run pass: find out why the package moved.
+  Moving to a new Sparkle is a change of its own, with the new tag's commit checked as the comment in
+  `App/project.yml` says.
+- **"CURRENT_PROJECT_VERSION is N, not higher than vX.Y.Z's N".** Raise the build by one ("Cutting a release",
+  step 1).
 - **The archive "didn't finish in 20 minutes".** On a runner nobody can answer a prompt, so the signing key's access list
   may be blocking `codesign`. Fix it in `signing-material.sh`'s `security import`.
 - **Notarising a file "didn't finish within the time limit".** Apple may still be processing it. `xcrun notarytool
@@ -732,9 +745,14 @@ Act on the part that leaked, then replace its secrets. Don't wait to find out wh
   (`41898282+github-actions[bot]@users.noreply.github.com`); check the author as well as the title. Both are set by
   the workflow, and anyone holding the key could copy them, so a commit you can't match to a published release is
   suspect even when they look right.
-- **Sparkle's update key (`SPARKLE_ED_PRIVATE_KEY`, or a copy of it):** whoever has it can sign an update that passes
-  the key check, though Sparkle also checks the update's Apple code signature, and only what the feed names is ever
-  offered. Make a new pair and ship it first. In Keychain Access, delete the old key from the login keychain (the item
+- **Sparkle's update key (`SPARKLE_ED_PRIVATE_KEY`, or a copy of it):** whoever has it can sign an update that every
+  installed copy accepts. Sparkle 2.10.1 (`Sparkle/SUUpdateValidator.m`) installs an update whose EdDSA signature
+  verifies *or* whose Apple code signature is the same Developer ID team's (the either-or that allows changing the
+  key), so the key alone is enough, without the certificate, for anyone who can also put a feed in front of installed
+  copies. What stands in their way is the feed: copies read the latest published release's `appcast.xml`, and
+  published releases are immutable, so a published feed can't be swapped; someone who can publish a release on
+  `jaydenk/mdPreview`, or who controls a reader's network so that a forged feed is served for github.com, could. So act
+  at once. Make a new pair and ship it first. In Keychain Access, delete the old key from the login keychain (the item
   "Private key for signing Sparkle updates"; `generate_keys` keeps one key and would otherwise report the old one), then
   do (f) again from step 1: a new public key in `App/Info.plist`, the new private key in `SPARKLE_ED_PRIVATE_KEY` and
   in your password manager (in place of the old copy). Cut a release. Installed copies still hold the old public key,

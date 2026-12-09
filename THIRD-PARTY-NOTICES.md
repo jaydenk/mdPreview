@@ -75,7 +75,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## Sparkle
 
 - Project: https://github.com/sparkle-project/Sparkle
-- Version: 2.10.1, the release's Swift Package Manager artefact (`Sparkle-for-Swift-Package-Manager.zip`, SHA-256 `4c2e48a3e50ebcc2c88a58a4c7264a1a99c3c31857ce754357afb9cdb323022a`), linked by the Mac app only (`App/project.yml`); the terminal tool does not include it
+- Version: 2.10.1 (commit `ab7d71291238df6e0492143b120c9b696a35f603`, which `App/project.yml` pins), the release's Swift Package Manager artefact (`Sparkle-for-Swift-Package-Manager.zip`, SHA-256 `4c2e48a3e50ebcc2c88a58a4c7264a1a99c3c31857ce754357afb9cdb323022a`), linked by the Mac app only (`App/project.yml`); the terminal tool does not include it
 - Embedded in the app as `Contents/Frameworks/Sparkle.framework`, unmodified
 - Licence: MIT, with the licences of the code Sparkle itself includes (its `LICENSE`, whole, below)
 
