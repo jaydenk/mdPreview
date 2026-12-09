@@ -124,6 +124,7 @@ the Homebrew tap run to finish (a green run, and a commit titled `mdpreview <ver
 - [ ] Run `mdpreview --version` → it prints `mdpreview <version>`, with no Gatekeeper block.
 - [ ] Run `man mdpreview` → the manual shows. In a new zsh window type `mdpreview --` and press Tab, then do the same in a new fish window → each lists `--color`, `--width`, `--help` and `--version`. (From 0.2.0; the formula for an earlier release installs neither.)
 - [ ] Run `brew install --cask jaydenk/tap/mdpreview-app` → it installs `mdPreview.app` into `/Applications` without an error.
+- [ ] Run `brew cat --cask jaydenk/tap/mdpreview-app | grep auto_updates` → `auto_updates true`, so `brew upgrade` leaves the app to Check for Updates… (from 0.2.0; the cask for an earlier release has no such line).
 - [ ] Open mdPreview from `/Applications` and open `~/Desktop/release-check/tick.md` → it opens with no warning beyond the ordinary first-open question, and shows the file.
 - [ ] Run `brew uninstall mdpreview` → it finishes, and `command -v mdpreview` prints nothing.
 - [ ] Quit mdPreview, then run `brew uninstall --cask --zap mdpreview-app` → it finishes, and `/Applications/mdPreview.app` is gone.

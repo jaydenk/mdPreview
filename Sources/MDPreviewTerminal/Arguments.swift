@@ -30,7 +30,7 @@ public struct UsageError: Error, Equatable {
 }
 
 public enum Arguments {
-    public static let version = "0.1.0"
+    public static let version = "0.2.0"
 
     /// The line that follows every usage error on standard error.
     static let usageHint = "Try 'mdpreview --help' for usage."

@@ -1,7 +1,7 @@
 .\" The manual for the mdpreview terminal tool, in mdoc(7). Checked with mandoc -T lint by
 .\" Scripts/test-release.sh. The KEYS list follows KeyHelp.entries (Sources/MDPreviewTerminal/View/KeyHelp.swift)
 .\" entry for entry, in the same order: ArgumentsTests.manPageListsEveryKey fails when they differ.
-.Dd December 8, 2026
+.Dd December 9, 2026
 .Dt MDPREVIEW 1
 .Os
 .Sh NAME
@@ -95,6 +95,12 @@ and
 .Li body .
 .It
 A link with any other scheme is not opened; the status bar says so.
+Nor is a web address written without
+.Li //
+and a host, or with a backslash before its path
+.Pq Li https:example.com , https:/x ,
+since a browser would read a different host into it; it gets no hyperlink
+either.
 .El
 .Sh OPTIONS
 .Bl -tag -width Ds

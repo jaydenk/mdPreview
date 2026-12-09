@@ -372,11 +372,12 @@ in `App/Info.plist`.
 
 ## Cutting a release
 
-1. Set `MARKETING_VERSION` in `App/project.yml` to the new version (the first release is `0.1.0`, already set), and
-   `Arguments.version` in `Sources/MDPreviewTerminal/Arguments.swift` to the same, and raise `CURRENT_PROJECT_VERSION`
-   by one (0.1.0's was `1`): Sparkle offers an update only when its build is higher than the installed copy's.
-   `Scripts/version.sh` prints the version and fails, naming the file, if they differ or the build is not a whole
-   number.
+1. Set `MARKETING_VERSION` in `App/project.yml` to the new version, `Arguments.version` in
+   `Sources/MDPreviewTerminal/Arguments.swift` and the expectation in `ArgumentsTests.versionString` to the same, and
+   raise `CURRENT_PROJECT_VERSION` by one (0.1.0's was `1`, 0.2.0's is `2`): Sparkle offers an update only when its
+   build is higher than the installed copy's. `Scripts/version.sh` prints the version and fails, naming the file, if
+   they differ or the build is not a whole number. The man page carries no version (its `.Os` line is left blank, as
+   `mandoc -T lint` asks); change its `.Dd` date only when its text changes.
 2. Add a section for that version to `CHANGELOG.md`. The release notes are taken from it, and the release script
    refuses a tag with no section, an empty one, or one with sub-headings and nothing under them.
 3. In the commit that will be tagged, replace `Unreleased` in that version's heading with the release date, from
