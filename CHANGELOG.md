@@ -71,6 +71,7 @@ All notable changes to mdPreview are recorded here. The format follows [Keep a C
 - Both tools keep only the address and the fields `to`, `cc`, `bcc`, `subject` and `body` of an email link; any other field (some mail apps attach a file from your Mac for `attach`) and anything after `#` are dropped. The app used to open email links with every field.
 - The terminal tool writes no `file://` hyperlinks, so no link in a document can hand a script, a `.command` file or an app to macOS to run.
 - Text from a document has its control and bidirectional characters removed wherever the tools show it outside the page itself, such as the terminal's window title and the app's link status box and print title. The link status shows a web address without any user name before its host, and an international domain name in its ASCII form, so a look-alike cannot pass for the real address.
+- Mac app: a link to a Markdown file that cannot be opened no longer shows macOS's alert, whose text named the file as the document spelt it (bidirectional characters included); a notice of fixed words says the linked document could not be opened.
 - An update is installed only if its signature verifies with the project's update key (or, when the key is changed, it is signed by the same Apple Developer ID team), from a feed that is itself signed.
 
 ## [0.1.0] - 2026-12-08

@@ -151,6 +151,8 @@ private final class HighlightCalls: Sendable {
     private(set) var loads = 0
     private(set) var toggles = 0
     var failLoads = false
+    /// Whether the stand-in link opener reports that it could not open what it was given.
+    var failOpens = false
     /// Runs straight after a successful tick, before the session reads the file back.
     var afterToggle: (() -> Void)?
     private(set) var changes = 0
@@ -189,7 +191,10 @@ private final class HighlightCalls: Sendable {
                 return result
             },
             writeClipboard: { [unowned self] in clipboard.append($0) },
-            open: { [unowned self] in opened.append($0) })
+            open: { [unowned self] target, failed in
+                opened.append(target)
+                if failOpens { failed() }
+            })
         let loaded = try DocumentLoader.load(file)
         session = DocumentSession(
             url: file, loaded: loaded, page: page, settings: settings, positions: positions,
@@ -521,7 +526,7 @@ private let tasksText = """
             url: harness.file, loaded: try DocumentLoader.load(harness.file), page: harness.page,
             settings: harness.settings, positions: harness.positions, highlights: harness.highlights,
             undoManager: UndoManager(),
-            environment: DocumentSession.Environment(writeClipboard: { _ in }, open: { _ in }))
+            environment: DocumentSession.Environment(writeClipboard: { _ in }, open: { _, _ in }))
         #expect(session.isReadOnly)
     }
 
@@ -1668,7 +1673,7 @@ private let tasksText = """
         let reopened = DocumentSession(
             url: harness.file, loaded: try DocumentLoader.load(harness.file), page: page, settings: harness.settings,
             positions: harness.positions, highlights: harness.highlights, undoManager: UndoManager(),
-            environment: DocumentSession.Environment(writeClipboard: { _ in }, open: { _ in }))
+            environment: DocumentSession.Environment(writeClipboard: { _ in }, open: { _, _ in }))
         defer { reopened.stop() }
         reopened.start()
         reopened.handle(.ready)
@@ -1691,7 +1696,7 @@ private let tasksText = """
         let rebuilt = DocumentSession(
             url: harness.file, loaded: try DocumentLoader.load(harness.file), page: page, settings: harness.settings,
             positions: harness.positions, highlights: harness.highlights, undoManager: UndoManager(),
-            environment: DocumentSession.Environment(writeClipboard: { _ in }, open: { _ in }))
+            environment: DocumentSession.Environment(writeClipboard: { _ in }, open: { _, _ in }))
         defer { rebuilt.stop() }
         rebuilt.carryJumps(from: harness.session)
         rebuilt.start()
@@ -1731,6 +1736,19 @@ private let tasksText = """
         #expect(harness.page.events(since: mark) == [
             .notice("That kind of link is not opened: mailto"), .notice("Copied."),
         ])
+    }
+
+    /// A linked document that cannot be opened is reported by the page's notice in fixed words that
+    /// name no file: the name came from the document, which could make an alert say anything.
+    @Test func aLinkedDocumentThatCannotBeOpenedGivesAFixedNotice() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        harness.failOpens = true
+        let mark = harness.page.mark
+        harness.session.handleLink("%E2%80%AEtxt.exe%20missing.md")
+        #expect(harness.opened.count == 1)
+        #expect(harness.page.events(since: mark) == [.notice("That linked document could not be opened.")])
     }
 
     /// A web address without `//` and a host is refused by the link policy, so it is not opened.

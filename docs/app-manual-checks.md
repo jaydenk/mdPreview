@@ -301,6 +301,7 @@ only: prove the update path" in `docs/release-checklist.md`, and from 0.3.0 its 
 
 - [ ] Add `[to other](other.md)` and `[to target](other.md#target-heading)` to a copy of a document in the scratch folder, and click the first → `other.md` opens in a window, at the top.
 - [ ] Click the second → `other.md` opens, scrolled to "Target heading".
+- [ ] Add `[gone](%E2%80%AEtxt.exe%20missing.md)` (no such file) and click it → no alert appears; a notice on the page reads `That linked document could not be opened.` and names no file.
 - [ ] Add `[to a heading](#section-3)` to `long.md` and click it → the page scrolls to "Section 3" in the same window.
 - [ ] Click a link to `https://example.com` → it opens in your default browser, and mdPreview stays as it is.
 - [ ] Add `[a script](run-me.command)` and click it → Finder opens with the file selected; the script does not run (no `RAN-THE-SCRIPT` file appears).

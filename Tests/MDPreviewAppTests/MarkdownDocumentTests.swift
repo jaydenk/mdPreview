@@ -73,7 +73,7 @@ import WebKit
         let insideAppBundle = insideAppBundle
         return DocumentSession.Environment(
             writeClipboard: { [weak self] in self?.clipboard.append($0) },
-            open: { [weak self] in self?.opened.append($0) },
+            open: { [weak self] target, _ in self?.opened.append(target) },
             isInsideAppBundle: { _ in insideAppBundle })
     }
 

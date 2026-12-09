@@ -204,7 +204,7 @@ final class PageInputs: Sendable {
                 pasteboard.clearContents()
                 pasteboard.setString(text, forType: .string)
             },
-            open: { target in opener.open(target) },
+            open: { target, failed in opener.open(target, failed: failed) },
             reducesMotion: { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion })
     }
 

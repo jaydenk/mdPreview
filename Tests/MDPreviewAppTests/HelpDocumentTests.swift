@@ -482,7 +482,7 @@ import Testing
                     toggles.count += 1
                     throw ToggleError.notWritable
                 },
-                writeClipboard: { _ in }, open: { _ in },
+                writeClipboard: { _ in }, open: { _, _ in },
                 isInsideAppBundle: { BundlePath.isInside($0, bundle: resourceBundle) }))
         defer { session.stop() }
         let before = try Data(contentsOf: url)

@@ -17,7 +17,8 @@ import os
         /// Makes a watcher whose events arrive on the main queue.
         var makeWatcher: (URL, @escaping @Sendable (FileWatcher.Event) -> Void) -> FileWatcher
         var writeClipboard: (String) -> Void
-        var open: (LinkTarget) -> Void
+        /// Acts on a link; calls the closure, on the main actor, if a linked document cannot be opened.
+        var open: (LinkTarget, _ failed: @escaping () -> Void) -> Void
         /// Whether a file lies inside the app's own bundle (the bundled notices). Such a file is
         /// shown with its boxes disabled and never written, so nothing inside a signed bundle changes.
         var isInsideAppBundle: (URL) -> Bool
@@ -37,7 +38,7 @@ import os
                 FileWatcher(url: url, queue: .main, onEvent: onEvent)
             },
             writeClipboard: @escaping (String) -> Void,
-            open: @escaping (LinkTarget) -> Void,
+            open: @escaping (LinkTarget, _ failed: @escaping () -> Void) -> Void,
             isInsideAppBundle: @escaping (URL) -> Bool = Environment.isInsideAppBundle,
             reducesMotion: @escaping () -> Bool = { false }
         ) {
@@ -73,6 +74,8 @@ import os
         static let badWebLinkCopy = "That web address is badly formed, so it is not copied."
         static let longLink = "That link is too long, so it is not opened."
         static let longLinkCopy = "That link is too long, so it is not copied."
+        /// Fixed words: the file's name came from the document, so it is not repeated.
+        static let linkedDocumentNotOpened = "That linked document could not be opened."
     }
 
     private static let log = Logger(subsystem: "mdpreview.app", category: "session")
@@ -310,7 +313,9 @@ import os
                 notify(Notice.refusedLink(scheme))
             }
         case let target:
-            environment.open(target)
+            environment.open(target) { [weak self] in
+                MainActor.assumeIsolated { self?.notify(Notice.linkedDocumentNotOpened) }
+            }
         }
     }
 

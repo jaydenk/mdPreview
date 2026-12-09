@@ -1635,7 +1635,7 @@ private let longDocument = (0..<6).map { section in
             let controller = DocumentWindowController(
                 url: fixture.file, loaded: try DocumentLoader.load(fixture.file), services: fixture.services,
                 environment: DocumentSession.Environment(
-                    writeClipboard: { _ in }, open: { _ in }, reducesMotion: { reduces }),
+                    writeClipboard: { _ in }, open: { _, _ in }, reducesMotion: { reduces }),
                 findPasteboard: fixture.findPasteboard, announce: { _ in }, beep: {}, opener: fixture.opener,
                 autosaves: false,
                 otherWindows: { [] }, documentWindows: { [] })
@@ -1646,7 +1646,7 @@ private let longDocument = (0..<6).map { section in
 
     /// The default environment never reads the real Reduce Motion setting; only the live one does.
     @Test func reduceMotionDefaultsToOffOutsideTheApp() {
-        let environment = DocumentSession.Environment(writeClipboard: { _ in }, open: { _ in })
+        let environment = DocumentSession.Environment(writeClipboard: { _ in }, open: { _, _ in })
         #expect(environment.reducesMotion() == false)
     }
 }
