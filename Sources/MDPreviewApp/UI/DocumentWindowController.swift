@@ -364,6 +364,8 @@ final class PageInputs: Sendable {
             resolveTheme: Self.themeResolver(services.themes))
         // Before the page is ready this only sets the allowance; the first render uses it.
         if remoteImagesAllowedHere { newSession.handle(.loadRemoteImages) }
+        // The same document in the same window: Back and Forward go where they went before.
+        newSession.jumps = session.jumps
         page = newPage
         session = newSession
         attach(page: newPage, session: newSession)
@@ -870,8 +872,14 @@ extension DocumentWindowController {
         services.settings.resetZoom()
     }
 
-    @objc func scrollToTop(_ sender: Any?) { page.scrollToEdge(bottom: false) }
-    @objc func scrollToBottom(_ sender: Any?) { page.scrollToEdge(bottom: true) }
+    @objc func scrollToTop(_ sender: Any?) { session.scrollToEdge(bottom: false) }
+    @objc func scrollToBottom(_ sender: Any?) { session.scrollToEdge(bottom: true) }
+
+    /// Go ▸ Back and Forward, through the places this window's jumps started from (`JumpHistory`).
+    /// Actions of the app's own: the focused web view answers WebKit's `goBack:` and `goForward:`
+    /// (`WKWebView.h`) and, having no web history, would grey them out before this saw them.
+    @objc func goBackInDocument(_ sender: Any?) { session.goBack() }
+    @objc func goForwardInDocument(_ sender: Any?) { session.goForward() }
 
     // MARK: Printing
 
@@ -1043,6 +1051,10 @@ extension DocumentWindowController {
             return session.adjacentHeading(forward: true) != nil
         case #selector(previousHeading(_:)):
             return session.adjacentHeading(forward: false) != nil
+        case #selector(goBackInDocument(_:)):
+            return session.canGoBack
+        case #selector(goForwardInDocument(_:)):
+            return session.canGoForward
         case #selector(printDocument(_:)), #selector(exportAsPDF(_:)):
             return printCompletion == nil
         case #selector(actualSize(_:)):

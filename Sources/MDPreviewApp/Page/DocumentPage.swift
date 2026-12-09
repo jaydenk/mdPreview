@@ -507,7 +507,7 @@ public final class DocumentPage: NSObject, PageSink {
     }
 
     /// Scrolls to the top of the document, or to its bottom.
-    func scrollToEdge(bottom: Bool) {
+    public func scrollToEdge(bottom: Bool) {
         call("window.scrollTo({ left: 0, top: bottom ? document.documentElement.scrollHeight : 0, behavior: 'instant' })",
              ["bottom": bottom])
     }

@@ -10,8 +10,8 @@ import UniformTypeIdentifiers
 /// submenu by its identifier.
 ///
 /// Undo and Redo send the window controller's `undoTick:` and `redoTick:`, never `undo:` and
-/// `redo:`, which a focused web view would answer with its own undo. Find, zoom and scrolling use
-/// actions of the app's own for the same reason.
+/// `redo:`, which a focused web view would answer with its own undo. Find, zoom, scrolling, Back and
+/// Forward use actions of the app's own for the same reason.
 @MainActor enum MainMenu {
     static let windowMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.window")
     static let helpMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.help")
@@ -197,6 +197,10 @@ import UniformTypeIdentifiers
         let up = String(UnicodeScalar(NSUpArrowFunctionKey)!)
         let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
         let menu = NSMenu(title: "Go")
+        // Titled and keyed as in Safari and Finder.
+        menu.addItem(item("Back", #selector(DocumentWindowController.goBackInDocument(_:)), "["))
+        menu.addItem(item("Forward", #selector(DocumentWindowController.goForwardInDocument(_:)), "]"))
+        menu.addItem(.separator())
         menu.addItem(item("Next Heading", #selector(DocumentWindowController.nextHeading(_:)), down, [.command, .option]))
         menu.addItem(item("Previous Heading", #selector(DocumentWindowController.previousHeading(_:)), up, [.command, .option]))
         menu.addItem(.separator())

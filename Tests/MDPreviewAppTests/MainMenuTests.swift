@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import PDFKit
 import Testing
+import WebKit
 
 @testable import MDPreviewApp
 
@@ -52,7 +53,7 @@ import Testing
         #expect(titles(2) == ["Undo Tick", "Redo Tick", "Cut", "Copy", "Paste", "Select All", "Find", "Speech"])
         #expect(titles(3) == ["Show Toolbar", "Customise Toolbar…", "Show Sidebar", "Theme", "Actual Size", "Zoom In", "Zoom Out", "Load Remote Images",
                               "Enter Full Screen"])
-        #expect(titles(4) == ["Next Heading", "Previous Heading", "Top", "Bottom"])
+        #expect(titles(4) == ["Back", "Forward", "Next Heading", "Previous Heading", "Top", "Bottom"])
         #expect(titles(5) == ["Minimise", "Zoom", "Bring All to Front"])
         #expect(titles(6) == ["mdPreview Help"])
         let find = menu.items[2].submenu?.items.first { $0.title == "Find" }?.submenu
@@ -107,6 +108,25 @@ import Testing
         #expect(shortcut(#selector(DocumentWindowController.scrollToTop(_:))) == "⌘" + up)
         #expect(shortcut(#selector(DocumentWindowController.scrollToBottom(_:))) == "⌘" + down)
         #expect(shortcut(#selector(NSWindow.performMiniaturize(_:))) == "⌘m")
+        #expect(shortcut(#selector(DocumentWindowController.goBackInDocument(_:))) == "⌘[")
+        #expect(shortcut(#selector(DocumentWindowController.goForwardInDocument(_:))) == "⌘]")
+    }
+
+    /// Back and Forward are Go's first items, titled and keyed as in Safari and Finder (Command-[ and
+    /// Command-]), and send the window controller's own actions: `WKWebView` answers `goBack:` and
+    /// `goForward:` itself (`WKWebView.h`), and would grey them out for want of a web history.
+    @Test func backAndForwardAreCommandBrackets() throws {
+        let menu = build()
+        let go = try #require(menu.items[4].submenu)
+        let back = try #require(item(menu, action: #selector(DocumentWindowController.goBackInDocument(_:))))
+        let forward = try #require(item(menu, action: #selector(DocumentWindowController.goForwardInDocument(_:))))
+        #expect(go.items.first === back)
+        #expect(go.items.dropFirst().first === forward)
+        #expect(go.items.dropFirst(2).first?.isSeparatorItem == true)
+        #expect((back.title, back.keyEquivalent, back.keyEquivalentModifierMask) == ("Back", "[", .command))
+        #expect((forward.title, forward.keyEquivalent, forward.keyEquivalentModifierMask) == ("Forward", "]", .command))
+        #expect(item(menu, action: #selector(WKWebView.goBack(_:))) == nil)
+        #expect(item(menu, action: #selector(WKWebView.goForward(_:))) == nil)
     }
 
     /// Jump to Selection is the standard action (`NSResponder.h`) on Command-J, in Edit ▸ Find.
@@ -428,6 +448,8 @@ import Testing
         #selector(DocumentWindowController.loadRemoteImages(_:)), #selector(DocumentWindowController.nextHeading(_:)),
         #selector(DocumentWindowController.previousHeading(_:)), #selector(DocumentWindowController.scrollToTop(_:)),
         #selector(DocumentWindowController.scrollToBottom(_:)),
+        #selector(DocumentWindowController.goBackInDocument(_:)),
+        #selector(DocumentWindowController.goForwardInDocument(_:)),
         #selector(AppDelegate.actualSize(_:)), #selector(AppDelegate.zoomIn(_:)), #selector(AppDelegate.zoomOut(_:)),
         #selector(AppDelegate.chooseTheme(_:)), #selector(AppDelegate.openThemesFolder(_:)),
         #selector(AppDelegate.showSettings(_:)), #selector(AppDelegate.showAcknowledgements(_:)),
@@ -767,6 +789,106 @@ import Testing
         #expect(controller.validateMenuItem(previous))
         controller.page.onMessage?(.scroll(position: SavedPosition(line: 9, offset: 0), heading: 2))
         #expect(!controller.validateMenuItem(next))
+    }
+
+    /// Paragraphs enough to scroll, under several headings.
+    private static let sections = (0..<6).map { section in
+        "# Section \(section)\n\n" + (0..<40).map { "Paragraph \(section).\($0) with enough words to fill a line or so." }
+            .joined(separator: "\n\n")
+    }.joined(separator: "\n\n") + "\n"
+
+    private static let backItem = NSMenuItem(
+        title: "Back", action: #selector(DocumentWindowController.goBackInDocument(_:)), keyEquivalent: "[")
+    private static let forwardItem = NSMenuItem(
+        title: "Forward", action: #selector(DocumentWindowController.goForwardInDocument(_:)), keyEquivalent: "]")
+
+    /// Command-[ and Command-] reach the window controller from the focused page (whose web view
+    /// answers WebKit's `goBack:` and `goForward:`, not these) and from the sidebar.
+    @Test func backAndForwardReachTheWindowControllerFromThePageAndTheSidebar() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let table = try #require((controller.sidebar.view as? NSScrollView)?.documentView)
+        for action in [#selector(DocumentWindowController.goBackInDocument(_:)),
+                       #selector(DocumentWindowController.goForwardInDocument(_:))]
+        {
+            for start in [controller.page.webView as NSResponder, table] {
+                let answering = sequence(first: start, next: \.nextResponder).first { $0.responds(to: action) }
+                #expect(answering === controller, "\(action) from \(type(of: start))")
+            }
+        }
+    }
+
+    /// Picking a heading in the sidebar, then Back, puts the real page back where it was; Forward
+    /// returns to the heading. The items are enabled only when there is somewhere to go.
+    @Test func backAndForwardMoveThePageThroughTheHistory() async throws {
+        let fixture = try WindowFixture(Self.sections)
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        #expect(await eventually { controller.session.currentHeading == 0 })
+        #expect(!controller.validateMenuItem(Self.backItem))
+        #expect(!controller.validateMenuItem(Self.forwardItem))
+
+        controller.headingPicked(4, byClick: false)
+        #expect(await eventually { controller.session.currentHeading == 4 })
+        let atHeading = try await controller.page.evaluateForTesting("return scrollY") as? Double ?? 0
+        #expect(atHeading > 1000)
+        #expect(controller.validateMenuItem(Self.backItem))
+        #expect(!controller.validateMenuItem(Self.forwardItem))
+
+        controller.goBackInDocument(nil)
+        #expect(await eventually { controller.session.currentHeading == 0 })
+        let back = try await controller.page.evaluateForTesting("return scrollY") as? Double ?? -1
+        #expect(abs(back) < 2, "back at \(back)")
+        #expect(!controller.validateMenuItem(Self.backItem))
+        #expect(controller.validateMenuItem(Self.forwardItem))
+
+        controller.goForwardInDocument(nil)
+        #expect(await eventually { controller.session.currentHeading == 4 })
+        let forward = try await controller.page.evaluateForTesting("return scrollY") as? Double ?? 0
+        #expect(abs(forward - atHeading) < 2, "forward at \(forward), heading at \(atHeading)")
+        #expect(controller.validateMenuItem(Self.backItem))
+        #expect(!controller.validateMenuItem(Self.forwardItem))
+    }
+
+    /// Go ▸ Top and Bottom are jumps too.
+    @Test func topAndBottomCanBeGoneBackOver() async throws {
+        let fixture = try WindowFixture(Self.sections)
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        #expect(await eventually { controller.session.currentHeading == 0 })
+        controller.scrollToBottom(nil)
+        #expect(await eventually { controller.session.currentHeading == 5 })
+        #expect(controller.validateMenuItem(Self.backItem))
+        controller.goBackInDocument(nil)
+        #expect(await eventually { controller.session.currentHeading == 0 })
+    }
+
+    /// A page rebuilt after its web content process ended is the same document in the same window,
+    /// so the window's history carries over to it.
+    @Test func aRebuiltPageKeepsTheWindowsHistory() async throws {
+        let fixture = try WindowFixture(Self.sections)
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        #expect(await eventually { controller.session.currentHeading == 0 })
+        controller.headingPicked(3, byClick: false)
+        #expect(await eventually { controller.session.currentHeading == 3 })
+
+        let oldPage = controller.page
+        oldPage.onTerminate?()
+        #expect(controller.page !== oldPage)
+        #expect(await eventually { controller.page.webView.alphaValue == 1 })
+        #expect(await eventually { controller.session.currentHeading == 3 })
+        #expect(controller.validateMenuItem(Self.backItem))
+        controller.goBackInDocument(nil)
+        #expect(await eventually { controller.session.currentHeading == 0 })
     }
 
     @Test func exportWritesAPDFOfThePage() async throws {
