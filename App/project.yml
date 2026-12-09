@@ -6,6 +6,11 @@ options:
 packages:
   MDPreview:
     path: ..
+  # Sparkle, for Check for Updates… (the project's one third-party dependency, app target only; the Swift package has
+  # none). Pinned exactly; release.sh and setup-tools use the same version's sign_update.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
 targets:
   mdPreview:
     type: application
@@ -24,6 +29,9 @@ targets:
     dependencies:
       - package: MDPreview
         product: MDPreviewApp
+      # Embedded and signed on copy (XcodeGen's defaults for an application target). The archive and export in
+      # Scripts/release.sh re-sign Sparkle's nested helpers with the Developer ID and the hardened runtime.
+      - package: Sparkle
     settings:
       base:
         PRODUCT_NAME: mdPreview
@@ -34,6 +42,12 @@ targets:
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_IDENTITY: "-"
-        ENABLE_HARDENED_RUNTIME: YES
+        # Off for the everyday ad hoc build (CODE_SIGN_IDENTITY "-"): the hardened runtime brings library validation,
+        # which lets a process load only libraries with its own Team ID, and an ad hoc signature has none, so dyld
+        # refuses the embedded Sparkle.framework ("mapping process and mapped file (non-platform) have different Team
+        # IDs") and the app could not start (Sparkle's documentation: with library validation, sign development builds
+        # with a real certificate or turn it off for them). Releases are Developer ID signed: Scripts/release.sh passes
+        # ENABLE_HARDENED_RUNTIME=YES and checks the flag on the app, the tool and every part of Sparkle.
+        ENABLE_HARDENED_RUNTIME: NO
         SWIFT_VERSION: 6
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
