@@ -256,6 +256,7 @@ There are four built-in themes (System, GitHub, Reading and High Contrast). Swit
 - If a code block is requested while the highlighter is recovering from an overrun (a block that took too long), that block stays plain until the page is next rendered again (the file changes, or remote images are allowed).
 - Tab stays inside the document, moving between headings and checkboxes (Option-Tab adds links, copy buttons and expandable sections). The sidebar and toolbar are reached with the system's keyboard navigation (Control-F7 or Full Keyboard Access); in the sidebar, typing a heading's first letters selects it (case and accents do not matter).
 - The undo history for ticks is lost if the document's web content has to be rebuilt after a crash.
+- The page starts below the toolbar; it does not scroll under it with the soft edge that macOS draws beneath toolbars over scrolling content. This was considered and not done. WebKit's public `obscuredContentInsets` (macOS 26 and later) would let the page run under the toolbar with its top kept clear, but Apple documents the scroll edge effect only for AppKit and SwiftUI scroll views and for title bar and split view accessories, not for a web view, which on the Mac is not a scroll view. The app does not rely on undocumented behaviour, and does not imitate the effect with a blur of its own, which would not follow Reduce Transparency or Increase Contrast as the system's does.
 
 ### Smoke test
 
