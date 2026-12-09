@@ -189,10 +189,23 @@ extension PseudoTerminal {
     fileprivate func waitForScreen(
         after offset: Int = 0, _ description: String, where predicate: @escaping @Sendable ([String]) -> Bool
     ) async throws -> [String] {
+        try await waitForFrame(after: offset, description, where: predicate).rows
+    }
+
+    /// As `waitForScreen`, and also where that frame ends in the output. Every frame drawn after it
+    /// starts at or past `end`, however late this call returns; `pty.offset` read afterwards can
+    /// already be past a frame that a timer or a file change drew meanwhile.
+    @discardableResult
+    fileprivate func waitForFrame(
+        after offset: Int = 0, _ description: String, timeout: Duration = timeout,
+        where predicate: @escaping @Sendable ([String]) -> Bool
+    ) async throws -> (rows: [String], end: Int) {
         let output = try await waitForOutput(describedAs: "a screen with \(description)", timeout: timeout) { output in
             screen(in: output, after: offset).map(predicate) ?? false
         }
-        return try #require(screen(in: output, after: offset))
+        let rows = try #require(screen(in: output, after: offset))
+        let close = try #require(output.range(of: "\u{1B}[?2026l", options: .backwards))
+        return (rows, output.utf8.distance(from: output.startIndex, to: close.upperBound))
     }
 
     fileprivate var offset: Int { outputSoFar.utf8.count }
@@ -637,7 +650,16 @@ struct ViewerTests {
 
     // MARK: Live reload
 
-    @Test("A task appended by another process shows within 2 s, with the top line unchanged")
+    /// No key is sent: the watcher alone brings the new version. How soon is the watcher's promise
+    /// (design §6.4: a settle delay of about 75 ms; at most four of them behind a busy neighbour),
+    /// and WatcherTests times it where it is set, on the watcher's own queue.
+    ///
+    /// This test used to require the new frame within 2 s of the write as well, by the test's own
+    /// clock. It failed on CI's parallel run (2026-12-06, the test taking 12 s) and here under load:
+    /// the clock was read only once the test task resumed, after the file-events daemon, the viewer
+    /// and the test's reader had all waited for a processor among a hundred other viewers. The
+    /// design promises no such figure, so the frame is awaited with the standard timeout.
+    @Test("A task appended by another process shows without a key press, with the top line unchanged")
     func appendedTask() async throws {
         let workspace = try Workspace()
         let file = try workspace.write("plan.md", shopping)
@@ -645,7 +667,6 @@ struct ViewerTests {
         let before = try await pty.waitForScreen("the document") { $0.statusBar.contains("0/3 done") }
 
         let offset = pty.offset
-        let appendedAt = ContinuousClock.now
         let handle = try FileHandle(forWritingTo: file)
         try handle.seekToEnd()
         try handle.write(contentsOf: Data("\n- [ ] Dates\n".utf8))
@@ -653,7 +674,6 @@ struct ViewerTests {
         let after = try await pty.waitForScreen(after: offset, "the appended task") {
             $0.row(containing: "[ ] Dates") != nil && $0.statusBar.contains("0/4 done")
         }
-        #expect(ContinuousClock.now - appendedAt < .seconds(2))
         #expect(after[0] == before[0])
         try await pty.quit()
     }
@@ -906,6 +926,16 @@ struct ViewerTests {
 
     // MARK: Notices, copying, colour
 
+    /// The notice's timer starts after the key is sent, so the time from sending it is an upper
+    /// bound on how long the notice stayed: load can only lengthen it, never make a short notice
+    /// pass.
+    ///
+    /// What failed on CI (parallel run, 2026-12-08, 19 s): the wait for the notice to go looked
+    /// only at output after `pty.offset`, read once the wait for the notice had returned. Under
+    /// load the test resumed more than 4 s after the notice was drawn, the clearing frame had
+    /// already arrived (the failure's output shows it), and the wait timed out on output that
+    /// would never come. It now looks after the end of the notice's own frame. That wait also
+    /// holds the notice's 4 seconds, so it is given those plus the standard timeout.
     @Test("A notice clears by itself after 4 seconds")
     func noticeTimesOut() async throws {
         let workspace = try Workspace()
@@ -915,12 +945,11 @@ struct ViewerTests {
         let offset = pty.offset
         let sentAt = ContinuousClock.now
         try pty.send("o")
-        try await pty.waitForScreen(after: offset, "the notice") { $0.statusBar.contains("No headings") }
-        let shownAt = pty.offset
-        try await pty.waitForScreen(after: shownAt, "the notice gone") {
+        let shown = try await pty.waitForFrame(after: offset, "the notice") { $0.statusBar.contains("No headings") }
+        try await pty.waitForFrame(after: shown.end, "the notice gone", timeout: Controller.noticeDuration + timeout) {
             !$0.statusBar.contains("No headings") && $0.statusBar.contains("plan.md")
         }
-        // Load can only lengthen this.
+        // The 4 seconds the README promises, written out so a shorter `noticeDuration` fails here.
         #expect(ContinuousClock.now - sentAt >= .seconds(4))
         try await pty.quit()
     }
