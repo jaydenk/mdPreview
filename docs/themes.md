@@ -136,6 +136,11 @@ Code colours (highlighting groups related kinds onto each):
 | `--mdp-code-addition` | Added lines in a diff (also tints their background). |
 | `--mdp-code-deletion` | Removed lines in a diff (also tints their background). |
 
+The words of the notice and of the remote images bar are drawn as generated content
+(`content: attr(data-text)` on `#mdp-notice::before`, `#mdp-remote-images span::before` and
+`#mdp-remote-images button::before`), so that Find does not land on them. A theme that sets `content` on any of
+those replaces the words; style them with the variables above instead.
+
 ## An example
 
 ```css

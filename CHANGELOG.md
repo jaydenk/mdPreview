@@ -43,6 +43,7 @@ All notable changes to mdPreview are recorded here. The format follows [Keep a C
 - Mac app: macOS's Start Dictation is taken out of the Edit menu, since the only place to type is the Find field; Emoji & Symbols stays.
 - Mac app: the toolbar's task counter is a toolbar item labelled Progress, showing only its numbers (for example `3 / 12`).
 - The Homebrew cask says the app updates itself, so `brew upgrade` leaves it to Check for Updates… unless you pass `--greedy`, and `brew uninstall --cask --zap` also removes the app's cache folder, where Sparkle keeps downloads. The terminal tool is updated by Homebrew or by downloading it again.
+- Mac app: the words of the page's notice and of the remote images bar are now drawn as generated content (`content: attr(data-text)` on `#mdp-notice::before`, `#mdp-remote-images span::before` and `#mdp-remote-images button::before`), so Find does not land on them. A theme of your own from 0.1.0 that sets `content` on any of those would now replace their words: take that rule out.
 - Terminal tool: only web and email links are terminal hyperlinks; links to local files are followed with Enter inside the viewer, and printed output lists them by their full path.
 - Terminal tool: search ignores case unless the search has a capital letter, and Escape clears the search's highlights and count and the link focus.
 - Terminal tool: `--help` fits 79 columns and lists every key, the environment variables and the exit statuses.
