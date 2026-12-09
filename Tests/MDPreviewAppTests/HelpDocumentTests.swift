@@ -75,13 +75,15 @@ import Testing
         return text
     }
 
-    /// The menu bar as the app builds it, with the editor unnamed ("Open in Editor") and a stand-in
-    /// for the document controller's Share item.
+    /// The menu bar as the app builds it, with the editor unnamed ("Open in Editor"), a stand-in
+    /// for the document controller's Share item, and Check for Updates…, which the app Xcode builds
+    /// has (it has Sparkle; the package alone, under `swift test`, does not).
     static func menuBar() -> NSMenu {
         let share = NSMenuItem(title: "Share", action: nil, keyEquivalent: "")
         share.submenu = NSMenu(title: "Share")
         let themes = [Theme(id: "builtin:system", name: "System", appearance: .auto, isBuiltIn: true)]
-        return MainMenu.build(themes: themes, selectedThemeID: "builtin:system", editorName: nil, shareItem: share)
+        return MainMenu.build(themes: themes, selectedThemeID: "builtin:system", editorName: nil, shareItem: share,
+                              checksForUpdates: true)
     }
 
     /// Every item the Help must list: what the reader sees and can choose, by its path. Separators

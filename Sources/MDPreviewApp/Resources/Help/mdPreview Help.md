@@ -73,7 +73,19 @@ Images from the web are not loaded unless you allow them, because fetching one t
 
 ## Settings
 
-mdPreview ▸ Settings… (⌘,) holds the theme, whether remote images always load, and the editor that Open in Editor uses (otherwise the default app for plain text).
+mdPreview ▸ Settings… (⌘,) holds the theme, whether remote images always load, the editor that Open in Editor uses (otherwise the default app for plain text), and whether mdPreview checks for updates automatically.
+
+## Updates
+
+mdPreview can keep itself up to date. It looks for a newer version only when you ask, or automatically once you have said yes:
+
+- mdPreview ▸ Check for Updates… asks now. If a newer version is out, mdPreview shows what is new in it and offers to install it and relaunch.
+- The second time you open mdPreview, it asks whether to check automatically. If you say yes, it asks once a day; you can change your mind in Settings (⌘,), with Check for updates automatically.
+- A check asks the project's releases page on GitHub. The request says which version of mdPreview you have, and nothing about your Mac or your documents. Nothing is sent before you say yes or choose Check for Updates….
+- Before installing anything, mdPreview checks that the update is signed by the project, with its own update key and its Apple Developer ID, so a file changed on the way is refused.
+- Homebrew keeps track of this: once installed with Homebrew, the app updates itself, and `brew upgrade` leaves it to do so.
+
+The terminal tool is not updated this way: update it with `brew upgrade mdpreview`, or download it again from the project's releases page.
 
 ## Menus
 
@@ -84,6 +96,7 @@ Some items change their title as you use them: Show Toolbar reads Hide Toolbar w
 | Command | Keys | What it does |
 |---|---|---|
 | About mdPreview | | The version, the licence and a link to the project's page |
+| Check for Updates… | | Asks whether a newer version is out, and offers to install it |
 | Acknowledgements | | The licences of the software mdPreview includes |
 | Settings… | ⌘, | Theme, remote images and editor |
 | Services | | The Mac's services for the selected text |
@@ -177,6 +190,8 @@ Run it with a file to open it full-screen; piped (`mdpreview notes.md | less`) i
 - Only web and email links are clickable, and only in a terminal that supports hyperlinks. Every link can be followed from the keyboard: `l` moves to a link and Enter follows it. A link to another Markdown file opens it in the viewer, a link to a section goes to it, web and email links open in your browser and mail app, and a link to any other local file only reveals it in Finder.
 - The viewer remembers your place only in the document you opened it with; documents reached through a link open at the top.
 - Over SSH, `c` sends the code block to your own terminal (an OSC 52 escape sequence) rather than to the remote Mac's clipboard. It reaches your clipboard only if your terminal lets programs set the clipboard (kitty, Ghostty and WezTerm do; iTerm2 needs a setting; in tmux, `set -s set-clipboard on`). A terminal cannot say whether it took the text, so `Copied … through the terminal` means only that it was sent; where the terminal does not allow it, nothing reaches the clipboard.
+
+Check for Updates… updates only the app, not the terminal tool (see [Updates](#updates)).
 
 `man mdpreview` describes everything in full, and `mdpreview --help` lists the keys.
 
