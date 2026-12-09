@@ -304,20 +304,25 @@ private func openLater(_ gate: Gate) -> Task<Void, Never> {
 @Suite struct HighlighterDeadlineTests {
     /// The production deadline timer, timed on its own threads: from the moment the worker sets a
     /// deadline to the moment Dispatch runs it, both noted where they happen, so a starved test
-    /// thread cannot stretch the figure. It must fire no earlier than its timeout and no more than
-    /// 100 ms after. Under load here (both test suites in parallel and 16 busy processes, 90
-    /// timings of a 300 ms timeout) it fired 1-32 ms late, never early; 100 ms is three times the
-    /// worst of those. A timer set ten times too long (3 s) or twice too long (600 ms) fails. The
-    /// default it is given, two seconds, is pinned by `HighlighterTests.limitsAreAsSpecified`.
+    /// thread cannot stretch the figure. The band comes from the product's promise, not from one
+    /// machine's timings: a block that overruns is shown plain at "about" its timeout, so the timer
+    /// must fire no earlier than its timeout and before twice it (late within one timeout). A
+    /// timer set twice or ten times too long fails. An earlier 100 ms band, taken from this Mac's
+    /// 1-32 ms, failed on a three-core CI runner; the measured lateness is printed on every run,
+    /// passing or not, so CI logs show the real spread. The default it is given, two seconds, is
+    /// pinned by `HighlighterTests.limitsAreAsSpecified`.
     @Test func theDeadlineTimerFiresWithinABandOfItsTimeout() async throws {
+        let timeout = Duration.seconds(1)
         let gate = Gate()
         defer { gate.open() }
         let log = DeadlineLog()
         let highlighter = standInHighlighter(gate: gate, scheduler: log.scheduler)
-        #expect(await highlighter.highlight("block", language: "swift", timeout: .milliseconds(300)) == nil)
+        #expect(await highlighter.highlight("block", language: "swift", timeout: timeout) == nil)
         let entry = try #require(log.all.first)
         let late = entry.fired - entry.scheduled - entry.timeout
-        #expect(late >= .zero && late < .milliseconds(100), "fired \(late) after its timeout")
+        print("highlighter deadline timer: \(timeout) timeout fired \(late) late")
+        #expect(entry.timeout == timeout)
+        #expect(late >= .zero && late < timeout, "fired \(late) after its timeout")
     }
 
     /// A call that names no timeout is given the default, two seconds, as its deadline.
