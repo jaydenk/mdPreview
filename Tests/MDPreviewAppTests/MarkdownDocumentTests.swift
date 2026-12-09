@@ -341,23 +341,33 @@ import WebKit
         #expect(session.isStopped)
     }
 
+    /// Waits for the two deallocations themselves. Neither happens in the turn that closes the
+    /// document, and both wait on the main queue, which a parallel run shares with every other
+    /// test (found by stamping each object's deallocation, 20 closes at once):
+    /// - the page is held by the task `DocumentWindowController.stopCounting` starts to release the
+    ///   page's count cache, until the main actor runs it (and, for a loaded page, until the web
+    ///   content process answers it);
+    /// - the web view goes only after the document, which `NSDocument` releases on a later turn of
+    ///   the main queue, and each web view's teardown then takes 50-100 ms of the main thread, one
+    ///   after another across tests.
+    /// So the wait is the harness's standard one, as for every other page event; its old 5 s, half
+    /// that, ran out once in a parallel run.
     @Test func closingReleasesTheWebView() async throws {
         let fixture = try WindowFixture()
         defer { fixture.cleanUp() }
-        weak var webView: WKWebView?
-        weak var page: DocumentPage?
+        let pageGone: Deallocation
+        let webViewGone: Deallocation
         do {
             let document = MarkdownDocument()
             try document.read(from: fixture.file, ofType: WindowFixture.markdownType)
             let controller = try fixture.makeController()
             document.addWindowController(controller)
-            webView = controller.page.webView
-            page = controller.page
+            pageGone = Deallocation(of: controller.page)
+            webViewGone = Deallocation(of: controller.page.webView)
             document.close()
         }
-        for _ in 0..<250 where webView != nil || page != nil { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(page == nil)
-        #expect(webView == nil)
+        #expect(await pageGone.wait(timeout: WebHarness.timeout))
+        #expect(await webViewGone.wait(timeout: WebHarness.timeout))
     }
 
     @Test func movingTheFileMovesTheSession() async throws {
