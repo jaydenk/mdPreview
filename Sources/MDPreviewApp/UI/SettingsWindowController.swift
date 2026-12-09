@@ -12,8 +12,10 @@ import UniformTypeIdentifiers
     let model: SettingsModel
 
     /// `openThemesFolder` is the app's own action, so the menu and Settings do the same thing.
-    init(settings: AppSettings, catalog: ThemeCatalog, openThemesFolder: @escaping () -> Void) {
-        model = SettingsModel(settings: settings, catalog: catalog)
+    init(settings: AppSettings, catalog: ThemeCatalog, updates: (any UpdateChecking)? = nil,
+         openThemesFolder: @escaping () -> Void)
+    {
+        model = SettingsModel(settings: settings, catalog: catalog, updates: updates)
         let hosting = NSHostingController(rootView: SettingsView(model: model))
         hosting.sizingOptions = [.preferredContentSize]
         let window = NSWindow(contentViewController: hosting)

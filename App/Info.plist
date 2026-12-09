@@ -43,6 +43,16 @@
 	<string>Copyright © 2026 Jayden Kerr. Released under the MIT licence.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>SUEnableSystemProfiling</key>
+	<false/>
+	<key>SUFeedURL</key>
+	<string>https://github.com/jaydenk/mdPreview/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>NO KEY YET: replace this text with the public key from Sparkle's generate_keys (docs/releasing.md)</string>
+	<key>SURequireSignedFeed</key>
+	<true/>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
 	<key>UTImportedTypeDeclarations</key>
 	<array>
 		<dict>

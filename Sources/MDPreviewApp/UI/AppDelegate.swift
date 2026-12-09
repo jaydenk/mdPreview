@@ -39,6 +39,9 @@ import os
     private let isSmokeRun: Bool
     /// The open document windows; tests pass their own.
     private let documentWindows: @MainActor () -> [DocumentWindowController]
+    /// Sparkle, in the app Xcode builds (`SparkleUpdates`); nil in the package alone, as under
+    /// `swift test`, which leaves out Check for Updates… and Settings' update controls.
+    let updates: (any UpdateChecking)?
     private static let log = Logger(subsystem: "mdpreview.app", category: "app")
 
     init(services: AppServices,
@@ -47,9 +50,11 @@ import os
          environment: [String: String] = [:],
          documentWindows: @escaping @MainActor () -> [DocumentWindowController] = AppDelegate.openDocumentWindows,
          openDocument: @escaping @MainActor (URL) -> Void = AppDelegate.liveOpenDocument,
-         presentOpenPanel: @escaping @MainActor () -> Void = AppDelegate.liveOpenPanel)
+         presentOpenPanel: @escaping @MainActor () -> Void = AppDelegate.liveOpenPanel,
+         updates: (any UpdateChecking)? = nil)
     {
         self.services = services
+        self.updates = updates
         self.acknowledgementsURL = acknowledgementsURL
         self.helpDocumentURL = helpDocumentURL
         self.documentWindows = documentWindows
@@ -95,7 +100,7 @@ import os
         let menu = MainMenu.build(
             themes: services.themes.themes(), selectedThemeID: services.settings.themeID,
             editorName: Editor.current(chosen: services.settings.editorURL).map(Editor.displayName(of:)),
-            shareItem: NSDocumentController.shared.standardShareMenuItem())
+            shareItem: NSDocumentController.shared.standardShareMenuItem(), checksForUpdates: updates != nil)
         Self.items(of: menu).first { $0.identifier == MainMenu.themeMenu }?.submenu?.delegate = self
         return menu
     }
@@ -164,10 +169,17 @@ import os
 
     @objc func showSettings(_ sender: Any?) {
         let controller = settingsWindow ?? SettingsWindowController(
-            settings: services.settings, catalog: services.themes,
+            settings: services.settings, catalog: services.themes, updates: updates,
             openThemesFolder: { [weak self] in self?.openThemesFolder(nil) })
         settingsWindow = controller
         controller.showWindow(sender)
+    }
+
+    /// Sparkle checks the appcast now and shows what it finds in its own window. Only ever on the
+    /// reader's choice: this, or the automatic checks they said yes to.
+    @objc func checkForUpdates(_ sender: Any?) {
+        guard let updates, updates.isAvailable else { return }
+        updates.checkForUpdates()
     }
 
     /// Opens the licence notices as a document window. Like the Help, they are inside the app's
@@ -214,6 +226,8 @@ import os
         switch menuItem.action {
         case #selector(showAcknowledgements(_:)):
             return acknowledgementsURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        case #selector(checkForUpdates(_:)):
+            return updates.map { $0.isAvailable && $0.canCheckForUpdates } ?? false
         case #selector(openHelp(_:)):
             return helpDocumentURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
         case #selector(actualSize(_:)):
@@ -285,7 +299,8 @@ import os
 }
 
 @MainActor public enum MDPreviewApplication {
-    public static func run() -> Never {
+    /// `updates` is the app target's Sparkle (`Updates.make`); nil for none.
+    public static func run(updates: (any UpdateChecking)? = nil) -> Never {
         let application = NSApplication.shared
         // The first document controller made becomes the shared one, so this must come before
         // anything asks for `NSDocumentController.shared`.
@@ -293,7 +308,8 @@ import os
         let services = AppServices(
             supportFolder: AppPaths.supportFolder(environment: ProcessInfo.processInfo.environment),
             defaults: .standard)
-        let delegate = AppDelegate(services: services, environment: ProcessInfo.processInfo.environment)
+        let delegate = AppDelegate(services: services, environment: ProcessInfo.processInfo.environment,
+                                   updates: updates)
         application.delegate = delegate
         application.setActivationPolicy(.regular)
         application.run()

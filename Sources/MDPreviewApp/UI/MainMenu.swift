@@ -26,13 +26,15 @@ import UniformTypeIdentifiers
     static let textInputActions: Set<Selector> = [Selector(("startDictation:"))]
 
     /// `shareItem` is the document controller's Share item (`NSDocumentController.standardShareMenuItem()`),
-    /// placed in File; nil leaves File without one.
+    /// placed in File; nil leaves File without one. `checksForUpdates` adds Check for Updates… after
+    /// About: the app built by Xcode has an updater (Sparkle); the package alone, as under `swift test`,
+    /// has none.
     static func build(themes: [Theme], selectedThemeID: String, editorName: String?,
-                      shareItem: NSMenuItem? = nil) -> NSMenu
+                      shareItem: NSMenuItem? = nil, checksForUpdates: Bool = false) -> NSMenu
     {
         let main = NSMenu(title: "Main Menu")
         for menu in [
-            applicationMenu(), fileMenu(editorName: editorName, shareItem: shareItem), editMenuItems(),
+            applicationMenu(checksForUpdates: checksForUpdates), fileMenu(editorName: editorName, shareItem: shareItem), editMenuItems(),
             viewMenu(themes: themes, selectedThemeID: selectedThemeID), goMenu(), windowMenuItems(), helpMenuItems(),
         ] {
             let item = NSMenuItem(title: menu.title, action: nil, keyEquivalent: "")
@@ -82,9 +84,11 @@ import UniformTypeIdentifiers
 
     // MARK: - Menus
 
-    private static func applicationMenu() -> NSMenu {
+    private static func applicationMenu(checksForUpdates: Bool) -> NSMenu {
         let menu = NSMenu(title: "mdPreview")
         menu.addItem(item("About mdPreview", #selector(NSApplication.orderFrontStandardAboutPanel(_:))))
+        // Where Sparkle's documentation and most Mac apps put it.
+        if checksForUpdates { menu.addItem(item("Check for Updates…", #selector(AppDelegate.checkForUpdates(_:)))) }
         menu.addItem(item("Acknowledgements", #selector(AppDelegate.showAcknowledgements(_:))))
         menu.addItem(.separator())
         menu.addItem(item("Settings…", #selector(AppDelegate.showSettings(_:)), ","))
