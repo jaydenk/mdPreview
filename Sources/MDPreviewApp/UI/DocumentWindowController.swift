@@ -586,10 +586,13 @@ final class PageInputs: Sendable {
     var findStatusText: String { documentToolbar.findStatus }
 
     /// Find… also offers a search made elsewhere since this window last looked. A hidden toolbar
-    /// (View ▸ Hide Toolbar) is shown, so the field can take the keyboard.
+    /// (View ▸ Hide Toolbar) is shown, and a Find field the reader took out of it is put back, so the
+    /// field can take the keyboard.
     @objc func focusSearch(_ sender: Any?) {
+        // A field just put back is in the window only once the toolbar is laid out again, which
+        // would otherwise wait for the next display pass; until then it cannot take the keyboard.
+        if documentToolbar.revealSearchField() { window?.layoutIfNeeded() }
         takeFindPasteboard()
-        if let toolbar = window?.toolbar, !toolbar.isVisible { toolbar.isVisible = true }
         documentToolbar.searchItem?.beginSearchInteraction()
     }
 
@@ -778,12 +781,16 @@ extension DocumentWindowController {
     }
 
     /// With an empty field, Find Next and Find Previous look for the find pasteboard's search.
+    /// Each puts the Find field back in view first (`DocumentToolbar.revealSearchField()`): the
+    /// reader sees what is being searched for.
     @objc func findNextMatch(_ sender: Any?) {
+        documentToolbar.revealSearchField()
         if searchText.isEmpty { takeFindPasteboard(evenIfSeen: true) }
         find(searchText, backwards: false)
     }
 
     @objc func findPreviousMatch(_ sender: Any?) {
+        documentToolbar.revealSearchField()
         if searchText.isEmpty { takeFindPasteboard(evenIfSeen: true) }
         find(searchText, backwards: true)
     }
@@ -798,6 +805,7 @@ extension DocumentWindowController {
                 NSSound.beep()
                 return
             }
+            self.documentToolbar.revealSearchField()
             self.searchField?.stringValue = text
             self.shareSearch(text)
             self.updateMatchCount(immediately: true)
@@ -811,6 +819,18 @@ extension DocumentWindowController {
         Task { @MainActor in
             if await !page.revealSelection() { NSSound.beep() }
         }
+    }
+
+    /// Start Speaking and Stop Speaking, from wherever the keyboard is: the page's web view answers
+    /// them itself when it has the keyboard, but the sidebar's chain never reaches it, so they come
+    /// here and go to the web view, which speaks its selection, or the whole page with nothing
+    /// selected (`WebViewImpl::startSpeaking`). The Find field's editor still speaks its own text.
+    @objc func startSpeaking(_ sender: Any?) {
+        NSApp.sendAction(#selector(NSTextView.startSpeaking(_:)), to: page.webView, from: sender)
+    }
+
+    @objc func stopSpeaking(_ sender: Any?) {
+        NSApp.sendAction(#selector(NSTextView.stopSpeaking(_:)), to: page.webView, from: sender)
     }
 
     @objc func nextHeading(_ sender: Any?) {
@@ -1007,6 +1027,9 @@ extension DocumentWindowController {
             return printCompletion == nil
         case #selector(actualSize(_:)):
             return page.webView.magnification != 1 || services.settings.zoom != 1
+        case #selector(startSpeaking(_:)), #selector(stopSpeaking(_:)):
+            // As the web view validates them: Stop only while something is being spoken.
+            return page.webView.validateUserInterfaceItem(menuItem)
         default:
             return true
         }

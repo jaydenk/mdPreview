@@ -150,6 +150,23 @@ private func parse(_ markdown: String) -> Document {
         #expect(type("sume", in: list) == nil)
     }
 
+    /// Typing on narrows the search from the row reached: "r" finds the first heading starting with
+    /// R, and "é" then moves to the first from there starting "ré". (That a pause starts a fresh
+    /// search, moving on from the selection, needs AppKit's timer and so a run loop, which a test
+    /// does not have; the manual check covers it.)
+    @Test func typeSelectNarrowsAsTypingGoesOn() {
+        let (controller, table) = sidebar(["Intro", "Rabbit", "Résumé", "resume"])
+        withExtendedLifetime(controller) {
+            for (typed, expected) in [("r", 1), ("é", 2), ("s", 2)] {
+                let event = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                    characters: typed, charactersIgnoringModifiers: typed, isARepeat: false, keyCode: 0)!
+                table.keyDown(with: event)
+                #expect(table.selectedRow == expected, "after \(typed)")
+            }
+        }
+    }
+
     /// Case is compared letter for letter: "strass" does not find "Straße", nor "ss" "ß"; full-width
     /// letters and ligatures are not folded either. (Found on macOS 27.2 in Task 15.)
     @Test func typeSelectComparesLetterForLetter() {

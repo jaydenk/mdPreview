@@ -36,9 +36,13 @@ extension DocumentWindowController {
     private(set) var searchItem: NSSearchToolbarItem?
 
     /// `autosaves` is false only in tests: the reader's configuration (items, order, display mode)
-    /// is then not saved to the defaults, nor a saved one read.
+    /// is then not saved to the defaults, nor a saved one read, and the toolbar has a name of its
+    /// own. AppKit keeps every toolbar with the same name in step ("All toolbars with the same name
+    /// will share the same display attributes, and item order", `NSToolbar.h`), which in the app makes
+    /// a customisation reach every window, but would let one test's changes reach another's window.
     init(autosaves: Bool) {
-        toolbar = NSToolbar(identifier: DocumentWindowController.toolbarIdentifier)
+        let name = DocumentWindowController.toolbarIdentifier
+        toolbar = NSToolbar(identifier: autosaves ? name : "\(name).\(UUID().uuidString)")
         super.init()
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
@@ -69,6 +73,20 @@ extension DocumentWindowController {
     private func apply(findStatus label: NSTextField) {
         label.stringValue = findStatus
         label.isHidden = findStatus.isEmpty
+    }
+
+    /// Makes sure the reader can see the Find field: shows a hidden toolbar, and puts the field back
+    /// at the end if it was taken out (with the search it held). Only the field: the match count
+    /// and the rest stay as the reader left them. Called before anything is searched for. True when
+    /// the field was put back, which AppKit places in the window only after this turn.
+    @discardableResult
+    func revealSearchField() -> Bool {
+        if !toolbar.isVisible { toolbar.isVisible = true }
+        guard !toolbar.items.contains(where: { $0.itemIdentifier == DocumentWindowController.searchItem }) else {
+            return false
+        }
+        toolbar.insertItem(withItemIdentifier: DocumentWindowController.searchItem, at: toolbar.items.count)
+        return true
     }
 
     // MARK: Items

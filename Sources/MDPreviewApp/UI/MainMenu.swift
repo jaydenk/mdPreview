@@ -19,12 +19,11 @@ import UniformTypeIdentifiers
     static let themeMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.theme")
     static let editMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.edit")
 
-    /// What the system adds to Edit as launching finishes and a viewer has no use for: Start
-    /// Dictation (`startDictation:`, an action no header declares, answered by `NSApplication`) and
-    /// Emoji & Symbols (`orderFrontCharacterPalette:`, `NSApplication.h`).
-    static let textInputActions: Set<Selector> = [
-        Selector(("startDictation:")), #selector(NSApplication.orderFrontCharacterPalette(_:)),
-    ]
+    /// What the system adds to Edit as launching finishes and is taken out again: Start Dictation
+    /// (`startDictation:`, an action no header declares, answered by `NSApplication`). Emoji & Symbols
+    /// (`orderFrontCharacterPalette:`) stays: the Find field takes typing, and a reader may want an
+    /// emoji or an accented letter there (the item also carries Control-Command-Space).
+    static let textInputActions: Set<Selector> = [Selector(("startDictation:"))]
 
     /// `shareItem` is the document controller's Share item (`NSDocumentController.standardShareMenuItem()`),
     /// placed in File; nil leaves File without one.
@@ -46,9 +45,8 @@ import UniformTypeIdentifiers
     /// Takes the text-input items (`textInputActions`) out of `menu` and its submenus, found by their
     /// actions rather than titles, which follow the system language; then any separator they leave
     /// at an end of a menu or beside another separator. Called once launching has finished, after
-    /// the system has added them. (Defaults keys said to stop it adding them,
-    /// `NSDisabledDictationMenuItem` and `NSDisabledCharacterPaletteMenuItem`, are undocumented, so
-    /// they are not used.)
+    /// the system has added them. (The defaults key said to stop it adding Start Dictation,
+    /// `NSDisabledDictationMenuItem`, is undocumented, so it is not used.)
     static func removeTextInputItems(from menu: NSMenu) {
         for item in menu.items {
             if let action = item.action, textInputActions.contains(action) {

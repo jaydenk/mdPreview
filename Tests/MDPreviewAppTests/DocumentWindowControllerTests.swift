@@ -268,11 +268,12 @@ import WebKit
 
     /// The customisation palette asks for items of its own: they take nothing from the toolbar's
     /// (its Find field, counter and count stay the ones in the window).
-    @Test func thePalettesItemsLeaveTheToolbarsAlone() throws {
+    @Test func thePalettesItemsLeaveTheToolbarsAlone() async throws {
         let fixture = try WindowFixture()
         defer { fixture.cleanUp() }
         let controller = try fixture.makeController()
-        defer { controller.stop() }
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
         let toolbar = try #require(controller.window?.toolbar)
         let field = try #require(controller.searchField)
         field.stringValue = "kept"
@@ -285,7 +286,102 @@ import WebKit
         #expect(controller.progressText == "1 / 2")
         let progress = toolbar.items.first { $0.itemIdentifier == DocumentWindowController.progressItem }
         #expect(progress?.view === liveProgress)
-        #expect(liveProgress?.superview != nil || controller.window?.isVisible == false)
+        #expect(liveProgress?.window === controller.window, "the toolbar's counter is still the one shown")
+    }
+
+    /// Removing the Find field and putting it back (as the customisation palette does) keeps the
+    /// search and the field's delegate; the counter put back shows the document's progress again.
+    @Test func itemsTakenOutAndPutBackKeepTheirState() async throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        let toolbar = try #require(controller.window?.toolbar)
+        func index(_ identifier: NSToolbarItem.Identifier) -> Int? {
+            toolbar.items.firstIndex { $0.itemIdentifier == identifier }
+        }
+        let oldField = try #require(controller.searchField)
+        oldField.stringValue = "kept"
+        toolbar.removeItem(at: try #require(index(DocumentWindowController.searchItem)))
+        #expect(index(DocumentWindowController.searchItem) == nil)
+        toolbar.insertItem(withItemIdentifier: DocumentWindowController.searchItem, at: toolbar.items.count)
+        let newField = try #require(controller.searchField)
+        #expect(newField !== oldField)
+        #expect(newField.stringValue == "kept")
+        #expect(newField.delegate === controller)
+        #expect(newField is FindField)
+
+        let oldCounter = toolbar.items[try #require(index(DocumentWindowController.progressItem))].view
+        toolbar.removeItem(at: try #require(index(DocumentWindowController.progressItem)))
+        toolbar.insertItem(withItemIdentifier: DocumentWindowController.progressItem, at: 0)
+        let counter = try #require(toolbar.items[0].view as? NSTextField)
+        #expect(counter !== oldCounter)
+        #expect(counter.stringValue == "1 / 2")
+        #expect(counter.accessibilityLabel() == "1 of 2 tasks done")
+        // The removed counter is no longer written to: a change to the file updates only the one shown.
+        (oldCounter as? NSTextField)?.stringValue = "stale"
+        try Data("# Title\n\n- [x] one\n- [x] two\n".utf8).write(to: fixture.file)
+        #expect(await eventually { counter.stringValue == "2 / 2" })
+        #expect((oldCounter as? NSTextField)?.stringValue == "stale")
+    }
+
+    /// Find… with the Find field taken out of the toolbar puts it back (at the end) and gives it the
+    /// keyboard, so the reader sees what is searched for. The match count is not forced back.
+    @Test func findPutsBackARemovedFindField() async throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        let window = try #require(controller.window)
+        let toolbar = try #require(window.toolbar)
+        for identifier in [DocumentWindowController.searchItem, DocumentWindowController.findStatusItem] {
+            toolbar.removeItem(at: try #require(toolbar.items.firstIndex { $0.itemIdentifier == identifier }))
+        }
+        controller.focusSearch(nil)
+        #expect(toolbar.items.last?.itemIdentifier == DocumentWindowController.searchItem)
+        #expect(!toolbar.items.contains { $0.itemIdentifier == DocumentWindowController.findStatusItem })
+        let field = try #require(controller.searchField)
+        #expect(await eventually { field.currentEditor() != nil && window.firstResponder === field.currentEditor() })
+    }
+
+    /// Find… with the toolbar hidden shows it; with it hidden and the field removed, does both.
+    @Test func findShowsAHiddenToolbar() async throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        let toolbar = try #require(controller.window?.toolbar)
+        toolbar.isVisible = false
+        controller.focusSearch(nil)
+        #expect(toolbar.isVisible)
+
+        toolbar.isVisible = false
+        toolbar.removeItem(at: try #require(toolbar.items.firstIndex { $0.itemIdentifier == DocumentWindowController.searchItem }))
+        controller.focusSearch(nil)
+        #expect(toolbar.isVisible)
+        #expect(toolbar.items.contains { $0.itemIdentifier == DocumentWindowController.searchItem })
+    }
+
+    /// Find Next with the field removed puts it back, holding what is searched for.
+    @Test func findNextPutsBackARemovedFindField() async throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        controller.findInPage = { _, _, _ in true }
+        let toolbar = try #require(controller.window?.toolbar)
+        controller.searchField?.stringValue = "one"
+        toolbar.removeItem(at: try #require(toolbar.items.firstIndex { $0.itemIdentifier == DocumentWindowController.searchItem }))
+        controller.findNextMatch(nil)
+        #expect(toolbar.items.contains { $0.itemIdentifier == DocumentWindowController.searchItem })
+        #expect(controller.searchText == "one")
+        toolbar.removeItem(at: try #require(toolbar.items.firstIndex { $0.itemIdentifier == DocumentWindowController.searchItem }))
+        controller.findPreviousMatch(nil)
+        #expect(toolbar.items.contains { $0.itemIdentifier == DocumentWindowController.searchItem })
     }
 
     /// The Find field is a `FindField`, so Command-Up and Command-Down move its caret.

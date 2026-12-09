@@ -157,10 +157,9 @@ import Testing
         #expect(speech.items.allSatisfy { $0.keyEquivalent.isEmpty })
     }
 
-    /// The system adds Start Dictation and Emoji & Symbols to Edit as launching finishes; they are
-    /// taken out again by their actions (`startDictation:`, which no header declares, and
-    /// `orderFrontCharacterPalette:`, `NSApplication.h`), with any separator left dangling. Every other
-    /// item stays, in its submenu too.
+    /// The system adds Start Dictation and Emoji & Symbols to Edit as launching finishes; Start
+    /// Dictation is taken out again by its action (`startDictation:`, which no header declares), with
+    /// any separator left dangling. Every other item stays, Emoji & Symbols included, in submenus too.
     @Test func textInputItemsAreRemoved() throws {
         let edit = try #require(build().items[2].submenu)
         let before = edit.items.map(\.title)
@@ -170,11 +169,11 @@ import Testing
         edit.addItem(NSMenuItem(title: "Emoji & Symbols",
                                 action: #selector(NSApplication.orderFrontCharacterPalette(_:)), keyEquivalent: " "))
         let find = try #require(edit.items.first { $0.title == "Find" }?.submenu)
-        find.addItem(NSMenuItem(title: "Emoji & Symbols",
-                                action: #selector(NSApplication.orderFrontCharacterPalette(_:)), keyEquivalent: ""))
+        find.addItem(NSMenuItem(title: "Start Dictation…", action: Selector(("startDictation:")), keyEquivalent: ""))
         MainMenu.removeTextInputItems(from: edit)
-        #expect(edit.items.map(\.title) == before + ["", "AutoFill"])
-        #expect(!find.items.contains { $0.title == "Emoji & Symbols" })
+        // Emoji & Symbols stays: the Find field takes typing, emoji and accented letters included.
+        #expect(edit.items.map(\.title) == before + ["", "AutoFill", "Emoji & Symbols"])
+        #expect(!find.items.contains { $0.title == "Start Dictation…" })
 
         let only = NSMenu(title: "Edit")
         only.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
@@ -466,6 +465,27 @@ import Testing
         }
     }
 
+    /// Speech works whichever view has the keyboard: from the sidebar (whose chain never reaches the
+    /// page) Start and Stop Speaking reach the window controller, which hands them to the page's web
+    /// view and validates them as the web view does (Stop only while speaking).
+    @Test func speechReachesThePageFromTheSidebar() throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let table = try #require((controller.sidebar.view as? NSScrollView)?.documentView)
+        for action in [#selector(NSTextView.startSpeaking(_:)), #selector(NSTextView.stopSpeaking(_:))] {
+            var responder: NSResponder? = table
+            while let current = responder, !current.responds(to: action) { responder = current.nextResponder }
+            #expect(responder === controller, "\(action)")
+        }
+        let start = NSMenuItem(title: "Start Speaking", action: #selector(NSTextView.startSpeaking(_:)), keyEquivalent: "")
+        let stop = NSMenuItem(title: "Stop Speaking", action: #selector(NSTextView.stopSpeaking(_:)), keyEquivalent: "")
+        #expect(controller.validateMenuItem(start) == controller.page.webView.validateUserInterfaceItem(start))
+        #expect(controller.validateMenuItem(start))
+        #expect(!controller.validateMenuItem(stop), "nothing is being spoken")
+    }
+
     /// Whatever is focused, an action that no view answers reaches the window controller.
     @Test func theWindowControllerFollowsTheWindowInTheResponderChain() throws {
         let fixture = try WindowFixture()
@@ -706,6 +726,31 @@ import Testing
         controller.useSelectionForFind(nil)
         #expect(await eventually { controller.searchText == "selectable" })
         #expect(controller.validateMenuItem(findNext))
+    }
+
+    /// Use Selection for Find with the Find field removed from the toolbar puts it back, holding the
+    /// selection.
+    @Test func useSelectionForFindPutsBackARemovedFindField() async throws {
+        let fixture = try WindowFixture("# Title\n\nSome selectable words here.\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        let toolbar = try #require(controller.window?.toolbar)
+        toolbar.removeItem(at: try #require(toolbar.items.firstIndex { $0.itemIdentifier == DocumentWindowController.searchItem }))
+        _ = try await controller.page.evaluateForTesting("""
+            const p = document.querySelector('#doc p');
+            const range = document.createRange();
+            range.setStart(p.firstChild, 5);
+            range.setEnd(p.firstChild, 15);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+            """)
+        controller.useSelectionForFind(nil)
+        #expect(await eventually { controller.searchText == "selectable" })
+        #expect(toolbar.items.contains { $0.itemIdentifier == DocumentWindowController.searchItem })
+        let shown = toolbar.items.first { $0.itemIdentifier == DocumentWindowController.searchItem } as? NSSearchToolbarItem
+        #expect(shown?.searchField.stringValue == "selectable")
     }
 
     @Test func nextAndPreviousHeadingFollowTheScroll() async throws {
