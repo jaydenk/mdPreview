@@ -568,7 +568,7 @@ final class PseudoTerminal: @unchecked Sendable {
         while true {
             if let termination = reapIfEnded() { return termination }
             guard ContinuousClock.now < deadline else {
-                throw PseudoTerminalError.timedOut("process \(processID) to end", output: outputSoFar)
+                throw PseudoTerminalError.timedOut("the spawned process \(processID) to end", output: outputSoFar)
             }
             // waitpid has no timeout and kqueue cannot report a stop, so poll the state briefly.
             try await Task.sleep(for: .milliseconds(5))

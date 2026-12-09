@@ -555,6 +555,12 @@ struct TerminalTests {
     /// outside, it has not, so `kill %1` makes it restore from the background, where `tcsetattr`
     /// would raise SIGTTOU and stop it again unless the restore blocks that signal. With
     /// `stty tostop`, so would the restore's `write` of the leave sequences.
+    ///
+    /// The shell is not asked to exit afterwards; the helper kills it. Under load (about one case in
+    /// 50 here) bash 3.2 never reaped the job after `kill %1`: the viewer had exited and sat as
+    /// bash's zombie, bash still listed it as stopped and answered `exit` with "There are stopped
+    /// jobs.", and the wait for the shell timed out. That was taken for a viewer that stayed
+    /// stopped; the job's own end, checked below, is what this test is about.
     @Test(
         "After a stop and bg, the job stops again for the terminal and kill ends it",
         arguments: ["Ctrl-Z", "SIGSTOP", "SIGSTOP with tostop", "SIGSTOP with resize"])
@@ -564,8 +570,6 @@ struct TerminalTests {
         try pty.send("kill %1\r")
         try await pty.waitForProcessToEnd(job, timeout: timeout)
         #expect(pty.isInCanonicalEchoMode)
-        try pty.send("exit\r")
-        _ = try await pty.waitForExit(timeout: timeout)
     }
 
     @Test("After Ctrl-Z, bg and fg, the viewer redraws, reads keys and quits cleanly")
