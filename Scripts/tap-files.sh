@@ -68,6 +68,11 @@ fi
 auto_updates_line=""
 if ships_from 0.2.0; then auto_updates_line='
   auto_updates true'; fi
+# Sparkle keeps its downloads under ~/Library/Caches/<bundle identifier>/org.sparkle-project.Sparkle (Sparkle 2.10.1,
+# SPULocalCacheDirectory.m), so from 0.2.0 the zap also removes the app's cache folder (kept in alphabetical order).
+zap_cache_line=""
+if ships_from 0.2.0; then zap_cache_line='
+    "~/Library/Caches/io.github.jaydenk.mdPreview",'; fi
 
 echo "writing the Homebrew formula and cask for $version into $out" >&2
 mkdir -p "$out/Formula" "$out/Casks"
@@ -117,7 +122,7 @@ $auto_updates_line
   app "mdPreview.app"
 
   zap trash: [
-    "~/Library/Application Support/mdPreview",
+    "~/Library/Application Support/mdPreview",$zap_cache_line
     "~/Library/Preferences/io.github.jaydenk.mdPreview.plist",
     "~/Library/Saved Application State/io.github.jaydenk.mdPreview.savedState",
   ]

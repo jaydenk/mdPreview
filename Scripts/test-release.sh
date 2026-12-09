@@ -294,16 +294,17 @@ notary_submissions() { grep -c '^[[:space:]][[:space:]]*notarise "' "$scripts/re
 # job_covers_limits: the release job's limit is at least the worst case of what runs in it, in whole minutes: the archive,
 # the export, a notary wait for each submission release.sh makes, the wait for the tool's ticket, the checks (the limit
 # of the step that runs them) and 15 minutes for everything else (setting up, the credentials check, the tool's build,
-# the disk image, the uploads).
+# the disk image, the uploads). The package resolution before the archive (Sparkle, from GitHub) has its own limit too.
 job_covers_limits() {
-  local archive exporting notary submissions ticket checks job steps
+  local resolve archive exporting notary submissions ticket checks job steps
+  resolve=$(limit_seconds RESOLVE_LIMIT_SECONDS)
   archive=$(limit_seconds ARCHIVE_LIMIT_SECONDS); exporting=$(limit_seconds EXPORT_LIMIT_SECONDS)
   notary=$(limit_seconds NOTARY_LIMIT_SECONDS); ticket=$(limit_seconds TICKET_LIMIT_SECONDS)
   submissions=$(notary_submissions || true)
   checks=$(step_minutes release.yml "Run the CI checks"); job=$(job_minutes release.yml)
-  [[ -n "$archive" && -n "$exporting" && -n "$notary" && -n "$ticket" && -n "$checks" && -n "$job" && "$submissions" -gt 0 ]] \
-    || { echo "a limit is missing: archive '$archive' export '$exporting' notary '$notary' x '$submissions' ticket '$ticket' checks '$checks' job '$job'"; return 1; }
-  steps=$(( (archive + exporting + submissions * notary + ticket + 59) / 60 + checks + 15 ))
+  [[ -n "$resolve" && -n "$archive" && -n "$exporting" && -n "$notary" && -n "$ticket" && -n "$checks" && -n "$job" && "$submissions" -gt 0 ]] \
+    || { echo "a limit is missing: resolve '$resolve' archive '$archive' export '$exporting' notary '$notary' x '$submissions' ticket '$ticket' checks '$checks' job '$job'"; return 1; }
+  steps=$(( (resolve + archive + exporting + submissions * notary + ticket + 59) / 60 + checks + 15 ))
   echo "the job's limit is $job minutes; its steps can take $steps ($submissions notary submissions)"
   (( job >= steps ))
 }
@@ -1201,6 +1202,18 @@ appcast_signature=$(head -c 64 /dev/urandom | base64 | tr -d '\n')
 appcast_notes="$work/appcast-notes.md"
 printf '## [0.2.0] - 2026-12-20\n\n- Check for Updates… ]]> <script>alert(1)</script> & more\n- A bell \a here\n' >"$appcast_notes"
 appcast_xml="$work/appcast.xml"
+expect 1 "github.com/jaydenk/mdPreview/releases/download/v0.2.0/" "appcast.sh: without --local-test, another https host is refused" \
+  "$appcast_script" 0.2.0 2 "https://example.com/mdPreview-0.2.0.dmg" 1 "$appcast_signature" 27.0 "$appcast_notes"
+expect 1 "releases/download/v0.2.0/" "appcast.sh: without --local-test, another version's download is refused" \
+  "$appcast_script" 0.2.0 2 "https://github.com/jaydenk/mdPreview/releases/download/v0.1.0/mdPreview-0.2.0.dmg" 1 "$appcast_signature" 27.0 "$appcast_notes"
+expect 1 "releases/download/v0.2.0/" "appcast.sh: without --local-test, http://127.0.0.1 is refused" \
+  "$appcast_script" 0.2.0 2 "http://127.0.0.1:8000/mdPreview-0.2.0.dmg" 1 "$appcast_signature" 27.0 "$appcast_notes"
+expect 0 "" "appcast.sh: --local-test takes http://127.0.0.1" bash -c '"$1" --local-test 0.2.1 3 "http://127.0.0.1:8000/mdPreview-0.2.1-unnotarised.dmg" 1 "$2" 27.0 "$3" >/dev/null' \
+  _ "$appcast_script" "$appcast_signature" "$appcast_notes"
+expect 1 "127.0.0.1" "appcast.sh: --local-test takes nothing else" \
+  "$appcast_script" --local-test 0.2.1 3 "https://example.com/a.dmg" 1 "$appcast_signature" 27.0 "$appcast_notes"
+expect 0 "" "release.sh and the workflow never pass --local-test" \
+  bash -c '! grep -q -- "--local-test" "$1/release.sh" "$1/../.github/workflows/release.yml"' _ "$scripts"
 expect 0 "" "appcast.sh: writes an appcast for fixture values" \
   bash -c '"$1" 0.2.0 2 "$2" 12345678 "$3" 27.0 "$4" >"$5"' _ "$appcast_script" "$appcast_url" "$appcast_signature" "$appcast_notes" "$appcast_xml"
 expect 0 "" "appcast.sh: xmllint accepts it" xmllint --noout "$appcast_xml"
@@ -1221,10 +1234,9 @@ expect 0 "http://www.andymatuschak.org/xml-namespaces/sparkle" "appcast.sh: Spar
 appcast_try() { "$appcast_script" "$@" >/dev/null; }
 expect 1 "version" "appcast.sh: refuses a version that is not X.Y.Z" appcast_try 0.2 2 "$appcast_url" 1 "$appcast_signature" 27.0 "$appcast_notes"
 expect 1 "build" "appcast.sh: refuses a build that is not a whole number" appcast_try 0.2.0 2a "$appcast_url" 1 "$appcast_signature" 27.0 "$appcast_notes"
-expect 1 "https" "appcast.sh: refuses an http URL" appcast_try 0.2.0 2 "http://example.com/a.dmg" 1 "$appcast_signature" 27.0 "$appcast_notes"
-expect 1 "https" "appcast.sh: refuses http to any other host" appcast_try 0.2.0 2 "http://127.0.0.1.example.com/a.dmg" 1 "$appcast_signature" 27.0 "$appcast_notes"
-expect 0 "" "appcast.sh: takes http://127.0.0.1, for the checklist's local update test" appcast_try 0.2.1 3 "http://127.0.0.1:8000/mdPreview-0.2.1-unnotarised.dmg" 1 "$appcast_signature" 27.0 "$appcast_notes"
-expect 1 "https" "appcast.sh: refuses a URL that could break the attribute" appcast_try 0.2.0 2 'https://example.com/a".dmg' 1 "$appcast_signature" 27.0 "$appcast_notes"
+expect 1 "download address" "appcast.sh: refuses an http URL" appcast_try 0.2.0 2 "http://example.com/a.dmg" 1 "$appcast_signature" 27.0 "$appcast_notes"
+expect 1 "download address" "appcast.sh: --local-test refuses http to any other host" appcast_try --local-test 0.2.0 2 "http://127.0.0.1.example.com/a.dmg" 1 "$appcast_signature" 27.0 "$appcast_notes"
+expect 1 "download address" "appcast.sh: refuses a URL that could break the attribute" appcast_try 0.2.0 2 'https://github.com/jaydenk/mdPreview/releases/download/v0.2.0/a".dmg' 1 "$appcast_signature" 27.0 "$appcast_notes"
 expect 1 "length" "appcast.sh: refuses a length that is not a number" appcast_try 0.2.0 2 "$appcast_url" 12x "$appcast_signature" 27.0 "$appcast_notes"
 expect 1 "signature" "appcast.sh: refuses a signature that is not 64 bytes of base64" appcast_try 0.2.0 2 "$appcast_url" 1 'abc"def' 27.0 "$appcast_notes"
 expect 1 "minimum" "appcast.sh: refuses a minimum macOS that is not a version" appcast_try 0.2.0 2 "$appcast_url" 1 "$appcast_signature" 'x' "$appcast_notes"
@@ -1260,17 +1272,108 @@ expect 1 "SPARKLE_ED_PRIVATE_KEY" "refuse_unless_update_key: a secret that is no
 expect_absent "refuse_unless_update_key: never prints the secret" "not a key" update_key_in "$good_root" UPDATE_KEY='not a key' GITHUB_ACTIONS=true
 expect 0 "" "refuse_unless_update_key: a well-formed key and secret pass" update_key_in "$good_root" UPDATE_KEY="$fake_private" GITHUB_ACTIONS=true
 expect 0 "login keychain" "refuse_unless_update_key: at a desk without the secret, the login keychain's key is used" update_key_in "$good_root" UPDATE_KEY= GITHUB_ACTIONS= CI=
-expect 0 "" "release.sh: main captures the secret and takes it out of the environment" grep -q '^  capture_update_key$' "$scripts/release.sh"
-expect 0 "" "release.sh: capture_update_key unsets the variable" \
-  grep -q 'UPDATE_KEY="${SPARKLE_ED_PRIVATE_KEY:-}"; unset SPARKLE_ED_PRIVATE_KEY' "$scripts/release.sh"
+# Strictly the two forms sign_update decodes (common_cli/Secret.swift): a 32-byte seed (44 characters ending in =) or
+# the older 96-byte key (128 characters). base64 --decode would forgive a space or a carriage return that sign_update
+# then fails on, printing the text it was given; so anything else is refused here, before sign_update sees it, and the
+# refusal holds no part of the secret.
+old_form=$(head -c 96 /dev/urandom | base64)
+expect 0 "" "refuse_unless_update_key: the older 96-byte form passes" update_key_in "$good_root" UPDATE_KEY="$old_form" GITHUB_ACTIONS=true
+zero_public=$(head -c 32 /dev/zero | base64)
+zero_root=$(key_root zero "$zero_public")
+expect 1 "SUPublicEDKey" "refuse_unless_update_key: an all-zero public key is refused" update_key_in "$zero_root" UPDATE_KEY="$fake_private" GITHUB_ACTIONS=true
+key_body="${fake_private%=}"
+for bad in "$fake_private " " $fake_private" "$fake_private"$'\r' "$fake_private"$'\n' "${fake_private:0:20}"$'\n'"${fake_private:20}" \
+  "$key_body" "${fake_private}=" "$(head -c 33 /dev/urandom | base64)" "${old_form}="; do
+  case "$bad" in
+    *' '*) shape="a space" ;; *$'\r'*) shape="a carriage return" ;; *$'\n'*) shape="a line break" ;; *) shape="the wrong length (${#bad})" ;;
+  esac
+  expect 1 "isn't a Sparkle private key" "refuse_unless_update_key: a secret with $shape is refused" update_key_in "$good_root" UPDATE_KEY="$bad" GITHUB_ACTIONS=true
+  expect_absent "refuse_unless_update_key: the refusal of a secret with $shape quotes none of it" "${key_body:4:12}" update_key_in "$good_root" UPDATE_KEY="$bad" GITHUB_ACTIONS=true
+done
+# capture_update_key: the secret moves into a variable this script keeps, and no longer reaches any command it runs.
+captured() { env SPARKLE_ED_PRIVATE_KEY=throwaway-secret bash -c 'source "$1"; capture_update_key; echo "kept=${UPDATE_KEY}"; env | grep -c "^SPARKLE_ED_PRIVATE_KEY=" || true' _ "$scripts/release.sh"; }
+expect 0 "kept=throwaway-secret" "capture_update_key: keeps the secret in the script" captured
+expect 0 $'\n0' "capture_update_key: and a command run afterwards does not inherit it" captured
 # main_order <first> <second>: in main, a line holding the first comes before one holding the second.
 main_order() {
   awk '/^main\(\) \{/ { inside = 1 } inside { print } inside && /^}/ { exit }' "$scripts/release.sh" \
     | awk -v a="$1" -v b="$2" 'index($0, a) && !x { x = NR } index($0, b) && !y { y = NR } END { exit !(x && y && x < y) }'
 }
 expect 0 "" "release.sh: main refuses before anything is built" main_order refuse_unless_update_key 'build_app "'
+expect 0 "" "release.sh: main captures the secret first" main_order capture_update_key 'refuse_unless_clean'
 expect 0 "" "release.yml: the credentials check refuses a missing update key too" \
   grep -q 'source Scripts/release.sh && capture_update_key && refuse_unless_update_key' "$scripts/../.github/workflows/release.yml"
+expect 0 "" "release.yml: signing-material.sh check runs without the update key in its environment" \
+  grep -q '^          env -u SPARKLE_ED_PRIVATE_KEY .github/scripts/signing-material.sh check$' "$scripts/../.github/workflows/release.yml"
+
+echo "release.sh refuse_unless_build_raised (a throwaway repository):" >&2
+# build_repo <name>: a repository holding App/project.yml with the build given, committed.
+build_repo() {
+  local dir="$work/builds-$1"
+  mkdir -p "$dir/App"
+  git -C "$dir" init --quiet
+  echo "$dir"
+}
+# build_commit <repo> <build or "none" or "no-project"> [tag]: commits App/project.yml with that build (or with no build
+# line, or removes the file), and tags the commit when a tag is given.
+build_commit() {
+  local dir="$1" build="$2" tag="${3:-}"
+  case "$build" in
+    no-project) rm -f "$dir/App/project.yml"; echo "$RANDOM" >"$dir/other.txt" ;;
+    none) printf 'name: mdPreview\n        MARKETING_VERSION: "0.1.0"\n' >"$dir/App/project.yml" ;;
+    *) printf 'name: mdPreview\n        MARKETING_VERSION: "0.1.0"\n        CURRENT_PROJECT_VERSION: "%s"\n' "$build" >"$dir/App/project.yml" ;;
+  esac
+  git -C "$dir" add -A
+  git -C "$dir" -c user.name=test -c user.email=test@example.invalid commit --quiet --allow-empty -m "build $build"
+  if [[ -n "$tag" ]]; then git -C "$dir" tag "$tag"; fi
+}
+raised_in() { (cd "$1" && refuse_unless_build_raised "$2"); }
+raised=$(build_repo raised); build_commit "$raised" 1 v0.1.0; build_commit "$raised" 2
+expect 0 "build 2 is higher than v0.1.0's (1)" "refuse_unless_build_raised: build 2 after v0.1.0's build 1 passes" raised_in "$raised" 2
+same=$(build_repo same); build_commit "$same" 1 v0.1.0; build_commit "$same" 1
+expect 1 "CURRENT_PROJECT_VERSION is 1, not higher than v0.1.0's 1" "refuse_unless_build_raised: the same build as the last release is refused" raised_in "$same" 1
+lower=$(build_repo lower); build_commit "$lower" 5 v0.3.0; build_commit "$lower" 4
+expect 1 "not higher than v0.3.0's 5" "refuse_unless_build_raised: a lower build is refused" raised_in "$lower" 4
+on_tag=$(build_repo on-tag); build_commit "$on_tag" 1 v0.1.0; build_commit "$on_tag" 2 v0.2.0
+expect 0 "higher than v0.1.0's (1)" "refuse_unless_build_raised: on the release's own tag, the tag before it is compared" raised_in "$on_tag" 2
+newest=$(build_repo newest); build_commit "$newest" 1 v0.1.0; build_commit "$newest" 2 v0.2.0; build_commit "$newest" 2
+expect 1 "not higher than v0.2.0's 2" "refuse_unless_build_raised: the newest earlier tag is the one compared" raised_in "$newest" 2
+untagged=$(build_repo untagged); build_commit "$untagged" 1
+expect 0 "no earlier release tag" "refuse_unless_build_raised: with no earlier v* tag there is nothing to compare, and it says so" raised_in "$untagged" 1
+other_tag=$(build_repo other-tag); build_commit "$other_tag" 7 test-tag; build_commit "$other_tag" 1
+expect 0 "no earlier release tag" "refuse_unless_build_raised: only v* tags count" raised_in "$other_tag" 1
+before_app=$(build_repo before-app); build_commit "$before_app" no-project v0.0.1; build_commit "$before_app" 1
+expect 0 "no App/project.yml" "refuse_unless_build_raised: a tag from before the app (no App/project.yml) counts as build 0" raised_in "$before_app" 1
+no_build=$(build_repo no-build); build_commit "$no_build" none v0.1.0; build_commit "$no_build" 2
+expect 1 "v0.1.0's App/project.yml has no whole-number CURRENT_PROJECT_VERSION" "refuse_unless_build_raised: a tag whose project has no build number is refused (it can't be compared)" raised_in "$no_build" 2
+expect 0 "" "release.sh: main checks the build before anything is built" main_order refuse_unless_build_raised 'build_app "'
+
+echo "release.sh refuse_unless_sparkle_pinned:" >&2
+pinned_sha="ab7d71291238df6e0492143b120c9b696a35f603"
+expect 0 "$pinned_sha" "release.sh reads Sparkle's pinned revision from App/project.yml" pinned_sparkle_revision "$scripts/../App/project.yml"
+# workspace_state <file> <revision>: the package state SwiftPM writes after resolving, with Sparkle at that revision.
+workspace_state() {
+  printf '{"object":{"dependencies":[{"packageRef":{"identity":"other","kind":"remoteSourceControl"},"state":{"checkoutState":{"revision":"%s"}}},{"packageRef":{"identity":"sparkle","kind":"remoteSourceControl","location":"https://github.com/sparkle-project/Sparkle","name":"Sparkle"},"state":{"checkoutState":{"revision":"%s","version":"2.10.1"},"name":"sourceControlCheckout"}}]},"version":7}' \
+    "0000000000000000000000000000000000000000" "$2" >"$1"
+  echo "$1"
+}
+state_good=$(workspace_state "$work/state-good.json" "$pinned_sha")
+state_moved=$(workspace_state "$work/state-moved.json" "1111111111111111111111111111111111111111")
+printf '{"object":{"dependencies":[]},"version":7}' >"$work/state-none.json"
+expect 0 "$pinned_sha" "resolved_sparkle_revision: reads Sparkle's revision from the package state" resolved_sparkle_revision "$state_good"
+expect 0 "Sparkle resolved to $pinned_sha" "refuse_unless_sparkle_pinned: the pinned revision passes" refuse_unless_sparkle_pinned "$state_good" "$pinned_sha"
+expect 1 "1111111111111111111111111111111111111111" "refuse_unless_sparkle_pinned: another revision is refused, naming both" refuse_unless_sparkle_pinned "$state_moved" "$pinned_sha"
+expect 1 "no resolved Sparkle" "refuse_unless_sparkle_pinned: a state without Sparkle is refused" refuse_unless_sparkle_pinned "$work/state-none.json" "$pinned_sha"
+expect 1 "no resolved Sparkle" "refuse_unless_sparkle_pinned: a missing state is refused" refuse_unless_sparkle_pinned "$work/absent-state.json" "$pinned_sha"
+expect 1 "not a commit" "refuse_unless_sparkle_pinned: a pin that is not a 40-hex commit is refused" refuse_unless_sparkle_pinned "$state_good" "2.10.1"
+# build_app_order <first> <second>: in build_app, a line holding the first comes before one holding the second.
+build_app_order() {
+  awk '/^build_app\(\) \{/ { inside = 1 } inside { print } inside && /^}/ { exit }' "$scripts/release.sh" \
+    | awk -v a="$1" -v b="$2" 'index($0, a) && !x { x = NR } index($0, b) && !y { y = NR } END { exit !(x && y && x < y) }'
+}
+expect 0 "" "release.sh: build_app resolves the packages before checking the pin" build_app_order 'resolve_packages' 'refuse_unless_sparkle_pinned'
+expect 0 "" "release.sh: and checks the pin before the archive signs anything" build_app_order 'refuse_unless_sparkle_pinned' ' archive || status'
+expect 0 "" "release.sh: the archive may not resolve to anything but the checked state" build_app_order '-disableAutomaticPackageResolution' ' archive || status'
 
 echo "release.sh ed_sign (sign_update stubbed):" >&2
 sparkle_stub="$work/sparkle-bin"; mkdir -p "$sparkle_stub"
@@ -1279,21 +1382,40 @@ cat >"$sparkle_stub/sign_update" <<'STUB'
 #!/bin/bash
 echo "$*" >"$STUB_DIR/sign-argv"
 if [[ " $* " == *" --ed-key-file - "* ]]; then cat >"$STUB_DIR/sign-stdin"; fi
-echo "c2lnbmF0dXJl"
+echo "SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS=="
 STUB
 chmod +x "$sparkle_stub/sign_update"
 echo "update" >"$work/update.dmg"
 ed_sign_with() { env_call STUB_DIR="$work" SPARKLE_BIN="$sparkle_stub" "$@"; }
 rm -f "$work/sign-stdin"
-expect 0 "c2lnbmF0dXJl" "ed_sign: signs with the secret on standard input" ed_sign_with UPDATE_KEY=throwaway-secret ed_sign -p "$work/update.dmg"
+expect 0 "SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS==" "ed_sign: signs with the secret on standard input" ed_sign_with UPDATE_KEY=throwaway-secret ed_sign -p "$work/update.dmg"
 expect 0 "--ed-key-file - -p $work/update.dmg" "ed_sign: the key file is standard input" cat "$work/sign-argv"
 expect_absent "ed_sign: the secret is in no argument" "throwaway-secret" cat "$work/sign-argv"
 expect 0 "throwaway-secret" "ed_sign: the secret reached standard input" cat "$work/sign-stdin"
 rm -f "$work/sign-stdin"
-expect 0 "c2lnbmF0dXJl" "ed_sign: at a desk without the secret, the keychain's key" ed_sign_with UPDATE_KEY= ed_sign -p "$work/update.dmg"
+expect 0 "SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS==" "ed_sign: at a desk without the secret, the keychain's key" ed_sign_with UPDATE_KEY= ed_sign -p "$work/update.dmg"
 expect 0 "" "ed_sign: and then nothing on standard input" test ! -e "$work/sign-stdin"
 expect_absent "ed_sign: and no key file named" "ed-key-file" cat "$work/sign-argv"
 expect 1 "sign_update" "ed_sign: a missing sign_update fails, naming it" env_call SPARKLE_BIN="$work/absent-bin" UPDATE_KEY=x ed_sign -p "$work/update.dmg"
+# A sign_update that fails the way the real one does on a key it can't decode: it prints the text it was given.
+leaky_stub="$work/leaky-bin"; mkdir -p "$leaky_stub"
+cat >"$leaky_stub/sign_update" <<'STUB'
+#!/bin/bash
+key=$(cat)
+echo "ERROR! Failed to decode base64 encoded key data from: $key"
+echo "and on standard error too: $key" >&2
+exit 1
+STUB
+chmod +x "$leaky_stub/sign_update"
+expect 1 "its output is withheld" "ed_sign: a failure with the secret prints a fixed message" env_call SPARKLE_BIN="$leaky_stub" UPDATE_KEY=throwaway-secret-text ed_sign -p "$work/update.dmg"
+expect_absent "ed_sign: and nothing sign_update printed reaches the log" "throwaway-secret-text" env_call SPARKLE_BIN="$leaky_stub" UPDATE_KEY=throwaway-secret-text ed_sign -p "$work/update.dmg"
+expect_absent "ed_sign: nor through a report" "throwaway-secret-text" env_call SPARKLE_BIN="$leaky_stub" UPDATE_KEY=throwaway-secret-text REPORT="$work/leak-report.txt" report "a check" ed_sign --verify "$work/update.dmg"
+expect_absent "ed_sign: nor into the report file" "throwaway-secret-text" cat "$work/leak-report.txt"
+# A sign_update -p that prints something other than a signature: it is not passed on.
+odd_stub="$work/odd-bin"; mkdir -p "$odd_stub"
+printf '#!/bin/bash\ncat >/dev/null\necho "not a signature"\n' >"$odd_stub/sign_update"; chmod +x "$odd_stub/sign_update"
+expect 1 "didn't print a signature" "ed_sign: -p output that is not a signature is refused" env_call SPARKLE_BIN="$odd_stub" UPDATE_KEY=x ed_sign -p "$work/update.dmg"
+expect_absent "ed_sign: and is not shown" "not a signature" env_call SPARKLE_BIN="$odd_stub" UPDATE_KEY=x ed_sign -p "$work/update.dmg"
 
 echo "Scripts/ed25519-verify.swift:" >&2
 # A throwaway key pair and signature made here with CryptoKit, never a real key; then the verifier must accept the
@@ -1382,8 +1504,66 @@ expect 0 "" "release.sh: the archive turns the hardened runtime on (App/project.
   grep -q 'OTHER_CODE_SIGN_FLAGS=--timestamp ENABLE_HARDENED_RUNTIME=YES archive' "$scripts/release.sh"
 expect 0 "" "App/project.yml: the everyday ad hoc build has no hardened runtime" \
   grep -qE '^ +ENABLE_HARDENED_RUNTIME: NO$' "$scripts/../App/project.yml"
-expect 0 "" "release.sh: the appcast's enclosure is the versioned download" \
-  grep -q '^DOWNLOAD_BASE="https://github.com/jaydenk/mdPreview/releases/download"$' "$scripts/release.sh"
+expect 0 "" "release.sh: sparkle_code compares file's answer as a string (no grep -q under pipefail)" \
+  bash -c '! awk "/^sparkle_code\\(\\) \\{/,/^}/" "$1" | grep -q "grep -q"' _ "$scripts/release.sh"
+
+echo "release.sh sign_update_feed, end to end (sign_update and the verifier stubbed):" >&2
+# A stand-in exported app, a stapled DMG, a changelog, and a sign_update where the archive's package state puts it. The
+# stub logs each call in order; -p prints a fixed signature, an .xml file gets Sparkle's signature block appended, and
+# --verify succeeds unless STUB_VERIFY_FAILS is set.
+feed_dir="$work/feed"; mkdir -p "$feed_dir/out/work" "$feed_dir/app/mdPreview.app/Contents" "$feed_dir/root"
+feed_sig=$(head -c 64 /dev/urandom | base64 | tr -d '\n')
+feed_public=$(head -c 32 /dev/urandom | base64)
+cat >"$feed_dir/app/mdPreview.app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleVersion</key><string>2</string>
+<key>LSMinimumSystemVersion</key><string>27.0</string>
+<key>SUPublicEDKey</key><string>$feed_public</string>
+</dict></plist>
+PLIST
+printf '# Changelog\n\n## [0.2.0] - 2026-12-20\n\n### Added\n\n- Check for Updates.\n' >"$feed_dir/root/CHANGELOG.md"
+head -c 5000 /dev/urandom >"$feed_dir/out/work/mdPreview-0.2.0.dmg"
+feed_bin="$feed_dir/out/SourcePackages/artifacts/sparkle/Sparkle/bin"; mkdir -p "$feed_bin"
+cat >"$feed_bin/sign_update" <<'STUB'
+#!/bin/bash
+cat >/dev/null
+echo "sign_update $*" >>"$FEED_LOG"
+last="${!#}"
+case " $* " in
+  *" -p "*) echo "$FEED_SIG" ;;
+  *" --verify "*) [[ -z "${STUB_VERIFY_FAILS:-}" ]] || { echo "Error: failed to pass signing verification."; exit 1; } ;;
+  *) printf '<!-- sparkle-signatures:\nedSignature: %s\nlength: 10\n-->\n' "$FEED_SIG" >>"$last"; echo "<!-- Updated signature -->" ;;
+esac
+STUB
+chmod +x "$feed_bin/sign_update"
+# The verifier stubbed as a function: logs its arguments and passes unless FEED_KEY_MISMATCH is set.
+# shellcheck disable=SC2329 # called by sign_update_feed
+ed25519_verifies() { echo "ed25519_verifies $*" >>"$FEED_LOG"; [[ -z "${FEED_KEY_MISMATCH:-}" ]] && echo verifies; }
+feed_run() {
+  : >"$feed_dir/log"; rm -f "$feed_dir/out/work/appcast.xml"
+  env_call FEED_LOG="$feed_dir/log" FEED_SIG="$feed_sig" OUT="$feed_dir/out" APP="$feed_dir/app/mdPreview.app" \
+    MDP_ROOT="$feed_dir/root" REPORT="$feed_dir/report.txt" UPDATE_KEY="$fake_private" "$@" \
+    sign_update_feed 0.2.0 "$feed_dir/out/work/mdPreview-0.2.0.dmg" "$feed_dir/out/work/appcast.xml"
+}
+expect 0 "" "sign_update_feed: signs, proves, writes and signs the appcast" feed_run
+feed_dmg="$feed_dir/out/work/mdPreview-0.2.0.dmg"; feed_xml="$feed_dir/out/work/appcast.xml"
+# The calls, in order, with the paths shortened to their names.
+feed_calls() { sed "s#$feed_dir/out/work/##g" "$feed_dir/log" | paste -sd '|' -; }
+expect 0 "sign_update --ed-key-file - -p mdPreview-0.2.0.dmg|ed25519_verifies $feed_public $feed_sig mdPreview-0.2.0.dmg|sign_update --ed-key-file - appcast.xml|sign_update --ed-key-file - --verify appcast.xml" \
+  "sign_update_feed: signs the DMG, proves it with the app's SUPublicEDKey, then signs and verifies the appcast" feed_calls
+expect 0 "https://github.com/jaydenk/mdPreview/releases/download/v0.2.0/mdPreview-0.2.0.dmg" "sign_update_feed: the enclosure is the versioned download" \
+  xmllint --xpath 'string(//enclosure/@url)' "$feed_xml"
+expect 0 "5000" "sign_update_feed: the enclosure's length is the DMG's" xmllint --xpath 'string(//enclosure/@length)' "$feed_xml"
+expect 0 "$feed_sig" "sign_update_feed: the enclosure carries the DMG's signature" xmllint --xpath 'string(//enclosure/@*[local-name()="edSignature"])' "$feed_xml"
+expect 0 "2" "sign_update_feed: the build comes from the exported app" xmllint --xpath 'string(//*[local-name()="version"])' "$feed_xml"
+expect 0 "27.0.0" "sign_update_feed: the minimum macOS comes from the exported app" xmllint --xpath 'string(//*[local-name()="minimumSystemVersion"])' "$feed_xml"
+expect 0 "Check for Updates." "sign_update_feed: the notes are the changelog's section" xmllint --xpath 'string(//item/description)' "$feed_xml"
+expect 0 "sparkle-signatures" "sign_update_feed: the appcast was signed in place" cat "$feed_xml"
+expect 0 "" "sign_update_feed: the notes file it made is gone" test ! -e "$feed_dir/out/appcast-notes.md"
+expect 1 "isn't the one App/Info.plist's SUPublicEDKey names" "sign_update_feed: a key that doesn't match the app's public key stops it" feed_run FEED_KEY_MISMATCH=1
+expect 0 "" "sign_update_feed: and then no appcast is written" test ! -e "$feed_xml"
+expect 1 "the appcast's signature doesn't verify" "sign_update_feed: an appcast signature that doesn't verify stops it" feed_run STUB_VERIFY_FAILS=1
 echo "release.sh keeps release names until the end:" >&2
 # A rejected notarisation of the DMG, with codesign and notarytool stubbed (make-dmg.sh runs for real, on an empty
 # app): nothing with a release name may be left outside the work folder.
@@ -1440,6 +1620,13 @@ expect 0 'url "https://github.com/jaydenk/mdPreview/releases/download/v#{version
 expect 0 'app "mdPreview.app"' "tap-files.sh: the cask installs the app" cat "$tap_out/Casks/mdpreview-app.rb"
 expect 0 "strategy :github_latest" "tap-files.sh: the cask checks the latest GitHub release" cat "$tap_out/Casks/mdpreview-app.rb"
 expect 0 "io.github.jaydenk.mdPreview.savedState" "tap-files.sh: the cask's zap names the saved state" cat "$tap_out/Casks/mdpreview-app.rb"
+# Sparkle keeps its downloads under ~/Library/Caches/<bundle identifier>/org.sparkle-project.Sparkle
+# (SPULocalCacheDirectory.m), so from 0.2.0 the zap removes the app's cache folder; an older cask, whose app has no
+# Sparkle, does not name it.
+expect_absent "tap-files.sh: 0.1.0's zap does not name the cache folder" "Library/Caches" cat "$tap_out/Casks/mdpreview-app.rb"
+"$tap_script" 0.2.0 "$dmg_digest" "$tool_digest" "$work/tap-zap" 2>/dev/null
+expect 0 '"~/Library/Caches/io.github.jaydenk.mdPreview",' "tap-files.sh: 0.2.0's zap removes the app's cache folder, where Sparkle keeps downloads" cat "$work/tap-zap/Casks/mdpreview-app.rb"
+expect 0 "" "tap-files.sh: the cache line goes through ships_from 0.2.0" grep -q 'if ships_from 0.2.0; then zap_cache_line=' "$tap_script"
 expect 0 "jaydenk/homebrew-tap" "tap-files.sh: the tap's README is copied in" cat "$tap_out/README.md"
 # Review Focus 5: the man page and completions ship from 0.2.0, so a formula for an earlier release (0.1.0 written again,
 # or a tap rebuilt from older tags) must not install them: brew would stop on the missing file.

@@ -50,6 +50,10 @@ EXPORT="$OUT/export"
 APP="$EXPORT/mdPreview.app"
 TOOL="$OUT/tool/mdpreview"
 REPORT="$OUT/signing-report.txt"
+# Resolving the Swift packages fetches Sparkle from GitHub at the revision App/project.yml pins; it takes seconds, but a
+# network that stalls must not hold the release, so it is stopped at 10 minutes.
+RESOLVE_LIMIT_SECONDS=600
+RESOLVE_STALLED="resolving the Swift packages (Sparkle, from GitHub) didn't finish in 10 minutes; check the network and run again"
 # An archive, a clean build, takes minutes. One that stalls on a keychain prompt and is answered late fails with
 # "timestamps differ" anyway, so it is stopped instead.
 ARCHIVE_LIMIT_SECONDS=1200
@@ -61,8 +65,8 @@ EXPORT_LIMIT_SECONDS=600
 EXPORT_STALLED="the export didn't finish in 10 minutes; a keychain prompt may be waiting (codesign wants to use the Developer ID key: choose Always Allow), then run again from the start"
 EXPORT_STALLED_CI="the export didn't finish in 10 minutes; the signing key's access list may be blocking codesign"
 
-# Three submissions (app, DMG, tool) must fit the workflow's job beside the checks, the archive, the export and the wait
-# for the tool's ticket, so each gets 25 minutes. The job's timeout-minutes in release.yml is the sum of these limits
+# Three submissions (app, DMG, tool) must fit the workflow's job beside the checks, the package resolution, the archive,
+# the export and the wait for the tool's ticket, so each gets 25 minutes. The job's timeout-minutes in release.yml is the sum of these limits
 # plus the checks' own and 15 minutes for the rest; Scripts/test-release.sh checks that it still covers them.
 NOTARY_LIMIT_SECONDS=1500
 NOTARISED_SOURCE="source=Notarized Developer ID"
@@ -79,9 +83,10 @@ SKIP_NOTARY=0
 # there, under its version's tag; the address answers only once the owner publishes the draft, which is also when the
 # appcast first becomes "latest" (the feed's address, SUFeedURL in App/Info.plist).
 DOWNLOAD_BASE="https://github.com/jaydenk/mdPreview/releases/download"
-# Sparkle's tools (sign_update) come with the Sparkle package the archive resolves (App/project.yml pins 2.10.1, and
-# SwiftPM checks the download against the checksum in Sparkle's Package.swift), so they are the same version as the
-# framework in the app. Set once the archive has run.
+# The Swift packages are resolved into $OUT/SourcePackages (xcodebuild -clonedSourcePackagesDirPath), for the archive and for
+# Sparkle's tools: sign_update comes with the Sparkle package resolved there, at the revision App/project.yml pins and
+# refuse_unless_sparkle_pinned checks (SwiftPM checks the binary download against the checksum in Sparkle's
+# Package.swift at that revision), so it is the same build of Sparkle as the framework in the app.
 SPARKLE_BIN=""
 # The update key, captured from SPARKLE_ED_PRIVATE_KEY by capture_update_key; empty at a desk using the login keychain.
 UPDATE_KEY=""
@@ -140,30 +145,104 @@ capture_update_key() {
 # UPDATE_KEY_STEP: where docs/releasing.md tells the owner how to make the key pair and set both halves.
 UPDATE_KEY_STEP="docs/releasing.md, \"Sparkle's update key (once)\""
 
-# is_public_key <text>: 32 bytes in base64, 44 characters (what generate_keys prints for SUPublicEDKey).
+# is_public_key <text>: 32 bytes in base64, 44 characters (what generate_keys prints for SUPublicEDKey), not all zero
+# (thirty-two zero bytes are a placeholder, not anyone's key).
 is_public_key() {
-  [[ "$1" =~ ^[A-Za-z0-9+/]{43}=$ ]] && (( $(printf '%s' "$1" | base64 --decode 2>/dev/null | wc -c) == 32 ))
+  [[ "$1" =~ ^[A-Za-z0-9+/]{43}=$ ]] || return 1
+  (( $(printf '%s' "$1" | base64 --decode 2>/dev/null | wc -c) == 32 )) || return 1
+  (( $(printf '%s' "$1" | base64 --decode 2>/dev/null | LC_ALL=C tr -d '\000' | wc -c) > 0 ))
+}
+
+# is_private_key <text>: exactly one of the two forms sign_update decodes (common_cli/Secret.swift,
+# decodePrivateAndPublicKeys, after a strict Data(base64Encoded:) in sign_update/main.swift findKeys): a 32-byte seed,
+# 44 characters ending in "=" (what generate_keys -x writes for a key it made), or the older 96-byte key, 128
+# characters. The whole string is matched, so a space, a carriage return or a line break anywhere is refused here,
+# before sign_update could fail on it and print the text it was given. Prints nothing.
+is_private_key() {
+  [[ "$1" =~ ^[A-Za-z0-9+/]{43}=$ || "$1" =~ ^[A-Za-z0-9+/]{128}$ ]]
 }
 
 # refuse_unless_update_key: a release must be able to sign its update for Sparkle, and the app must carry the public
 # key that checks it, or no copy of it could ever be updated safely. Refuses (naming the step in docs/releasing.md)
 # unless App/Info.plist's SUPublicEDKey is a well-formed key (the placeholder the repository holds until the owner adds
-# the key is not), and unless the private key is there: UPDATE_KEY, which must decode to a key (32 bytes for a key
-# generate_keys makes, 96 for its older format), or, at a desk only, the login keychain. Never prints the secret.
+# the key is not), and unless the private key is there: UPDATE_KEY, in exactly one of the forms sign_update takes
+# (is_private_key), or, at a desk only, the login keychain. Never prints any part of the secret.
 refuse_unless_update_key() {
-  local public bytes
+  local public
   public=$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" App/Info.plist 2>/dev/null || true)
   is_public_key "$public" \
-    || die "App/Info.plist has no Sparkle public key (SUPublicEDKey is missing or the placeholder); add it as $UPDATE_KEY_STEP says"
+    || die "App/Info.plist has no Sparkle public key (SUPublicEDKey is missing, the placeholder or all zeros); add it as $UPDATE_KEY_STEP says"
   if [[ -n "$UPDATE_KEY" ]]; then
-    bytes=$(printf '%s' "$UPDATE_KEY" | base64 --decode 2>/dev/null | wc -c | tr -d ' ')
-    [[ "$bytes" == 32 || "$bytes" == 96 ]] \
-      || die "SPARKLE_ED_PRIVATE_KEY isn't a Sparkle private key (base64 of 32 bytes, as generate_keys -x writes); see $UPDATE_KEY_STEP"
+    is_private_key "$UPDATE_KEY" \
+      || die "SPARKLE_ED_PRIVATE_KEY isn't a Sparkle private key: it must be exactly what generate_keys -x writes (44 characters of base64 ending in =, with no space or line break before, inside or after it); set it again as $UPDATE_KEY_STEP says"
   elif [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
     die "the secret SPARKLE_ED_PRIVATE_KEY is missing in the release environment; set it as $UPDATE_KEY_STEP says"
   else
     echo "SPARKLE_ED_PRIVATE_KEY is not set: sign_update will use the update key in the login keychain"
   fi
+}
+
+# project_build <project.yml>: its CURRENT_PROJECT_VERSION (quotes optional), as Scripts/version.sh reads it; nothing
+# when there is none.
+project_build() {
+  sed -nE 's/^[[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*"?([^"[:space:]]*)"?[[:space:]]*$/\1/p' "$1" | head -n 1
+}
+
+# refuse_unless_build_raised <build>: Sparkle offers an update only when its build (CFBundleVersion, which is
+# CURRENT_PROJECT_VERSION) is higher than the installed copy's, and a published release can't be changed, so a release
+# whose build was not raised would be offered to no one, found only after publishing. The previous release is the
+# newest v* tag reachable from the commit before this one (so a run on the release's own tag compares with the tag
+# before it). Its App/project.yml is read with git show. With no earlier v* tag there is nothing to compare, and it
+# says so; a tag from before the app existed (no App/project.yml) counts as build 0; a tag whose project.yml has no
+# whole-number build can't be compared, and is refused.
+refuse_unless_build_raised() {
+  local build="$1" previous project previous_build
+  if ! previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^ 2>/dev/null); then
+    echo "no earlier release tag (v*) before this commit: build $build is the first"
+    return 0
+  fi
+  if ! project=$(git show "$previous:App/project.yml" 2>/dev/null); then
+    echo "$previous has no App/project.yml (it is from before the app): counted as build 0; build $build is higher"
+    return 0
+  fi
+  previous_build=$(project_build /dev/stdin <<<"$project")
+  [[ "$previous_build" =~ ^[0-9]+$ ]] \
+    || die "$previous's App/project.yml has no whole-number CURRENT_PROJECT_VERSION, so this release's build can't be compared with it"
+  (( 10#$build > 10#$previous_build )) \
+    || die "App/project.yml's CURRENT_PROJECT_VERSION is $build, not higher than $previous's $previous_build: raise it by one (Sparkle offers only a higher build; docs/releasing.md, \"Cutting a release\")"
+  echo "build $build is higher than $previous's ($previous_build)"
+}
+
+# pinned_sparkle_revision <project.yml>: the commit App/project.yml pins Sparkle to (its revision: line).
+pinned_sparkle_revision() {
+  sed -nE 's/^[[:space:]]*revision:[[:space:]]*"?([0-9a-f]+)"?[[:space:]]*$/\1/p' "$1" | head -n 1
+}
+
+# resolved_sparkle_revision <workspace-state.json>: the revision SwiftPM resolved Sparkle to, from the package state it
+# writes after resolving (object.dependencies[], identity "sparkle", state.checkoutState.revision); nothing when absent.
+resolved_sparkle_revision() {
+  local state="$1" i=0
+  [[ -f "$state" ]] || return 0
+  while json_has "$state" "object.dependencies.$i"; do
+    if [[ "$(json_value "$state" "object.dependencies.$i.packageRef.identity")" == sparkle ]]; then
+      json_value "$state" "object.dependencies.$i.state.checkoutState.revision"
+      return 0
+    fi
+    i=$((i + 1))
+  done
+}
+
+# refuse_unless_sparkle_pinned <workspace-state.json> <revision>: Sparkle resolved to exactly the commit App/project.yml
+# pins. A tag can be moved upstream; a commit can't, so this is what keeps the framework in the app and the sign_update
+# that signs the update the reviewed 2.10.1. Runs after resolving and before the archive signs anything.
+refuse_unless_sparkle_pinned() {
+  local state="$1" pinned="$2" resolved
+  [[ "$pinned" =~ ^[0-9a-f]{40}$ ]] || die "Sparkle's pin in App/project.yml ('$pinned') is not a commit (40 hex digits)"
+  resolved=$(resolved_sparkle_revision "$state")
+  [[ -n "$resolved" ]] || die "no resolved Sparkle in $state: resolving the packages didn't record it"
+  [[ "$resolved" == "$pinned" ]] \
+    || die "Sparkle resolved to $resolved, not the revision App/project.yml pins ($pinned)"
+  echo "Sparkle resolved to $resolved, the revision App/project.yml pins"
 }
 
 # refuse_unless_notary_profile: `notarytool history` signs in with the profile and lists past submissions, so it fails
@@ -441,7 +520,7 @@ app_holds_resource() {
 sparkle_code() {
   local file
   find "$1" -type f | LC_ALL=C sort | while IFS= read -r file; do
-    if file -b "$file" | grep -q '^Mach-O'; then echo "$file"; fi
+    if [[ "$(file -b "$file")" == Mach-O* ]]; then echo "$file"; fi
   done
 }
 
@@ -541,11 +620,18 @@ build_app() {
   xcodegen generate --spec App/project.yml --quiet
   refuse_if_generation_changed_tree
 
-  # Its own derived data under build/release, emptied at the start, so every release is a clean build.
+  resolve_packages
+  report "Sparkle: resolved to the pinned revision" \
+    refuse_unless_sparkle_pinned "$OUT/SourcePackages/workspace-state.json" "$(pinned_sparkle_revision App/project.yml)" \
+    || die "Sparkle didn't resolve to the revision App/project.yml pins"
+
+  # Its own derived data under build/release, emptied at the start, so every release is a clean build. The packages
+  # are the ones just resolved and checked: -disableAutomaticPackageResolution keeps the archive from resolving again.
   step "Archive the app (Release, Developer ID, arm64; several minutes)"
   run_with_limit "$ARCHIVE_LIMIT_SECONDS" "$OUT/archive.log" \
     xcodebuild -project App/mdPreview.xcodeproj -scheme mdPreview -configuration Release \
       -destination 'generic/platform=macOS' -archivePath "$ARCHIVE" -derivedDataPath "$OUT/DerivedData" \
+      -clonedSourcePackagesDirPath "$OUT/SourcePackages" -disableAutomaticPackageResolution \
       ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
       CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" DEVELOPMENT_TEAM="$TEAM" \
       OTHER_CODE_SIGN_FLAGS=--timestamp ENABLE_HARDENED_RUNTIME=YES archive || status=$?
@@ -573,6 +659,21 @@ build_app() {
   fi
   grep -E "EXPORT SUCCEEDED" "$OUT/export.log" || die "xcodebuild exited 0 without EXPORT SUCCEEDED ($OUT/export.log)"
   [[ -d "$APP" ]] || die "the export holds no $APP"
+}
+
+# resolve_packages: resolves the app's Swift packages (Sparkle, at the commit App/project.yml pins) into
+# $OUT/SourcePackages, under its own time limit, before anything is signed.
+resolve_packages() {
+  local status=0
+  step "Resolve the Swift packages (Sparkle, from GitHub)"
+  run_with_limit "$RESOLVE_LIMIT_SECONDS" "$OUT/resolve.log" \
+    xcodebuild -resolvePackageDependencies -project App/mdPreview.xcodeproj -scheme mdPreview \
+      -clonedSourcePackagesDirPath "$OUT/SourcePackages" || status=$?
+  if (( status == 124 )); then die "$RESOLVE_STALLED"; fi
+  if (( status != 0 )); then
+    tail -40 "$OUT/resolve.log" >&2
+    die "resolving the Swift packages failed, full log in $OUT/resolve.log"
+  fi
 }
 
 # build_tool <identity>: builds the terminal tool for arm64 in release, copies it to build/release/tool and signs it
@@ -1011,12 +1112,33 @@ package_tool() {
 # (--ed-key-file -, which Sparkle's documentation gives for CI; printf is a shell builtin, so the key is in no process's
 # argument list), or at a desk without it, the key in the login keychain. Local and quick: no network, and on CI no
 # keychain to wait on.
+#
+# Nothing sign_update prints reaches the log or the report while the key is in hand: its standard output and error
+# are captured together into a variable, never echoed. On failure (and Sparkle's sign_update quotes the text it was
+# given when it can't decode a key: "ERROR! Failed to decode base64 encoded key data from: …") only a fixed message is
+# printed. With -p, what it printed is passed on only if it is exactly a signature (88 characters of base64). At a desk
+# without the secret, its messages (keychain errors, which never hold the key) are shown.
 ed_sign() {
+  local said status=0
   [[ -x "$SPARKLE_BIN/sign_update" ]] || { echo "error: Sparkle's sign_update isn't at $SPARKLE_BIN/sign_update" >&2; return 1; }
   if [[ -n "$UPDATE_KEY" ]]; then
-    printf '%s\n' "$UPDATE_KEY" | "$SPARKLE_BIN/sign_update" --ed-key-file - "$@"
+    said=$(printf '%s\n' "$UPDATE_KEY" | "$SPARKLE_BIN/sign_update" --ed-key-file - "$@" 2>&1) || status=$?
+    if (( status != 0 )); then
+      echo "error: sign_update failed (exit $status); its output is withheld, as it can quote the key" >&2
+      return 1
+    fi
   else
-    "$SPARKLE_BIN/sign_update" "$@"
+    said=$("$SPARKLE_BIN/sign_update" "$@" 2>&1) || status=$?
+    if (( status != 0 )); then
+      # shellcheck disable=SC2001 # a per-line prefix is not a plain substitution
+      sed 's/^/  sign_update: /' <<<"$said" >&2
+      echo "error: sign_update failed (exit $status)" >&2
+      return 1
+    fi
+  fi
+  if [[ "${1:-}" == -p ]]; then
+    [[ "$said" =~ ^[A-Za-z0-9+/]{86}==$ ]] || { echo "error: sign_update -p didn't print a signature" >&2; return 1; }
+    echo "$said"
   fi
 }
 
@@ -1032,7 +1154,7 @@ ed25519_verifies() { xcrun swift "$SCRIPTS_DIR/ed25519-verify.swift" "$@"; }
 sign_update_feed() {
   local version="$1" dmg="$2" appcast="$3" build minimum public signature length url notes
   step "Sign the update and write the appcast (Sparkle)"
-  SPARKLE_BIN="$OUT/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin"
+  SPARKLE_BIN="$OUT/SourcePackages/artifacts/sparkle/Sparkle/bin"
   build=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist")
   minimum=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$APP/Contents/Info.plist")
   public=$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" "$APP/Contents/Info.plist" 2>/dev/null || true)
@@ -1081,6 +1203,7 @@ main() {
   local version identity suffix="" dmg archive
   version=$(Scripts/version.sh)
   refuse_unless_tag_matches "$version"
+  refuse_unless_build_raised "$(project_build App/project.yml)"
   refuse_unless_update_key
   if [[ -n "${TAG_VERSION:-}" ]]; then
     Scripts/changelog-section.sh "$version" --require-date >/dev/null

@@ -24,17 +24,19 @@ jobs:
     environment: release
     # A normal run takes well under an hour (the checks, a clean archive, three notary waits that Apple usually answers
     # in minutes). What can wait on something outside the run has its own limit, which fails the run with a message
-    # saying which: the checks step, and in release.sh the archive and the export (the first to use the signing key),
+    # saying which: the checks step, and in release.sh the package resolution (Sparkle from GitHub), the archive and
+    # the export (the first to use the signing key),
     # each notary submission and the wait for the tool's ticket. The rest has none: the terminal tool's release build
     # is a compile, and its signing and the disk image's come after the archive and export have proved the key; signing
     # the update and writing the appcast for Sparkle are local and quick (sign_update reads the key from standard input,
-    # with no keychain and no network, and its copy comes with the Sparkle package the archive has already fetched). This
+    # with no keychain and no network, and its copy comes with the Sparkle package already resolved and checked). This
     # limit is the backstop, so it must not cut a run short before the others can. It is their worst case added up:
-    # the archive (20 minutes), the export (10), three notary submissions (app, DMG, tool; 25 each, 75), the ticket
-    # (15) and the checks (30, ci.yml's figure), plus 15 for everything else (setting up, the credentials check, the
-    # tool's build, the disk image, the uploads): 20 + 10 + 75 + 15 + 30 + 15 = 165. Scripts/test-release.sh reads
-    # those limits, counts release.sh's notary submissions, and fails if this one no longer covers them.
-    timeout-minutes: 165
+    # the package resolution (10 minutes), the archive (20), the export (10), three notary submissions (app, DMG, tool;
+    # 25 each, 75), the ticket (15) and the checks (30, ci.yml's figure), plus 15 for everything else (setting up, the
+    # credentials check, the tool's build, the disk image, the uploads): 10 + 20 + 10 + 75 + 15 + 30 + 15 = 175.
+    # Scripts/test-release.sh reads those limits, counts release.sh's notary submissions, and fails if this one no
+    # longer covers them.
+    timeout-minutes: 175
     # The job's token writes the draft release.
     permissions:
       contents: write
@@ -86,7 +88,8 @@ jobs:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
           bash -c 'source Scripts/release.sh && capture_update_key && refuse_unless_update_key'
-          .github/scripts/signing-material.sh check
+          # The update key is for release.sh's refusal above only: the signing-material check never sees it.
+          env -u SPARKLE_ED_PRIVATE_KEY .github/scripts/signing-material.sh check
 
       # The tagged commit's checks must pass on the runner that builds it. No signing material is present.
       - name: Run the CI checks

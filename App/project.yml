@@ -7,10 +7,13 @@ packages:
   MDPreview:
     path: ..
   # Sparkle, for Check for Updates… (the project's one third-party dependency, app target only; the Swift package has
-  # none). Pinned exactly; release.sh and setup-tools use the same version's sign_update.
+  # none). Pinned by commit, not by tag, since a tag can be moved: ab7d712… is the commit Sparkle's tag 2.10.1 points
+  # at (checked on 9 December 2026 with `gh api repos/sparkle-project/Sparkle/git/ref/tags/2.10.1`, a lightweight tag
+  # whose object is this commit). Scripts/release.sh refuses to build unless the resolved package state names exactly
+  # this revision, and signs the update with the sign_update that comes with it (setup-tools downloads nothing).
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
-    exactVersion: 2.10.1
+    revision: ab7d71291238df6e0492143b120c9b696a35f603
 targets:
   mdPreview:
     type: application

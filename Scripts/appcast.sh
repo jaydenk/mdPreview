@@ -4,9 +4,11 @@
 # which Sparkle compares), sparkle:shortVersionString (the version readers see), sparkle:minimumSystemVersion (three
 # parts), an enclosure with the download's URL, length and EdDSA signature, and the notes in <description> as Markdown
 # (sparkle:format="markdown", Sparkle 2.9 and later).
-# Usage: Scripts/appcast.sh <version> <build> <dmg-url> <length> <ed-signature> <minimum-os> <notes.md>
-#   <dmg-url>       https (or http://127.0.0.1, for the checklist's local update test), and only characters that need no
-#                   escaping in an XML attribute
+# Usage: Scripts/appcast.sh [--local-test] <version> <build> <dmg-url> <length> <ed-signature> <minimum-os> <notes.md>
+#   <dmg-url>       the DMG in this repository's release for the version, under exactly
+#                   https://github.com/jaydenk/mdPreview/releases/download/v<version>/, with only characters that need no
+#                   escaping in an XML attribute. With --local-test (the release checklist's local update test, and
+#                   nothing else: release.sh and the workflow never pass it) only http://127.0.0.1[:port]/… instead.
 #   <ed-signature>  what `sign_update -p` prints for the DMG: 64 bytes in base64
 #   <minimum-os>    LSMinimumSystemVersion (27.0), written as Sparkle asks (27.0.0)
 #   <notes.md>      the changelog's section for the version; any text, kept whole inside CDATA
@@ -14,8 +16,10 @@
 # SURequireSignedFeed.
 set -euo pipefail
 
+local_test=0
+if [[ "${1:-}" == --local-test ]]; then local_test=1; shift; fi
 if [[ $# -ne 7 ]]; then
-  echo "usage: appcast.sh <version> <build> <dmg-url> <length> <ed-signature> <minimum-os> <notes.md>" >&2
+  echo "usage: appcast.sh [--local-test] <version> <build> <dmg-url> <length> <ed-signature> <minimum-os> <notes.md>" >&2
   exit 2
 fi
 version="$1" build="$2" url="$3" length="$4" signature="$5" minimum="$6" notes="$7"
@@ -23,9 +27,15 @@ version="$1" build="$2" url="$3" length="$4" signature="$5" minimum="$6" notes="
 fail() { echo "error: $*" >&2; exit 1; }
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "the version '$version' is not like 0.2.0"
 [[ "$build" =~ ^[0-9]+$ ]] || fail "the build '$build' is not a whole number"
-# https, or plain http to this Mac's own address only, for the local update test in docs/release-checklist.md.
-[[ "$url" =~ ^(https://|http://127\.0\.0\.1(:[0-9]+)?/)[A-Za-z0-9._~/%+-]+$ ]] \
-  || fail "the download address must be https (or http://127.0.0.1 for a local test), with no characters needing escapes: '$url'"
+release_base="https://github.com/jaydenk/mdPreview/releases/download/v$version/"
+if (( local_test )); then
+  [[ "$url" =~ ^http://127\.0\.0\.1(:[0-9]+)?/[A-Za-z0-9._~/%+-]+$ ]] \
+    || fail "with --local-test the download address must be http://127.0.0.1[:port]/…, with no characters needing escapes: '$url'"
+else
+  # The version is X.Y.Z (checked above), so its dots are the only characters the pattern needs to escape.
+  [[ "$url" =~ ^https://github\.com/jaydenk/mdPreview/releases/download/v${version//./\\.}/[A-Za-z0-9._-]+$ ]] \
+    || fail "the download address must be a file under $release_base, with no characters needing escapes: '$url'"
+fi
 [[ "$length" =~ ^[0-9]+$ ]] || fail "the length '$length' is not a number of bytes"
 # 64 bytes are 88 base64 characters, the last two "=".
 [[ "$signature" =~ ^[A-Za-z0-9+/]{86}==$ ]] || fail "the signature is not 64 bytes of base64 (sign_update -p)"
