@@ -650,16 +650,17 @@ struct ViewerTests {
 
     // MARK: Live reload
 
-    /// No key is sent: the watcher alone brings the new version. How soon is the watcher's promise
-    /// (design §6.4: a settle delay of about 75 ms; at most four of them behind a busy neighbour),
-    /// and WatcherTests times it where it is set, on the watcher's own queue.
+    /// No key is sent: the watcher alone brings the new version, within 2 s of the other process's
+    /// write. The time runs from the moment the write has completed (on this thread, which is running
+    /// then) to the moment this helper's reader received the frame showing the task
+    /// (`arrivalTime`), so it does not include however long this test took to resume after its
+    /// wait. What it does include, as a reader would see it: the file-events daemon, the viewer's
+    /// settle delay (75 ms), its reload and drawing, and the pty. At most eight viewers run at once
+    /// (`ChildSlots`).
     ///
-    /// This test used to require the new frame within 2 s of the write as well, by the test's own
-    /// clock. It failed on CI's parallel run (2026-12-06, the test taking 12 s) and here under load:
-    /// the clock was read only once the test task resumed, after the file-events daemon, the viewer
-    /// and the test's reader had all waited for a processor among a hundred other viewers. The
-    /// design promises no such figure, so the frame is awaited with the standard timeout.
-    @Test("A task appended by another process shows without a key press, with the top line unchanged")
+    /// The old bound read the test's clock after the wait: it failed on CI's parallel run
+    /// (2026-12-06, the test taking 12 s) and here under load.
+    @Test("A task appended by another process shows within 2 s, with the top line unchanged")
     func appendedTask() async throws {
         let workspace = try Workspace()
         let file = try workspace.write("plan.md", shopping)
@@ -671,10 +672,13 @@ struct ViewerTests {
         try handle.seekToEnd()
         try handle.write(contentsOf: Data("\n- [ ] Dates\n".utf8))
         try handle.close()
-        let after = try await pty.waitForScreen(after: offset, "the appended task") {
+        let writtenAt = ContinuousClock.now
+        let after = try await pty.waitForFrame(after: offset, "the appended task") {
             $0.row(containing: "[ ] Dates") != nil && $0.statusBar.contains("0/4 done")
         }
-        #expect(after[0] == before[0])
+        let shownAt = try #require(pty.arrivalTime(ofByteAt: after.end - 1))
+        #expect(shownAt - writtenAt < .seconds(2), "shown \(shownAt - writtenAt) after the write")
+        #expect(after.rows[0] == before[0])
         try await pty.quit()
     }
 
