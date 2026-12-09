@@ -261,7 +261,7 @@ private func lineIndex(of stop: Stop, in markdown: String, columns: Int = 80) th
 
 // MARK: - Tests
 
-@Suite("Viewer")
+@Suite("Viewer", .childProcesses)
 struct ViewerTests {
     /// The action the keys box shows for `keys`, taken from `KeyHelp.entries` (the list the box is drawn from), so
     /// rewording an entry cannot leave these tests waiting for text that is no longer drawn. A key with no entry gives

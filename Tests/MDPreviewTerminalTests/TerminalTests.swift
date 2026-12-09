@@ -52,7 +52,7 @@ private func expectRestored(
         "every termios field should be as it was before the child started", sourceLocation: sourceLocation)
 }
 
-@Suite("Terminal")
+@Suite("Terminal", .childProcesses)
 struct TerminalTests {
     // MARK: - Pure pieces
 

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import MDPreviewTerminal
 
-@Suite("Arguments")
+@Suite("Arguments", .childProcesses)
 struct ArgumentsTests {
     private func absolute(_ path: String) -> URL {
         URL(fileURLWithPath: FileManager.default.currentDirectoryPath)

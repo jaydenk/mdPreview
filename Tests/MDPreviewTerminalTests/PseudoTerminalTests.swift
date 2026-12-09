@@ -4,7 +4,7 @@ import Testing
 
 /// Checks on the test helper itself: it must not touch the developer's own files, and it must
 /// never hang a test.
-@Suite("PseudoTerminal")
+@Suite("PseudoTerminal", .childProcesses)
 struct PseudoTerminalTests {
     private let timeout = Duration.seconds(10)
 

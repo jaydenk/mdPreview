@@ -160,6 +160,7 @@ final class PseudoTerminal: @unchecked Sendable {
         precondition(!inBackground || underJobControlShell, "a background job needs the job-control shell")
         precondition(standardInput == nil || !underJobControlShell, "standard input is redirected only without the shell")
         precondition(parent == nil || !underJobControlShell, "a parent runs only without the shell")
+        requireChildSlot()
         let executable = Self.executableURL.path
         guard FileManager.default.isExecutableFile(atPath: executable) else {
             throw PseudoTerminalError.executableMissing(executable)
@@ -622,6 +623,7 @@ final class PseudoTerminal: @unchecked Sendable {
     static func runWithoutTerminal(
         arguments: [String], environment: [String: String] = [:], timeout: Duration
     ) async throws -> (termination: Termination, standardError: String) {
+        requireChildSlot()
         let executable = executableURL.path
         guard FileManager.default.isExecutableFile(atPath: executable) else {
             throw PseudoTerminalError.executableMissing(executable)
