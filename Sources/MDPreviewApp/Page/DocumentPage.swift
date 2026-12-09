@@ -30,11 +30,14 @@ extension PageMessage {
                 guard let index = Self.index(raw) else { return nil }
                 heading = index
             }
-            self = .scroll(position: SavedPosition(line: line, offset: offset), heading: heading)
+            var byPage = false
+            if let raw = fields["byPage"] {
+                guard let number = raw as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+                byPage = number.boolValue
+            }
+            self = .scroll(position: SavedPosition(line: line, offset: offset), heading: heading, byPage: byPage)
         case "loadRemoteImages":
             self = .loadRemoteImages
-        case "moved":
-            self = .moved
         case "hover":
             // null when there is no link to show. Any length is passed on: `LinkStatus` shows a
             // fixed text for one over `LinkLimit.maximumLength`.

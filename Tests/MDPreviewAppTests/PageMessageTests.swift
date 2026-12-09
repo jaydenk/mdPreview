@@ -31,6 +31,17 @@ import Testing
             == .scroll(position: SavedPosition(line: 1, offset: 0), heading: nil))
     }
 
+    /// Whether the page made the scroll itself (an app's move, a restore, a placement), or the reader
+    /// did: a boolean, and the reader's when it is missing.
+    @Test func scrollSaysWhetherThePageMadeIt() {
+        #expect(PageMessage(body: ["type": "scroll", "line": 4, "offset": 0, "heading": 1, "byPage": true])
+            == .scroll(position: SavedPosition(line: 4, offset: 0), heading: 1, byPage: true))
+        #expect(PageMessage(body: ["type": "scroll", "line": 4, "offset": 0, "byPage": false])
+            == .scroll(position: SavedPosition(line: 4, offset: 0), heading: nil, byPage: false))
+        #expect(PageMessage(body: ["type": "scroll", "line": 4, "offset": 0])
+            == .scroll(position: SavedPosition(line: 4, offset: 0), heading: nil, byPage: false))
+    }
+
     @Test func loadRemoteImagesDecodes() {
         #expect(PageMessage(body: ["type": "loadRemoteImages"]) == .loadRemoteImages)
     }
@@ -101,6 +112,8 @@ import Testing
         ["type": "scroll", "line": 1, "offset": 0, "heading": -1] as Any,
         ["type": "scroll", "line": 1, "offset": 0, "heading": 0.5] as Any,
         ["type": "scroll", "line": 1, "offset": 0, "heading": "2"] as Any,
+        ["type": "scroll", "line": 1, "offset": 0, "byPage": 1] as Any,
+        ["type": "scroll", "line": 1, "offset": 0, "byPage": "true"] as Any,
     ]}
 
     @Test func malformedBodyGivesNil() {

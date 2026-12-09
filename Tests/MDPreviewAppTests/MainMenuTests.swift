@@ -921,14 +921,39 @@ import WebKit
         defer { controller.stop(); controller.window?.orderOut(nil) }
         #expect(await showOffScreen(controller))
         #expect(await eventually { controller.session.currentHeading == 0 })
-        var moves = 0
+        var pageReports = 0
         let forward = controller.page.onMessage
         controller.page.onMessage = { message in
             forward?(message)
-            if message == .moved { moves += 1 }
+            if case .scroll(_, _, true) = message { pageReports += 1 }
         }
         controller.scrollToTop(nil)
-        #expect(await eventually { moves == 1 })
+        #expect(await eventually { pageReports >= 1 })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!controller.validateMenuItem(Self.backItem))
+    }
+
+    /// Click Section 2 in the sidebar, then Next Heading and Previous Heading, each landing: Back is
+    /// enabled because it goes somewhere else, and it goes to where the reader was before the click.
+    @Test func backAfterARunThatReturnedGoesToBeforeTheClickOnTheRealPage() async throws {
+        let fixture = try WindowFixture(Self.sections)
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        #expect(await eventually { controller.session.currentHeading == 0 })
+        controller.headingPicked(2, byClick: true)
+        #expect(await eventually { controller.session.currentHeading == 2 })
+        controller.nextHeading(nil)
+        #expect(await eventually { controller.session.currentHeading == 3 })
+        controller.previousHeading(nil)
+        #expect(await eventually { controller.session.currentHeading == 2 })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(controller.validateMenuItem(Self.backItem))
+        controller.goBackInDocument(nil)
+        #expect(await eventually { controller.session.currentHeading == 0 })
+        let back = try await controller.page.evaluateForTesting("return scrollY") as? Double ?? -1
+        #expect(abs(back) < 2, "back at \(back)")
         #expect(!controller.validateMenuItem(Self.backItem))
     }
 
@@ -1151,7 +1176,7 @@ extension MenuCommandTests {
         let log = ScrollLog()
         let forward = controller.page.onMessage
         controller.page.onMessage = { message in
-            if case .scroll(let position, _) = message { log.positions.append(position) }
+            if case .scroll(let position, _, _) = message { log.positions.append(position) }
             forward?(message)
         }
         return log

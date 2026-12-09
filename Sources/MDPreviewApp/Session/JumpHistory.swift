@@ -14,10 +14,12 @@ import Foundation
 /// - A run of steps is one entry. Consecutive steps of one kind (the sidebar's selection moved with
 ///   the keyboard, or Next and Previous Heading) keep only the place before the first. Any other
 ///   recorded jump, Back or Forward, or the reader's own scrolling (`breakRun()`) ends the run.
-/// - A jump that does not move leaves nothing. If the page lands where the jump (or the run, or
-///   several jumps made before it reported) started, the history goes back to how it was before,
-///   Forward included (`landed(at:)`).
-/// - Places on the same line less than `offsetTolerance` apart are the same place.
+/// - Back and Forward never go nowhere. Places on top of their stack that are where the reader
+///   already is are skipped and forgotten when they are pressed, and they are possible only while a
+///   different place remains (`canGoBack(from:)`). So a jump that did not move, or a run that came
+///   back to where it began, leaves no Back that does nothing.
+/// - Places on the same line less than `offsetTolerance` apart are the same place; a heading or edge
+///   kept while a move was going to it becomes the position the page then reported (`resolve`).
 ///
 /// It is a value with no knowledge of the page; the session drives it. It lives as long as the window
 /// and is never saved.
@@ -66,17 +68,16 @@ struct JumpHistory: Sendable {
     }
 
     private var stacks = Stacks()
-    /// The history as it was before the jumps not yet landed, and the place they started from: what
-    /// `landed(at:)` puts back if the page lands there again.
-    private var beforeJump: (stacks: Stacks, start: SavedPosition)?
 
-    var canGoBack: Bool { !stacks.earlier.isEmpty }
-    var canGoForward: Bool { !stacks.later.isEmpty }
+    /// Whether Back from `current` goes somewhere else: some place to go back to is not `current`.
+    func canGoBack(from current: Place) -> Bool { stacks.earlier.contains { !$0.isSame(as: current) } }
+
+    /// Whether Forward from `current` goes somewhere else.
+    func canGoForward(from current: Place) -> Bool { stacks.later.contains { !$0.isSame(as: current) } }
 
     /// A jump of `kind` is starting from `place`. A step that continues a run changes nothing;
     /// anything else clears Forward and keeps `place`, unless it is the place kept last.
     mutating func record(from place: Place, kind: Kind) {
-        if beforeJump == nil, case .position(let start) = place { beforeJump = (stacks, start) }
         if kind != .leap && stacks.run == kind { return }
         stacks.later.removeAll()
         if !(stacks.earlier.last?.isSame(as: place) ?? false) { stacks.earlier.append(place) }
@@ -84,34 +85,41 @@ struct JumpHistory: Sendable {
         stacks.run = kind == .leap ? nil : kind
     }
 
-    /// Where Back goes from `current`, which Forward then returns to; nil when there is nowhere.
+    /// Where Back goes from `current`, which Forward then returns to; nil when there is nowhere else.
+    /// Places on top that are `current` are skipped and forgotten.
     mutating func back(from current: Place) -> Place? {
+        while let last = stacks.earlier.last, last.isSame(as: current) { stacks.earlier.removeLast() }
         guard let place = stacks.earlier.popLast() else { return nil }
         breakRun()
         stacks.later.append(current)
         return place
     }
 
-    /// Where Forward goes from `current`, which Back then returns to; nil when there is nowhere.
+    /// Where Forward goes from `current`, which Back then returns to; nil when there is nowhere else.
+    /// Places on top that are `current` are skipped and forgotten.
     mutating func forward(from current: Place) -> Place? {
+        while let last = stacks.later.last, last.isSame(as: current) { stacks.later.removeLast() }
         guard let place = stacks.later.popLast() else { return nil }
         breakRun()
         stacks.earlier.append(current)
         return place
     }
 
-    /// The page has finished the moves asked of it and stands at `place`. If the jumps since it last
-    /// stood still started there, they moved nothing, and leave nothing.
-    mutating func landed(at place: SavedPosition) {
-        if let beforeJump, beforeJump.start.isSame(as: place) { stacks = beforeJump.stacks }
-        beforeJump = nil
+    /// The page reported landing at `position` for a move to `target` (a heading or an edge): every
+    /// place kept as that target becomes the position, so it compares with where the reader is.
+    mutating func resolve(_ target: Place, to position: SavedPosition) {
+        for index in stacks.earlier.indices where stacks.earlier[index] == target {
+            stacks.earlier[index] = .position(position)
+        }
+        for index in stacks.later.indices where stacks.later[index] == target {
+            stacks.later[index] = .position(position)
+        }
     }
 
     /// Ends a run of steps, so the next step is an entry of its own: the reader scrolled, or the
     /// window's page was rebuilt and its new session took the history over.
     mutating func breakRun() {
         stacks.run = nil
-        beforeJump = nil
     }
 }
 

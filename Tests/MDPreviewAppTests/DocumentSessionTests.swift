@@ -1351,17 +1351,15 @@ private let tasksText = """
     private static let threeSections = "# One\n\nText.\n\n# Two\n\nText.\n\n# Three\n\nText.\n"
     private static let sixSections = (0..<6).map { "# Part \($0)\n\nText.\n" }.joined(separator: "\n")
 
-    /// The page reports where it now stands, as it does after any scroll (the reader's own, or
-    /// a second report of where a jump landed).
+    /// The page reports where the reader has scrolled to.
     private func report(_ harness: Harness, _ line: Int, heading: Int? = nil) {
         harness.session.handle(.scroll(position: SavedPosition(line: line, offset: 0), heading: heading))
     }
 
-    /// The page carries out the move the app asked for: it reports where it landed, then that the
-    /// move is done, as `page.js` does after each of the app's scrolls.
+    /// The page reports where a scroll of its own left it: where one of the app's moves landed, or
+    /// a placement after a patch or a theme settling.
     private func land(_ harness: Harness, _ line: Int, heading: Int? = nil) {
-        report(harness, line, heading: heading)
-        harness.session.handle(.moved)
+        harness.session.handle(.scroll(position: SavedPosition(line: line, offset: 0), heading: heading, byPage: true))
     }
 
     private func place(_ line: Int) -> RecordingPage.Event { .scroll(SavedPosition(line: line, offset: 0)) }
@@ -1548,11 +1546,14 @@ private let tasksText = """
         let harness = try Harness(Self.threeSections)
         defer { harness.cleanUp() }
         harness.open()
-        harness.session.handle(.scroll(position: SavedPosition(line: 0, offset: -16), heading: nil))
+        // Straight after opening: the page's first report is of its own placement.
+        harness.session.handle(.scroll(position: SavedPosition(line: 0, offset: -16), heading: nil, byPage: true))
         harness.session.scrollToEdge(bottom: false)
-        harness.session.handle(.scroll(position: SavedPosition(line: 0, offset: -16.4), heading: nil))
-        harness.session.handle(.moved)
+        harness.session.handle(.scroll(position: SavedPosition(line: 0, offset: -16.4), heading: nil, byPage: true))
         #expect(!harness.session.canGoBack)
+        let mark = harness.page.mark
+        harness.session.goBack()
+        #expect(harness.page.events(since: mark).isEmpty)
     }
 
     /// Arrowing through the sidebar, or Next Heading again and again, is one step back.
@@ -1565,8 +1566,8 @@ private let tasksText = """
             for heading in 1...5 {
                 harness.session.scrollToHeading(heading, as: kind)
                 land(harness, heading * 4, heading: heading)
-                // The scroll event's own report of the same landing.
-                report(harness, heading * 4, heading: heading)
+                // The scroll event's own report of the same landing, which the page also made.
+                land(harness, heading * 4, heading: heading)
             }
             harness.session.goBack()
             #expect(harness.page.events.last == place(0), "\(kind)")
@@ -1590,6 +1591,65 @@ private let tasksText = """
         land(harness, 6, heading: 1)
         harness.session.goBack()
         #expect(harness.page.events(since: mark) == [place(6), place(0)])
+    }
+
+    /// Click H2, then Next Heading and Previous Heading, each landing reported: the run brought the
+    /// reader back to H2, so Back skips H2 and goes to where the reader was before the click.
+    @Test func backSkipsTheHeadingARunReturnedTo() throws {
+        let harness = try Harness(Self.sixSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 1, heading: 0)
+        harness.session.scrollToHeading(2)
+        land(harness, 7, heading: 2)
+        harness.session.scrollToHeading(3, as: .headingCommand)
+        land(harness, 11, heading: 3)
+        harness.session.scrollToHeading(2, as: .headingCommand)
+        land(harness, 7, heading: 2)
+        #expect(harness.session.canGoBack)
+        let mark = harness.page.mark
+        harness.session.goBack()
+        #expect(harness.page.events(since: mark) == [place(1)])
+        #expect(!harness.session.canGoBack)
+    }
+
+    /// The restore at opening, and its pending anchor, report landing after a jump made at once:
+    /// neither takes the jump's place.
+    @Test func theOpeningScrollsDoNotDisturbAJumpMadeAtOnce() throws {
+        let harness = try Harness(Self.sixSections, savedPosition: SavedPosition(line: 9, offset: 0))
+        defer { harness.cleanUp() }
+        harness.session.start()
+        harness.session.scrollToAnchor("part-1")
+        harness.session.handle(.ready)
+        harness.session.scrollToHeading(4)
+        // The page's reports arrive now: the first render's patch, the restore, the anchor, the jump.
+        land(harness, 0)
+        land(harness, 9, heading: 2)
+        land(harness, 3, heading: 1)
+        #expect(harness.session.canGoBack)
+        land(harness, 15, heading: 4)
+        let mark = harness.page.mark
+        harness.session.goBack()
+        // Back to the heading the document was opened at (kept as that heading).
+        #expect(harness.page.events(since: mark) == [.heading(1)])
+    }
+
+    /// A placement the page makes itself between two steps (a patch landing, a theme settling)
+    /// is not the reader scrolling: the steps stay one entry.
+    @Test func aPagePlacementBetweenTwoStepsKeepsTheRun() throws {
+        let harness = try Harness(Self.sixSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 0)
+        harness.session.scrollToHeading(1, as: .headingCommand)
+        land(harness, 4, heading: 1)
+        land(harness, 5, heading: 1)
+        harness.session.scrollToHeading(2, as: .headingCommand)
+        land(harness, 8, heading: 2)
+        let mark = harness.page.mark
+        harness.session.goBack()
+        #expect(harness.page.events(since: mark) == [place(0)])
+        #expect(!harness.session.canGoBack)
     }
 
     /// The history belongs to the window while it is open: a stopped session has none, and the same
@@ -1638,8 +1698,7 @@ private let tasksText = """
         rebuilt.handle(.ready)
         #expect(rebuilt.canGoBack)
         rebuilt.scrollToHeading(1, as: .headingCommand)
-        rebuilt.handle(.scroll(position: SavedPosition(line: 4, offset: 0), heading: 1))
-        rebuilt.handle(.moved)
+        rebuilt.handle(.scroll(position: SavedPosition(line: 4, offset: 0), heading: 1, byPage: true))
         rebuilt.goBack()
         #expect(page.events.last == place(8), "the carried run is over: the new step is its own entry")
     }

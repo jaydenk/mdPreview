@@ -268,13 +268,20 @@
         return low === 0 ? null : headingOf(headingElements[low - 1]);
     };
 
-    const reportScroll = () => {
+    /**
+     * `byPage` says whether the page made the scroll it reports (one of the app's moves, a restore, a
+     * placement after a patch or a theme settling) rather than the reader. Every report but the scroll
+     * event's comes from the page's own work; the scroll event's is the page's when the page stands
+     * where it last put itself (`placedY`), and the reader's otherwise.
+     */
+    const reportScroll = (byPage = true) => {
         const anchor = anchorAtTop();
         post({
             type: 'scroll',
             line: anchor ? anchor.line : 0,
             offset: anchor ? anchor.offset : 0,
             heading: headingAtTop(),
+            byPage,
         });
     };
 
@@ -283,9 +290,11 @@
     // page is not on screen and frames are not produced. A scroll the page did not make while a
     // theme loads is the reader moving on: that becomes the place to show once it has loaded.
     window.addEventListener('scroll', () => {
+        // Judged before `adoptReadersScroll`, which moves `placedY` to a reader's scroll.
+        const byPage = Math.abs(window.scrollY - placedY) < 1;
         adoptReadersScroll();
         forgetPointer();
-        reportScroll();
+        reportScroll(byPage);
     }, { passive: true });
 
     // ---------- Stops and focus ----------
@@ -554,26 +563,14 @@
         if (box && isTaskBox(box)) box.checked = Boolean(checked);
     };
 
-    /**
-     * Each of the app's scrolls (`scrollTo`, `scrollToHeading`, `scrollToEdge`) reports where the page
-     * landed and then that it is done, so the app can tell the report of where its move landed from
-     * the reader's own scrolling (Back and Forward rely on it). `moved` is sent even when nothing
-     * could be scrolled, so the app never waits for one.
-     */
-    const reportMoved = () => post({ type: 'moved' });
-
     const scrollTo = (position) => {
-        if (!position || !Number.isSafeInteger(position.line) || !Number.isFinite(position.offset)) {
-            reportMoved();
-            return;
-        }
+        if (!position || !Number.isSafeInteger(position.line) || !Number.isFinite(position.offset)) return;
         const element = elementForLine(position.line);
         if (element) placeAt(element, position.offset);
         rememberWhileThemeLoads({
             element, line: element ? lineOf(element) : position.line, offset: position.offset,
         });
         reportScroll();
-        reportMoved();
     };
 
     /**
@@ -582,10 +579,7 @@
      * the app's current heading (which Next and Previous Heading start from) would be stale.
      */
     const scrollToHeading = (index) => {
-        if (!Number.isSafeInteger(index)) {
-            reportMoved();
-            return;
-        }
+        if (!Number.isSafeInteger(index)) return;
         const heading = findInChunks(firstHeadings, 'data-h', index);
         if (heading) {
             heading.scrollIntoView({ block: 'start', behavior: 'instant' });
@@ -593,19 +587,18 @@
             rememberWhileThemeLoads({ heading, index });
         }
         reportScroll();
-        reportMoved();
     };
 
     /**
-     * Go ▸ Top and Bottom: a jump to the start or the end of the document. Not noted as a place the
-     * page put itself at, so while a theme loads the scroll event takes it as the place to keep, as
-     * it did when the app scrolled the window itself.
+     * Go ▸ Top and Bottom: a jump to the start or the end of the document. The place at the top
+     * afterwards is the one to keep while a theme loads, as for any of the app's scrolls.
      */
     const scrollToEdge = (bottom) => {
         const top = bottom ? document.documentElement.scrollHeight : 0;
         window.scrollTo({ left: 0, top, behavior: 'instant' });
+        notePlaced();
+        rememberWhileThemeLoads(anchorAtTop());
         reportScroll();
-        reportMoved();
     };
 
     /**

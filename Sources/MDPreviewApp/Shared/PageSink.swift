@@ -5,14 +5,13 @@ public enum PageMessage: Equatable, Sendable {
     /// `revision` is that of the last patch the page applied before the click.
     case toggle(task: Int, revision: Int)
     case copy(String)
-    case scroll(position: SavedPosition, heading: Int?)
+    /// `byPage` is true when the page made the scroll itself (one of the app's moves, a restore, a
+    /// placement after a patch or a theme settling), false when the reader did (or the page did not say).
+    case scroll(position: SavedPosition, heading: Int?, byPage: Bool = false)
     case loadRemoteImages
     /// The raw `href` of the link the pointer is now over (or, with the pointer on none, the link
     /// with keyboard focus), as written in the document, or nil when there is none.
     case hover(String?)
-    /// The page has carried out one of the app's scrolls (`scroll(to:)`, `scrollToHeading`,
-    /// `scrollToEdge`); the scroll report just before it is where that scroll landed.
-    case moved
 }
 
 /// The one limit on a link destination's length in the app: a destination longer than this is not

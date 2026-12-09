@@ -170,15 +170,10 @@ import os
     /// window carries it to the session of a page rebuilt after its web content process ended; it is
     /// never saved.
     private(set) var jumps = JumpHistory()
-    /// Where the reader is, for Back and Forward: the place the page last reported once it has
-    /// finished the moves asked of it, or else where the latest of those moves is going. Nil until
-    /// the page has reported (or the restore has said) where it stands.
+    /// Where the reader is, for Back and Forward: the place the page last reported, or the heading or
+    /// edge the latest move is going to, until the page reports landing there. Nil until the page has
+    /// reported (or the restore has said) where it stands.
     private var here: JumpHistory.Place?
-    /// Moves asked of the page (jumps, Back, Forward) that it has not yet reported done (`.moved`).
-    private var movesUnderway = 0
-    /// Where the page reported it stood while moves were under way: where the last of them landed,
-    /// once the page reports it done.
-    private var landing: SavedPosition?
 
     /// What an undo (or redo) looks for: the task's line as the tick left it, its index, and how
     /// many outside changes had been adopted when it was made.
@@ -287,13 +282,11 @@ import os
         case .copy(let text):
             environment.writeClipboard(text)
             notify(Notice.copied)
-        case .scroll(let position, let heading):
-            scrolled(to: position, heading: heading)
+        case .scroll(let position, let heading, let byPage):
+            scrolled(to: position, heading: heading, byPage: byPage)
         case .loadRemoteImages:
             remoteImagesAllowedHere = true
             refreshPage()
-        case .moved:
-            moveDone()
         case .hover:
             // The window shows the link's destination (`LinkStatus`); the document is not involved.
             break
@@ -418,8 +411,17 @@ import os
 
     // MARK: - Back and Forward
 
-    public var canGoBack: Bool { canMoveThroughJumps && jumps.canGoBack }
-    public var canGoForward: Bool { canMoveThroughJumps && jumps.canGoForward }
+    /// Whether Back goes somewhere other than where the reader is.
+    public var canGoBack: Bool {
+        guard canMoveThroughJumps, let here else { return false }
+        return jumps.canGoBack(from: here)
+    }
+
+    /// Whether Forward goes somewhere other than where the reader is.
+    public var canGoForward: Bool {
+        guard canMoveThroughJumps, let here else { return false }
+        return jumps.canGoForward(from: here)
+    }
 
     /// Back and Forward start from where the reader is, which is known once a jump has been
     /// recorded, unless the page was rebuilt and has not rendered yet.
@@ -451,8 +453,7 @@ import os
     }
 
     /// Asks the page to go to `place`, which is where the reader is from now on for Back and Forward,
-    /// so a command given before the page reports landing goes on from there. The page reports where
-    /// it landed and then that the move is done (`moveDone()`).
+    /// so a command given before the page reports landing goes on from there.
     private func move(to place: JumpHistory.Place) {
         switch place {
         case .position(let position): page?.scroll(to: position)
@@ -460,31 +461,31 @@ import os
         case .edge(let bottom): page?.scrollToEdge(bottom: bottom)
         }
         here = place
-        movesUnderway += 1
     }
 
-    /// A report of where the page stands. While moves are under way it is where one of them landed.
-    /// Otherwise it is the reader's own scrolling, which ends a run of steps, unless it is where the
-    /// page already stood (the scroll event's second report of a landing, a theme settling in place).
-    private func noteReport(_ position: SavedPosition) {
-        if movesUnderway > 0 {
-            landing = position
+    /// A report of where the page stands, made by the reader's scrolling or by the page's own
+    /// (`byPage`: one of the app's moves, a restore, a placement after a patch or a theme settling).
+    /// Only the reader's ends a run of steps. Either says where the reader is now, with one exception:
+    /// while a move is going to a heading, a report from the page that is not at that heading is an
+    /// earlier move's landing or a placement, and the heading stays where the reader is going. A
+    /// report from the page landing at the heading or edge being gone to turns that target, wherever
+    /// the history keeps it, into the position, so it compares with positions.
+    private func noteReport(_ position: SavedPosition, heading: Int?, byPage: Bool) {
+        guard byPage else {
+            jumps.breakRun()
+            here = .position(position)
             return
         }
-        if case .position(let standing) = here, standing.isSame(as: position) { return }
-        if here != nil { jumps.breakRun() }
+        switch here {
+        case .heading(let index):
+            guard heading == index else { return }
+            jumps.resolve(.heading(index), to: position)
+        case .edge(let bottom):
+            jumps.resolve(.edge(bottom: bottom), to: position)
+        case .position, nil:
+            break
+        }
         here = .position(position)
-    }
-
-    /// The page has done one of the moves asked of it. Once all are done, the reader is where the
-    /// last landed, and a jump that landed where it started leaves nothing (`JumpHistory.landed(at:)`).
-    private func moveDone() {
-        guard movesUnderway > 0 else { return }
-        movesUnderway -= 1
-        guard movesUnderway == 0, let landing else { return }
-        self.landing = nil
-        here = .position(landing)
-        jumps.landed(at: landing)
     }
 
     /// The heading whose anchor is `anchor`, compared exactly, then ignoring case.
@@ -895,7 +896,7 @@ import os
 
     // MARK: - Scrolling and positions
 
-    private func scrolled(to position: SavedPosition, heading: Int?) {
+    private func scrolled(to position: SavedPosition, heading: Int?, byPage: Bool) {
         if heading != currentHeading {
             currentHeading = heading
             onChange?()
@@ -906,7 +907,7 @@ import os
             return
         }
         latestPosition = position
-        noteReport(position)
+        noteReport(position, heading: heading, byPage: byPage)
         if let last = lastSaveTime, ContinuousClock.now - last < positionSaveInterval {
             scheduleSave(at: last + positionSaveInterval)
         } else {

@@ -33,7 +33,7 @@ The boxes below cannot be ticked: this Help lives inside the app, and mdPreview 
 - The sidebar (View ▸ Show Sidebar, ⌃⌘S) lists the document's headings; click one to go to it. In the sidebar, typing a heading's first letters selects it.
 - Tab and Shift-Tab move between headings and boxes in the page; Option-Tab also stops at links, code blocks' Copy buttons and expandable sections.
 - The Go menu moves to the next or previous heading, and to the top or bottom. Going to a heading is always an instant jump.
-- Back (⌘[) returns to where you were before a jump within the document (a `#section` link, a heading picked in the sidebar, Next or Previous Heading, Top or Bottom), and Forward (⌘]) goes forward again, to where you were when you pressed Back. Steps in a row count as one jump: moving through the sidebar with the arrow keys (or by typing a heading's name), or pressing Next or Previous Heading several times in a row, is undone by one Back, which returns to where you were before the first step; scrolling, clicking or any other jump in between starts a new one. A jump that does not move the page (Top when already at the top) is not remembered and leaves Forward as it was. Each window keeps its own history while it is open.
+- Back (⌘[) returns to where you were before a jump within the document (a `#section` link, a heading picked in the sidebar, Next or Previous Heading, Top or Bottom), and Forward (⌘]) goes forward again, to where you were when you pressed Back. Steps in a row count as one jump: moving through the sidebar with the arrow keys (or by typing a heading's name), or pressing Next or Previous Heading several times in a row, is undone by one Back, which returns to where you were before the first step; scrolling, clicking or any other jump in between starts a new one. Back and Forward skip any place that is where you already are, and are greyed out when that is all they have left, so they never leave the page where it is (Top when already at the top leaves nothing to go back to). Each window keeps its own history while it is open.
 
 ## Finding text
 
@@ -142,7 +142,7 @@ Some items change their title as you use them: Show Toolbar reads Hide Toolbar w
 
 | Command | Keys | What it does |
 |---|---|---|
-| Back | ⌘[ | Back to where you were before the last jump; steps in a row count as one, and a jump that did not move you is skipped |
+| Back | ⌘[ | Back to where you were before the last jump; steps in a row count as one, and a place where you already are is skipped |
 | Forward | ⌘] | Forward again, to where you were when you pressed Back |
 | Next Heading | ⌥⌘↓ | The next heading |
 | Previous Heading | ⌥⌘↑ | The previous heading |

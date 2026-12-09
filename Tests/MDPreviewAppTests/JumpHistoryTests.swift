@@ -15,21 +15,21 @@ private func place(_ line: Int, _ offset: Double = 0) -> Place { .position(at(li
 @Suite struct JumpHistoryTests {
     @Test func aNewHistoryGoesNowhere() {
         var history = JumpHistory()
-        #expect(!history.canGoBack)
-        #expect(!history.canGoForward)
+        #expect(!history.canGoBack(from: place(1)))
+        #expect(!history.canGoForward(from: place(1)))
         #expect(history.back(from: place(1)) == nil)
         #expect(history.forward(from: place(1)) == nil)
-        #expect(!history.canGoForward, "a Back that went nowhere leaves nothing to go forward to")
+        #expect(!history.canGoForward(from: place(2)), "a Back that went nowhere leaves nothing to go forward to")
     }
 
     @Test func backReturnsToWhereTheJumpStarted() {
         var history = JumpHistory()
         history.record(from: place(3, 12), kind: .leap)
-        #expect(history.canGoBack)
-        #expect(!history.canGoForward)
+        #expect(history.canGoBack(from: place(40)))
+        #expect(!history.canGoForward(from: place(40)))
         #expect(history.back(from: place(40)) == place(3, 12))
-        #expect(!history.canGoBack)
-        #expect(history.canGoForward)
+        #expect(!history.canGoBack(from: place(3, 12)))
+        #expect(history.canGoForward(from: place(3, 12)))
     }
 
     @Test func forwardRedoesTheJump() {
@@ -38,8 +38,8 @@ private func place(_ line: Int, _ offset: Double = 0) -> Place { .position(at(li
         // The reader scrolled on a little after landing: Forward goes back to where they left it.
         #expect(history.back(from: place(42, 5)) == place(3))
         #expect(history.forward(from: place(3)) == place(42, 5))
-        #expect(history.canGoBack)
-        #expect(!history.canGoForward)
+        #expect(history.canGoBack(from: place(42, 5)))
+        #expect(!history.canGoForward(from: place(42, 5)))
         #expect(history.back(from: place(42, 5)) == place(3))
     }
 
@@ -72,9 +72,9 @@ private func place(_ line: Int, _ offset: Double = 0) -> Place { .position(at(li
         history.record(from: place(1), kind: .leap)
         history.record(from: place(2), kind: .leap)
         #expect(history.back(from: place(3)) == place(2))
-        #expect(history.canGoForward)
+        #expect(history.canGoForward(from: place(2)))
         history.record(from: place(2), kind: .leap)
-        #expect(!history.canGoForward)
+        #expect(!history.canGoForward(from: place(2)))
         #expect(history.forward(from: place(9)) == nil)
         #expect(history.back(from: place(9)) == place(2))
         #expect(history.back(from: place(2)) == place(1))
@@ -88,7 +88,7 @@ private func place(_ line: Int, _ offset: Double = 0) -> Place { .position(at(li
         history.record(from: place(5, 1), kind: .leap)
         history.record(from: place(5, 1.75), kind: .leap)
         #expect(history.back(from: place(9)) == place(5, 1))
-        #expect(!history.canGoBack)
+        #expect(!history.canGoBack(from: place(5, 1)))
 
         history.record(from: place(5, 1), kind: .leap)
         history.record(from: place(5, 2.5), kind: .leap)
@@ -105,12 +105,9 @@ private func place(_ line: Int, _ offset: Double = 0) -> Place { .position(at(li
         for kind in [JumpHistory.Kind.sidebarKeys, .headingCommand] {
             var history = JumpHistory()
             history.record(from: place(0), kind: kind)
-            for heading in 1..<5 {
-                history.landed(at: at(heading * 10))
-                history.record(from: place(heading * 10), kind: kind)
-            }
+            for heading in 1..<5 { history.record(from: place(heading * 10), kind: kind) }
             #expect(history.back(from: place(50)) == place(0), "\(kind)")
-            #expect(!history.canGoBack, "\(kind)")
+            #expect(!history.canGoBack(from: place(0)), "\(kind)")
             #expect(history.forward(from: place(0)) == place(50), "\(kind)")
         }
     }
@@ -135,7 +132,7 @@ private func place(_ line: Int, _ offset: Double = 0) -> Place { .position(at(li
         #expect(history.back(from: place(30)) == place(20))
         #expect(history.back(from: place(20)) == place(10))
         #expect(history.back(from: place(10)) == place(0))
-        #expect(!history.canGoBack)
+        #expect(!history.canGoBack(from: place(0)))
     }
 
     /// Two leaps in a row are two entries, even before the first has landed.
@@ -147,44 +144,48 @@ private func place(_ line: Int, _ offset: Double = 0) -> Place { .position(at(li
         #expect(history.back(from: .heading(1)) == place(0))
     }
 
-    // MARK: Jumps that do not move
+    // MARK: Places where the reader already is
 
-    @Test func aJumpThatLandsWhereItStartedLeavesNoEntry() {
-        var history = JumpHistory()
-        history.record(from: place(0, -16), kind: .leap)
-        history.landed(at: at(0, -15.5))
-        #expect(!history.canGoBack)
-    }
-
-    @Test func aJumpThatMovesKeepsItsEntry() {
-        var history = JumpHistory()
-        history.record(from: place(0, -16), kind: .leap)
-        history.landed(at: at(40, 3))
-        #expect(history.canGoBack)
-        history.landed(at: at(0, -16))
-        #expect(history.canGoBack, "only the first landing after a jump decides")
-    }
-
-    /// A jump that does not move changes nothing, Forward included.
-    @Test func aJumpThatDoesNotMoveLeavesForwardAlone() {
+    /// Back skips, and forgets, places that are where the reader already is (within the tolerance),
+    /// and is possible only while a different place remains.
+    @Test func backSkipsWhereTheReaderAlreadyIs() {
         var history = JumpHistory()
         history.record(from: place(0), kind: .leap)
-        #expect(history.back(from: place(40)) == place(0))
-        history.record(from: place(0), kind: .leap)
-        #expect(!history.canGoForward)
-        history.landed(at: at(0))
-        #expect(history.canGoForward)
-        #expect(!history.canGoBack)
-        #expect(history.forward(from: place(0)) == place(40))
+        history.record(from: place(20, -16), kind: .leap)
+        #expect(history.canGoBack(from: place(20, -16.5)))
+        #expect(history.back(from: place(20, -16.5)) == place(0))
+        #expect(!history.canGoBack(from: place(0)))
+        #expect(history.forward(from: place(0)) == place(20, -16.5))
     }
 
-    /// Steps that come back to where the run began (Next then Previous Heading) leave nothing.
-    @Test func aRunThatEndsWhereItBeganLeavesNoEntry() {
+    @Test func backIsNotPossibleWhenOnlyTheSamePlaceRemains() {
         var history = JumpHistory()
-        history.record(from: place(0), kind: .headingCommand)
-        history.record(from: .heading(1), kind: .headingCommand)
-        history.landed(at: at(0))
-        #expect(!history.canGoBack)
+        history.record(from: place(0, -16), kind: .leap)
+        #expect(!history.canGoBack(from: place(0, -15.5)))
+        #expect(history.back(from: place(0, -15.5)) == nil)
+        #expect(!history.canGoForward(from: place(0, -15.5)), "nothing went back, so nothing goes forward")
+        #expect(!history.canGoBack(from: place(9)), "the place skipped is forgotten")
+    }
+
+    @Test func forwardSkipsWhereTheReaderAlreadyIs() {
+        var history = JumpHistory()
+        history.record(from: place(0), kind: .leap)
+        #expect(history.back(from: place(30)) == place(0))
+        // The reader scrolled to where Forward would go.
+        #expect(!history.canGoForward(from: place(30, 0.5)))
+        #expect(history.forward(from: place(30, 0.5)) == nil)
+        #expect(history.canGoForward(from: place(0)) == false)
+    }
+
+    /// A heading or edge kept while a move was still going to it is the place the page then reported
+    /// landing at, so it compares with positions.
+    @Test func aTargetResolvedToItsLandingIsTheSamePlace() {
+        var history = JumpHistory()
+        history.record(from: place(0), kind: .leap)
+        history.record(from: .heading(2), kind: .leap)
+        #expect(history.canGoBack(from: place(14, 3)))
+        history.resolve(.heading(2), to: at(14, 3))
+        #expect(history.back(from: place(14, 3.2)) == place(0))
     }
 
     @Test func historyKeepsAtMostOneHundred() {

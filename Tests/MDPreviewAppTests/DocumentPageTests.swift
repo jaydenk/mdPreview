@@ -98,12 +98,38 @@ import WebKit
             let start = h.messages.count
             try await h.render("")
             #expect(try await h.jsInt("return document.querySelectorAll('#doc > section').length") == 0)
-            guard case .scroll(let position, let heading) = h.messages[start] else { Issue.record("no report"); return }
+            guard case .scroll(let position, let heading, _) = h.messages[start] else { Issue.record("no report"); return }
             #expect(position.line == 0)
             #expect(heading == nil)
             try await h.key("Tab")
             try await h.key("Tab", option: true)
             #expect(try await h.jsString(Self.focused) == "none")
+        }
+    }
+
+    /// Each report says whether the page made the scroll: its own moves and placements (a heading,
+    /// a place, the top or bottom, and the scroll events those cause) say so; the reader's scroll
+    /// (here, a script scrolling as a trackpad would) does not.
+    @Test func scrollReportsSayWhoMadeTheScroll() async throws {
+        try await Self.withPage { h in
+            try await h.render(Self.blocks((0..<200).map { $0 % 20 == 0 ? "# H\($0)" : "Paragraph \($0)." }))
+            @MainActor func reportsSince(_ start: Int) -> [Bool] {
+                h.messages[start...].compactMap { if case .scroll(_, _, let byPage) = $0 { byPage } else { nil } }
+            }
+            for call in ["mdp.scrollToHeading(3)", "mdp.scrollTo({ line: 61, offset: 4 })", "mdp.scrollToEdge(true)",
+                         "mdp.scrollToEdge(false)"]
+            {
+                let start = h.messages.count
+                _ = try await h.jsBool("\(call); return true")
+                try await Task.sleep(for: .milliseconds(150))
+                let reports = reportsSince(start)
+                #expect(!reports.isEmpty && reports.allSatisfy { $0 }, "\(call): \(reports)")
+            }
+            let start = h.messages.count
+            _ = try await h.jsBool("window.scrollBy(0, 300); return true")
+            try await Task.sleep(for: .milliseconds(150))
+            let reports = reportsSince(start)
+            #expect(!reports.isEmpty && reports.allSatisfy { !$0 }, "reader: \(reports)")
         }
     }
 
@@ -169,7 +195,7 @@ import WebKit
             let start = h.messages.count
             h.page.scroll(to: SavedPosition(line: 3, offset: 0))
             let report = try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
-            guard case .scroll(let position, _) = report else { Issue.record("no scroll"); return }
+            guard case .scroll(let position, _, _) = report else { Issue.record("no scroll"); return }
             #expect([3, 5].contains(position.line))
 
             // Task numbers and focus still work around it.
@@ -473,7 +499,7 @@ import WebKit
             let start = h.messages.count
             try await h.js("const p = \(Self.paragraph("Later 10")); scrollTo(0, p.getBoundingClientRect().top + scrollY + 5)")
             let report = try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
-            guard case .scroll(let position, let heading) = report else { return }
+            guard case .scroll(let position, let heading, _) = report else { return }
             #expect(position.line == 145)
             #expect(abs(position.offset - 5) <= 1)
             #expect(heading == 1)
@@ -482,7 +508,7 @@ import WebKit
             let again = h.messages.count
             try await h.js("const p = \(Self.paragraph("Paragraph 3")); scrollTo(0, p.getBoundingClientRect().top + scrollY)")
             let earlier = try await h.nextMessage(from: again) { if case .scroll = $0 { true } else { false } }
-            guard case .scroll(let position2, let heading2) = earlier else { return }
+            guard case .scroll(let position2, let heading2, _) = earlier else { return }
             #expect(position2.line == 9)
             #expect(heading2 == 0)
         }
@@ -494,7 +520,7 @@ import WebKit
             let start = h.messages.count
             h.page.scrollToHeading(1)
             let report = try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
-            guard case .scroll(let position, let heading) = report else { return }
+            guard case .scroll(let position, let heading, _) = report else { return }
             #expect(heading == 1)
             // The heading, or the end of the paragraph above it if that still shows.
             #expect((121...123).contains(position.line))
@@ -508,7 +534,7 @@ import WebKit
             let start = h.messages.count
             h.page.scroll(to: SavedPosition(line: 101, offset: 7))  // "Paragraph 49"
             let report = try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
-            guard case .scroll(let position, _) = report else { return }
+            guard case .scroll(let position, _, _) = report else { return }
             #expect(position.line == 101)
             #expect(abs(position.offset - 7) <= 1)
             #expect(abs(try await h.jsDouble("return \(Self.paragraph("Paragraph 49")).getBoundingClientRect().top") + 7) <= 1)
@@ -530,7 +556,7 @@ import WebKit
             #expect(abs(after - before) <= 1)
             // The report sent after the patch names the paragraph's new line.
             try await h.nextMessage(from: 0) {
-                if case .scroll(let position, _) = $0 { position.line == 2 * 250 + 1 } else { false }
+                if case .scroll(let position, _, _) = $0 { position.line == 2 * 250 + 1 } else { false }
             }
         }
     }
@@ -562,7 +588,7 @@ import WebKit
                 scrollTo(0, li.getBoundingClientRect().top + scrollY + 3);
                 """)
             let report = try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
-            guard case .scroll(let position, _) = report else { return }
+            guard case .scroll(let position, _, _) = report else { return }
             #expect(position.line == 1501)
             #expect(abs(position.offset - 3) <= 1)
 
@@ -602,9 +628,9 @@ import WebKit
             #expect(abs(try await topOfParagraph(h, 300) + 4) <= 1)
             // The report sent once the theme settled names the same place.
             let report = try await h.nextMessage(from: 0) {
-                if case .scroll(let position, _) = $0 { position.line == 601 } else { false }
+                if case .scroll(let position, _, _) = $0 { position.line == 601 } else { false }
             }
-            guard case .scroll(let position, _) = report else { return }
+            guard case .scroll(let position, _, _) = report else { return }
             #expect(abs(position.offset - 4) <= 1)
         }
     }
@@ -648,7 +674,7 @@ import WebKit
             #expect(abs(try await topOfParagraph(h, 300) + 4) <= 1)
             // Paragraph 300 is now block 350.
             try await h.nextMessage(from: 0) {
-                if case .scroll(let position, _) = $0 { position.line == 2 * 350 + 1 } else { false }
+                if case .scroll(let position, _, _) = $0 { position.line == 2 * 350 + 1 } else { false }
             }
         }
     }
@@ -687,7 +713,7 @@ import WebKit
             try await h.nextMessage(from: first + 1, where: isScroll)
             let reports = h.messages.dropFirst(start).filter(isScroll)
             #expect(reports.count >= 2)
-            #expect(reports.allSatisfy { if case .scroll(let p, _) = $0 { p.line == 601 } else { false } })
+            #expect(reports.allSatisfy { if case .scroll(let p, _, _) = $0 { p.line == 601 } else { false } })
         }
     }
 
@@ -751,7 +777,7 @@ import WebKit
             h.heldThemes.open()
             try await h.js("await window.mdpTestSettled;")
             let report = try await h.nextMessage(from: start) { if case .scroll = $0 { true } else { false } }
-            guard case .scroll(let position, _) = report else { return }
+            guard case .scroll(let position, _, _) = report else { return }
             // The report names the paragraph now at the top, in the new metrics.
             let atTop = try await h.jsInt("""
                 return Array.from(document.querySelectorAll('#doc p'))
@@ -778,7 +804,7 @@ import WebKit
                 scrollTo(0, p.getBoundingClientRect().top + scrollY + 4);
                 """)
             try await h.nextMessage(from: start) {
-                if case .scroll(let position, _) = $0 { position.line == 801 } else { false }
+                if case .scroll(let position, _, _) = $0 { position.line == 801 } else { false }
             }
             try await h.js(Self.keepSettled)
             h.heldThemes.open()
