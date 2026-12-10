@@ -22,7 +22,7 @@ All notable changes to mdPreview are recorded here. The format follows [Keep a C
 - Mac app: in the sidebar, typing a heading's first letters selects it.
 - Mac app: the About panel names the MIT licence and links to the project's page and the acknowledgements.
 - Mac app: with Increase Contrast on, the System theme uses stronger text and border colours. With Reduce Motion on, the page appears without fading in; going to a heading is always an instant jump, whatever the setting.
-- Mac app: printing gives the job the document's name as its title and asks macOS for its standard page header and footer; whether they appear on the page depends on the system's print view for web content, which has not yet been confirmed to draw them.
+- Mac app: printing gives the job the document's name as its title, which the print panel and the print queue show. Printed and exported pages carry no header or footer.
 - Terminal tool: `?` shows every key in a box, and the status bar starts with `? help` when it has room.
 - Terminal tool: `d` and `u` scroll half a page, and Ctrl-L clears the screen and draws it again.
 - Terminal tool: search shows which matching line you are on (such as `2/12`) and highlights matches as you type.

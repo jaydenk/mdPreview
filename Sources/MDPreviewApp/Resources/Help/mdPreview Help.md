@@ -118,9 +118,9 @@ Some items change their title as you use them: Show Toolbar reads Hide Toolbar w
 | Copy Path | ⌥⇧⌘R | Hold Option in the File menu: copies the file's full path as text |
 | Open in Editor | ⇧⌘E | Opens the file in your editor |
 | Share | | Shares the document's file |
-| Export as PDF… | | Saves the page as a PDF |
+| Export as PDF… | | Saves the page as a PDF, with no page header or footer |
 | Page Setup… | ⇧⌘P | Paper size and orientation |
-| Print… | ⌘P | Prints the page |
+| Print… | ⌘P | Prints the page; printed pages carry no header or footer |
 
 ### Edit
 
