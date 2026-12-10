@@ -9,19 +9,28 @@ import WebKit
 /// operation. Its state (`printCompletion`) is stored in `DocumentWindowController.swift`, since an
 /// extension cannot hold stored properties.
 extension DocumentWindowController {
-    /// The print settings for printing this document, asking for the standard page header and
-    /// footer (`NSPrintHeaderAndFooter`, `NSPrintInfo.h`: whether `-[NSView pageHeader]` and
-    /// `pageFooter` are drawn), which AppKit makes from the job title and the page number. They are
-    /// the document's own settings, which Page Setup and the print panel change and keep; a window
-    /// without a document (in tests) gets a copy of the app-wide settings, which stay unchanged.
+    /// The print settings for printing this document, with macOS's standard page header and footer
+    /// turned off (`NSPrintHeaderAndFooter`, `NSPrintInfo.h`: whether `-[NSView pageHeader]` and
+    /// `pageFooter` are drawn). They are the document's own settings, which Page Setup and the print
+    /// panel change and keep; a window without a document (in tests) gets a copy of the app-wide
+    /// settings, which stay unchanged.
+    ///
+    /// The header and footer are documented as drawn outside the margins, but WebKit's print view
+    /// sets the margins itself (to the `@page` margins in `base.css`), and AppKit draws them about
+    /// 15 points from the paper's top and bottom edges whatever the margins. Given margins of its
+    /// own, the print view lays the page out smaller and scales it up, so its first lines rise into
+    /// that band and over the header; and the band can lie outside a printer's printable area. No
+    /// documented setting places them clear of the page on every printer, so the app asks for none,
+    /// explicitly, so a header and footer turned on in the user's defaults are not drawn either.
     func makePrintInfo() -> NSPrintInfo {
         let info = (document as? NSDocument)?.printInfo
             ?? (NSPrintInfo.shared.copy() as? NSPrintInfo) ?? NSPrintInfo()
-        info.dictionary()[NSPrintInfo.AttributeKey.headerAndFooter] = true
+        info.dictionary()[NSPrintInfo.AttributeKey.headerAndFooter] = false
         return info
     }
 
-    /// The title a printed page carries: the file's name without its extension. It comes from a
+    /// The print job's title, which the print panel and the print queue show: the file's name
+    /// without its extension. It comes from a
     /// file name, so its control and bidirectional characters are taken out (`ControlCharacters.neutralised`),
     /// those that separate words becoming a space. It is only ever handed over as plain text (the
     /// job title), never read as markup or a format string. A name with nothing left is "Untitled".
@@ -87,7 +96,7 @@ extension DocumentWindowController {
     /// A magnified page is put back to normal size before it prints, and left there
     /// (`prepareForPrinting()`). WebKit prints the page at its magnification (its scale is a
     /// transform on the whole page, which printing keeps, unlike the page zoom), and a magnified
-    /// page came out blank but for the header and footer. The change reaches the web content
+    /// page came out blank (but for the header and footer, which were asked for then). The change reaches the web content
     /// process before the print operation's own requests, which follow it on the same connection.
     private func runPrintOperation(with info: NSPrintInfo, showPanels: Bool, completion: ((Bool) -> Void)? = nil) {
         guard let window, printCompletion == nil else {

@@ -12,8 +12,9 @@ see matches. If it does not, leave it unticked and write down what happened.
 Some questions could not be settled by tests or documentation, only by looking. Each is decided by the check named
 here; what happens next depends on the answer.
 
-- **Printed header and footer** ("Printing, export and the editor"). Drawn: nothing changes. Not drawn: the app stops
-  asking for them, and the README and the Help say printed pages carry no header or footer.
+- **Printed header and footer** ("Printing, export and the editor"). Decided: macOS's standard header and footer were
+  drawn, but the page's first lines ran into the header (the title met the first heading and hid the date), so the
+  app turns them off, and the README and the Help say printed pages carry no header or footer.
 - **Smart zoom** ("Zoom"). A two-finger double-tap zooms: the README states it as fact. It does nothing while pinching
   works: the README and the Help say pinch only.
 - **Services in the page's context menu** ("Links"). Listed and acting on the selected text: nothing changes. Missing:
@@ -339,8 +340,8 @@ only: prove the update path" in `docs/release-checklist.md`, and from 0.3.0 its 
 - [ ] Magnify a page by pinching, then choose File > Print → the window returns to normal size, and the preview shows the whole page at its normal size (not magnified, and not blank). Cancel → the window stays at normal size, at the place it shows. Do the same with File > Export as PDF → the PDF in Preview has every page with its text, and the window stays at normal size afterwards.
 - [ ] Magnify a page by pinching and choose File > Print; with the panel still up, edit the file in another editor and save (or choose another theme), then Cancel → the window is at normal size and does not jump; the sidebar's selected heading matches the top of the page. Close the document and open it again → it opens at that same place.
 - [ ] Choose File > Export as PDF for a long document and, while it is being written (straight after clicking Save), pinch the page → it does not magnify until the export has finished.
-- [ ] Choose File > Print and look through the preview → each page carries macOS's standard header and footer: at the top, the document's name (without `.md`) and the date; at the bottom, the page number. If neither is drawn, WebKit's print view does not draw AppKit's standard header and footer: report it, so the setting is taken out and the README says printed pages carry no header or footer.
-- [ ] Rename a copy of a document `tab<Tab>name.md` (with a real tab, for example `cp long.md "$(printf 'tab\tname.md')"`), open it and choose File > Print → the header reads "tab name", on one line.
+- [ ] Choose File > Print for a document of two pages or more and look through the preview → no page carries a header or footer: nothing above the page's first line (no document name or date) and nothing below its last (no page number), and the first heading is whole.
+- [ ] Rename a copy of a document `tab<Tab>name.md` (with a real tab, for example `cp long.md "$(printf 'tab\tname.md')"`), open it and choose File > Print, then Save as PDF from the panel's PDF menu → the name offered is "tab name", on one line. Cancel.
 - [ ] Choose File > Export as PDF for a document in `~/Desktop/mdp-checks` just after saving something elsewhere from another app → the save panel starts in `mdp-checks`, with the name `<document>.pdf`.
 - [ ] Run `mkdir -p locked-folder && cp other.md locked-folder/ && chmod 555 locked-folder`, open `locked-folder/other.md` and choose File > Export as PDF → the panel still starts in `locked-folder`; saving there fails with a message from macOS that you may not save there, and nothing is written. Run `chmod 755 locked-folder` afterwards.
 - [ ] Choose File > Reveal in Finder → Finder opens with the file selected.
