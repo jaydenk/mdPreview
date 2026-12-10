@@ -767,7 +767,7 @@ private final class MessageRelay: NSObject, WKScriptMessageHandler {
 }
 
 /// Prepares the context menu WebKit builds before it opens, leaves Jump to Selection to the window
-/// controller, and answers every drag dropped on the page itself.
+/// controller and Top and Bottom to the menu bar, and answers every drag dropped on the page itself.
 private final class PageWebView: WKWebView {
     weak var page: DocumentPage?
 
@@ -803,6 +803,21 @@ private final class PageWebView: WKWebView {
     /// which reveals the selection with a script of its own.
     override func responds(to selector: Selector!) -> Bool {
         selector == #selector(NSResponder.centerSelectionInVisibleArea(_:)) ? false : super.responds(to: selector)
+    }
+
+    /// Command-Up and Command-Down are Go ▸ Top and Bottom, which are jumps that Back returns from,
+    /// so they are left to the menu bar. The window offers a key equivalent to its views before the
+    /// menu bar (Apple's "Handling Key Events": "If no object in the view hierarchy handles the key
+    /// equivalent, NSApp then sends performKeyEquivalent: to the menus in the menu bar"), and WebKit,
+    /// while the page has the keyboard, takes every key equivalent for the page and says it handled
+    /// it (`WebViewImpl::performKeyEquivalent`). These two are bound to `moveToBeginningOfDocument:`
+    /// and `moveToEndOfDocument:`, which WebKit carries out itself by scrolling the page
+    /// (`WebPage::performNonEditingBehaviorForSelector`), so the menu never saw them and no jump was
+    /// recorded. While the menu item is dimmed (before the page has appeared), AppKit then sends the
+    /// key to the page as a key press, and WebKit scrolls as before.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if FindField.caretCommand(for: event) != nil { return false }
+        return super.performKeyEquivalent(with: event)
     }
 
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
