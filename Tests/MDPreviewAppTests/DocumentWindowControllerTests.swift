@@ -1647,21 +1647,23 @@ private let longDocument = (0..<6).map { section in
         #expect(panel.nameFieldStringValue == "gone.pdf")
     }
 
-    @Test func printInfoAsksForHeaderAndFooter() throws {
+    /// macOS's standard page header and footer are turned off: WebKit's print view lets the page's
+    /// text run into the place AppKit draws them (see `makePrintInfo()`).
+    @Test func printInfoTurnsOffTheHeaderAndFooter() throws {
         let fixture = try WindowFixture()
         defer { fixture.cleanUp() }
         let controller = try fixture.makeController()
         defer { controller.stop() }
         let sharedBefore = NSPrintInfo.shared.dictionary()[NSPrintInfo.AttributeKey.headerAndFooter] as? Bool
         let info = controller.makePrintInfo()
-        #expect(info.dictionary()[NSPrintInfo.AttributeKey.headerAndFooter] as? Bool == true)
+        #expect(info.dictionary()[NSPrintInfo.AttributeKey.headerAndFooter] as? Bool == false)
         // A copy: the app-wide print info is not changed behind Page Setup's back.
         #expect(info !== NSPrintInfo.shared)
         #expect(NSPrintInfo.shared.dictionary()[NSPrintInfo.AttributeKey.headerAndFooter] as? Bool == sharedBefore)
     }
 
-    /// The job title (which the standard header prints) is the document's name, without its
-    /// extension, and without panels when exporting.
+    /// The job title (which the print panel and the print queue show) is the document's name,
+    /// without its extension, and without panels when exporting.
     @Test func printOperationIsTitledWithTheDocument() throws {
         let fixture = try WindowFixture(name: "Weekly notes.md")
         defer { fixture.cleanUp() }
@@ -1671,7 +1673,7 @@ private let longDocument = (0..<6).map { section in
         #expect(operation.jobTitle == "Weekly notes")
         #expect(!operation.showsPrintPanel)
         #expect(!operation.showsProgressPanel)
-        #expect(operation.printInfo.dictionary()[NSPrintInfo.AttributeKey.headerAndFooter] as? Bool == true)
+        #expect(operation.printInfo.dictionary()[NSPrintInfo.AttributeKey.headerAndFooter] as? Bool == false)
     }
 
     /// The title comes from a file name: its control and bidirectional characters are taken out

@@ -1025,6 +1025,33 @@ import WebKit
         #expect(controller.page.webView.allowsMagnification)
     }
 
+    /// Printed and exported pages carry no header or footer. Asked for, macOS's standard header (the
+    /// title and the date) and footer ("Page 1 of 2") were drawn a fixed distance from the paper's
+    /// edge, where WebKit's print view can put the page's own first lines (seen in the print panel:
+    /// the title ran into the first heading). Two pages, so a footer would have a page count.
+    @Test func exportedPagesCarryNoHeaderOrFooter() async throws {
+        let text = "# Exported\n\n" + (0..<60).map { "Paragraph \($0) of the export." }.joined(separator: "\n\n") + "\n"
+        let fixture = try WindowFixture(text, name: "Weekly notes.md")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        #expect(await showOffScreen(controller))
+        let pdf = fixture.folder.appending(path: "out.pdf")
+        var result: Bool?
+        controller.exportPDF(to: pdf) { result = $0 }
+        #expect(await eventually { result != nil })
+        #expect(result == true)
+        let document = try #require(PDFDocument(url: pdf))
+        #expect(document.pageCount >= 2)
+        for index in 0..<document.pageCount {
+            let page = try #require(document.page(at: index))
+            let pageText = page.string ?? ""
+            #expect(pageText.contains("Paragraph"), "page \(index + 1): \(pageText)")
+            #expect(!pageText.contains("Weekly notes"), "page \(index + 1) has a header: \(pageText)")
+            #expect(!pageText.contains("Page \(index + 1) of"), "page \(index + 1) has a footer: \(pageText)")
+        }
+    }
+
     @Test func settingsWindowIsOneFixedSizeForm() throws {
         let fixture = try WindowFixture()
         defer { fixture.cleanUp() }
