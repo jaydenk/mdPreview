@@ -78,6 +78,8 @@ All notable changes to mdPreview are recorded here. The format follows [Keep a C
 
 ## [0.1.0] - 2026-12-08
 
+This version was never published: its changes first shipped in 0.2.0.
+
 ### Added
 
 - The Mac app: opens Markdown files in document windows with a headings sidebar, find, four themes (and your own as CSS files), zoom, export as PDF and printing. Task list boxes can be ticked in place, with Undo and Redo for ticks.

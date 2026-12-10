@@ -50,7 +50,7 @@
 	<key>SUFeedURL</key>
 	<string>https://github.com/jaydenk/mdPreview/releases/latest/download/appcast.xml</string>
 	<key>SUPublicEDKey</key>
-	<string>NO KEY YET: replace this text with the public key from Sparkle's generate_keys (docs/releasing.md)</string>
+	<string>qkaXxpW9HiiJegAxw/e04Qc8qZ5YtkSQIws/MjfZTi4=</string>
 	<key>SURequireSignedFeed</key>
 	<true/>
 	<key>SUVerifyUpdateBeforeExtraction</key>
