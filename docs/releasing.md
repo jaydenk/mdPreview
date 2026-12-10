@@ -290,9 +290,15 @@ than adding a new one), and do (e).
 ### f. Sparkle's update key (once)
 
 Check for Updates… installs an update only if it is signed with Sparkle's EdDSA update key and the app carries the
-matching public key. The key pair is made once, on this Mac, with Sparkle's own `generate_keys`. Until it exists the
-repository holds a placeholder in `App/Info.plist`: an app built from it greys out Check for Updates… and sends nothing,
-and both `Scripts/release.sh` and the Release workflow refuse to cut a release, naming this step.
+matching public key. The key pair is made once, on this Mac, with Sparkle's own `generate_keys`. A checkout whose
+`App/Info.plist` holds a placeholder instead of a key (as the repository did until the key was added) builds an app
+that greys out Check for Updates… and sends nothing, and both `Scripts/release.sh` and the Release workflow refuse to
+cut a release from it, naming this step.
+
+**This was done on 10 December 2026, with a key that already existed.** The login keychain held a Sparkle key made on
+31 March 2026 for another app, and mdPreview uses the same one, as Sparkle advises ("You only need one signing key, no
+matter how many apps you embed Sparkle in", `generate_keys --help`). So step 2 made no new key, a leak of this key
+concerns every app that uses it, and its backup is that key's backup. The steps below are kept for setting up afresh.
 
 **The key is for good.** Every installed copy of the app checks updates against the public key it was built with, so
 keep the private key safe from the start. Sparkle accepts a change of key in the update itself through its rotation
@@ -455,8 +461,9 @@ in `App/Info.plist`.
    would offer no update. The checklist's last "Publish" step checks this. The Update the
    Homebrew tap workflow skips drafts and pre-releases, so a pre-release never reaches the tap.
 
-   **0.1.0 and 0.2.0.** 0.1.0's draft was made but, at the time of writing, not published. Either path keeps the feed
-   right; take one before tagging 0.2.0:
+   **0.1.0 and 0.2.0.** 0.1.0's draft was made but never published. On 10 December 2026 the second path below was
+   taken: the draft was deleted, the `v0.1.0` tag kept, and 0.2.0 is the first public release (`CHANGELOG.md` says so
+   under `## [0.1.0]`). Either path kept the feed right:
 
    - Publish 0.1.0 first (its checklist, then Publish, as above), so it is the latest release until 0.2.0 is
      published, which then becomes the latest. Do not publish 0.1.0 after 0.2.0 is out.
