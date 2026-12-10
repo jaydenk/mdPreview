@@ -25,9 +25,15 @@ step "Test the package"
 # A test that hangs prints nothing: the run would sit silent until the job's time limit and leave no clue. So the tests
 # run under a watchdog: after TEST_LIMIT_SECONDS (the tests take about 4 minutes on GitHub's runner) it prints a stack
 # sample of every test process, which names the test that is stuck, then ends them so the step fails at once.
+#
+# The tests run under a pseudo-terminal (script). Into a pipe, as CI's log is, the test process holds its output back in
+# blocks: a run that hung printed nothing for its last several suites, so the log's last line named a test that had
+# long finished, and ending the process threw the held lines away. To a terminal each line is written as it happens,
+# so the last test the log shows as started and not ended is the one that is stuck. script passes on the exit status
+# (script(1)). NO_COLOR and SWT_SF_SYMBOLS_ENABLED=0 keep the plain marks a log can show and a search can find.
 TEST_LIMIT_SECONDS=900
 test_processes() { pgrep -f 'swiftpm-testing|xctest|\.build/.*PackageTests' || true; }
-swift test --no-parallel &
+NO_COLOR=1 SWT_SF_SYMBOLS_ENABLED=0 script -q /dev/null swift test --no-parallel </dev/null &
 tests=$!
 (
   waited=0
