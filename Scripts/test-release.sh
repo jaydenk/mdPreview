@@ -1396,6 +1396,7 @@ rm -f "$work/sign-stdin"
 expect 0 "SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS==" "ed_sign: at a desk without the secret, the keychain's key" ed_sign_with UPDATE_KEY= ed_sign -p "$work/update.dmg"
 expect 0 "" "ed_sign: and then nothing on standard input" test ! -e "$work/sign-stdin"
 expect_absent "ed_sign: and no key file named" "ed-key-file" cat "$work/sign-argv"
+expect 0 "--account mdpreview -p $work/update.dmg" "ed_sign: and the keychain's key is mdPreview's own, by its account" cat "$work/sign-argv"
 expect 1 "sign_update" "ed_sign: a missing sign_update fails, naming it" env_call SPARKLE_BIN="$work/absent-bin" UPDATE_KEY=x ed_sign -p "$work/update.dmg"
 # A sign_update that fails the way the real one does on a key it can't decode: it prints the text it was given.
 leaky_stub="$work/leaky-bin"; mkdir -p "$leaky_stub"

@@ -9,7 +9,8 @@
 #                        appcast for Check for Updates…. Read once and taken out of the environment, so nothing this
 #                        runs inherits it, and given to sign_update only on its standard input (--ed-key-file -), never
 #                        as an argument or a file. Required on CI; at a desk, without it, sign_update uses the key in the
-#                        login keychain (where generate_keys keeps it). The run is refused before anything is built
+#                        login keychain under the account "mdpreview" (where generate_keys --account mdpreview
+#                        keeps it). The run is refused before anything is built
 #                        unless App/Info.plist holds a well-formed SUPublicEDKey (docs/releasing.md says how).
 #   TAG_VERSION          when set (0.1.0 form), the run is refused unless it equals the version in App/project.yml,
 #                        and CHANGELOG.md's heading for it must carry the release date (## [0.1.0] - 2026-12-06)
@@ -147,6 +148,10 @@ capture_update_key() {
 
 # UPDATE_KEY_STEP: where docs/releasing.md tells the owner how to make the key pair and set both halves.
 UPDATE_KEY_STEP="docs/releasing.md, \"Sparkle's update key (once)\""
+# The login keychain's account for mdPreview's update key. Sparkle's tools keep one key per account and default to
+# "ed25519", which on the owner's Mac is another app's key; mdPreview has its own so that neither app's key can sign
+# the other's updates (generate_keys and sign_update both take --account).
+UPDATE_KEY_ACCOUNT="mdpreview"
 
 # is_public_key <text>: 32 bytes in base64, 44 characters (what generate_keys prints for SUPublicEDKey), not all zero
 # (thirty-two zero bytes are a placeholder, not anyone's key).
@@ -181,7 +186,7 @@ refuse_unless_update_key() {
   elif [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
     die "the secret SPARKLE_ED_PRIVATE_KEY is missing in the release environment; set it as $UPDATE_KEY_STEP says"
   else
-    echo "SPARKLE_ED_PRIVATE_KEY is not set: sign_update will use the update key in the login keychain"
+    echo "SPARKLE_ED_PRIVATE_KEY is not set: sign_update will use the update key in the login keychain (account $UPDATE_KEY_ACCOUNT)"
   fi
 }
 
@@ -1115,7 +1120,7 @@ package_tool() {
 
 # ed_sign <sign_update arguments…>: Sparkle's sign_update with the update key: UPDATE_KEY on its standard input
 # (--ed-key-file -, which Sparkle's documentation gives for CI; printf is a shell builtin, so the key is in no process's
-# argument list), or at a desk without it, the key in the login keychain. Local and quick: no network, and on CI no
+# argument list), or at a desk without it, the key in the login keychain under UPDATE_KEY_ACCOUNT. Local and quick: no network, and on CI no
 # keychain to wait on.
 #
 # Nothing sign_update prints reaches the log or the report while the key is in hand: its standard output and error
@@ -1133,7 +1138,7 @@ ed_sign() {
       return 1
     fi
   else
-    said=$("$SPARKLE_BIN/sign_update" "$@" 2>&1) || status=$?
+    said=$("$SPARKLE_BIN/sign_update" --account "$UPDATE_KEY_ACCOUNT" "$@" 2>&1) || status=$?
     if (( status != 0 )); then
       # shellcheck disable=SC2001 # a per-line prefix is not a plain substitution
       sed 's/^/  sign_update: /' <<<"$said" >&2

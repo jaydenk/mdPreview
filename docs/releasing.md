@@ -295,10 +295,12 @@ matching public key. The key pair is made once, on this Mac, with Sparkle's own 
 that greys out Check for Updates… and sends nothing, and both `Scripts/release.sh` and the Release workflow refuse to
 cut a release from it, naming this step.
 
-**This was done on 10 December 2026, with a key that already existed.** The login keychain held a Sparkle key made on
-31 March 2026 for another app, and mdPreview uses the same one, as Sparkle advises ("You only need one signing key, no
-matter how many apps you embed Sparkle in", `generate_keys --help`). So step 2 made no new key, a leak of this key
-concerns every app that uses it, and its backup is that key's backup. The steps below are kept for setting up afresh.
+**mdPreview has its own key, under its own keychain account.** Sparkle's tools keep one key per account in the login
+keychain and use the account `ed25519` unless told otherwise; on this Mac that default key belongs to another app. So
+mdPreview's key is made and read with `--account mdpreview` (both `generate_keys` and `sign_update` take it), and
+neither app's key can sign the other's updates. Every command below names the account; `Scripts/release.sh` names it
+too when it signs at a desk (`UPDATE_KEY_ACCOUNT`). Leave `--account mdpreview` out and the tools silently use the
+other app's key. This was done on 10 December 2026; the steps are kept for setting up afresh.
 
 **The key is for good.** Every installed copy of the app checks updates against the public key it was built with, so
 keep the private key safe from the start. Sparkle accepts a change of key in the update itself through its rotation
@@ -338,11 +340,12 @@ your password manager.
    ```
 
 2. Make the key pair. `generate_keys` saves the private key in your login keychain (as "Private key for signing Sparkle
-   updates") and prints the public key, a line of 44 characters ending in `=`. Run it once: run again, it reports the
-   key it already has rather than making another, and `generate_keys -p` prints the public key at any time.
+   updates", account `mdpreview`) and prints the public key, a line of 44 characters ending in `=`. Run it once: run
+   again, it reports the key it already has rather than making another, and `generate_keys --account mdpreview -p`
+   prints the public key at any time.
 
    ```sh
-   /tmp/mdpreview-sparkle/bin/generate_keys
+   /tmp/mdpreview-sparkle/bin/generate_keys --account mdpreview
    ```
 
 3. Put the public key into `App/Info.plist` in place of the placeholder (the public key is not a secret). Run this with
@@ -361,7 +364,7 @@ your password manager.
 
    ```sh
    mkdir -m 700 /tmp/mdpreview-secrets
-   /tmp/mdpreview-sparkle/bin/generate_keys -x /tmp/mdpreview-secrets/sparkle-key
+   /tmp/mdpreview-sparkle/bin/generate_keys --account mdpreview -x /tmp/mdpreview-secrets/sparkle-key
    gh secret set SPARKLE_ED_PRIVATE_KEY --env release --repo jaydenk/mdPreview < /tmp/mdpreview-secrets/sparkle-key
    pbcopy < /tmp/mdpreview-secrets/sparkle-key
    ```
@@ -378,7 +381,7 @@ your password manager.
    ```
 
    The key stays in your login keychain, which desk runs of `Scripts/release.sh` use: with no `SPARKLE_ED_PRIVATE_KEY`
-   set, `sign_update` reads it from there, and macOS may ask once whether `sign_update` may use it (choose Always Allow).
+   set, `sign_update --account mdpreview` reads it from there, and macOS may ask once whether `sign_update` may use it (choose Always Allow).
 
 6. Run a dry run ("A dry run"): it is the first run that signs an update with the secret, and its signing report must
    show "DMG: Sparkle signature verifies with the app's SUPublicEDKey". A dry run runs only from `main`, and it is
@@ -388,9 +391,10 @@ your password manager.
 
 To put the key on another Mac, or back after the login keychain is lost: do step 1, put the password manager's copy in a
 file in the unsynced folder (`mkdir -m 700 /tmp/mdpreview-secrets`, copy the note, then
-`pbpaste > /tmp/mdpreview-secrets/sparkle-key`), run `/tmp/mdpreview-sparkle/bin/generate_keys -f /tmp/mdpreview-secrets/sparkle-key`,
-and delete both folders as in step 5. `/tmp/mdpreview-sparkle/bin/generate_keys -p` must then print the public key that is
-in `App/Info.plist`.
+`pbpaste > /tmp/mdpreview-secrets/sparkle-key`), run
+`/tmp/mdpreview-sparkle/bin/generate_keys --account mdpreview -f /tmp/mdpreview-secrets/sparkle-key`, and delete both
+folders as in step 5. `/tmp/mdpreview-sparkle/bin/generate_keys --account mdpreview -p` must then print the public key
+that is in `App/Info.plist`.
 
 ## Cutting a release
 
@@ -529,8 +533,8 @@ Failures this pipeline is built to name:
   signs a small file of its own with the update key (Sparkle's `sign_update` from that package) and checks the
   signature against `App/Info.plist`'s public key. It catches, for example, the public key pasted into the secret,
   which has the private key's form. Neither message shows any part of either key. The secret and the
-  public key in the plist are from different pairs: `generate_keys -p` on this Mac prints the public key of the key in
-  your login keychain. Set whichever half is wrong as setup (f) says; never ship until they match, or no installed copy
+  public key in the plist are from different pairs: `generate_keys --account mdpreview -p` on this Mac prints the public
+  key of mdPreview's key in your login keychain. Set whichever half is wrong as setup (f) says; never ship until they match, or no installed copy
   could take the next update.
 - **"Sparkle resolved to …, not the revision App/project.yml pins", or resolving the packages "didn't finish in 10
   minutes".** The pin in `App/project.yml` is a commit, and the run stops before anything is signed if SwiftPM resolved
@@ -673,7 +677,7 @@ secret and takes no argument. It refuses to start while `App/Info.plist` holds n
    | `NOTARY_PROFILE` | The keychain profile's name (default `mdpreview-notary`). |
    | `NOTARY_KEYCHAIN` | The path of a keychain file holding that profile (unset means your default keychains). The workflow uses it for its temporary keychain. A desk run needs neither. |
    | `RELEASE_SKIP_NOTARY` | `1` skips notarisation (below), for example `env RELEASE_SKIP_NOTARY=1 Scripts/release.sh`. |
-   | `SPARKLE_ED_PRIVATE_KEY` | Sparkle's update key; the workflow sets it from the secret. Leave it unset at a desk, where `sign_update` uses the login keychain's key. |
+   | `SPARKLE_ED_PRIVATE_KEY` | Sparkle's update key; the workflow sets it from the secret. Leave it unset at a desk, where `sign_update --account mdpreview` uses the login keychain's key. |
 
 3. It writes, in `build/release/`, `mdPreview-<version>.dmg` and `mdpreview-<version>-macos-arm64.tar.gz`, each with its
    `.sha256` file, `notes.md` (the version's changelog section, both checksums and the two Homebrew commands) and
@@ -796,8 +800,8 @@ Act on the part that leaked, then replace its secrets. Don't wait to find out wh
   `jaydenk/mdPreview`, or who controls a reader's network so that a forged feed is served for github.com, could. So act
   at once, and keep the old key until the new one has shipped: its feed must be signed with the old key.
   1. Keep the password manager's copy of the old key (do not delete it yet). In Keychain Access, delete the old key from
-     the login keychain (the item "Private key for signing Sparkle updates"; `generate_keys` keeps one key and would
-     otherwise report the old one), then do (f) again from step 1: a new public key in `App/Info.plist`, the new private
+     the login keychain (the item "Private key for signing Sparkle updates" whose account is `mdpreview`, not another
+     app's; `generate_keys` keeps one key per account and would otherwise report the old one), then do (f) again from step 1: a new public key in `App/Info.plist`, the new private
      key in `SPARKLE_ED_PRIVATE_KEY` and in your password manager, beside the old copy.
   2. Cut a release. The workflow signs its DMG and its `appcast.xml` with the new key. Installed copies still hold the
      old public key: they accept the DMG through Sparkle's rotation fallback (it is signed with the same Developer ID
