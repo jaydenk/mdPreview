@@ -20,7 +20,8 @@ final class FindField: NSSearchField {
     }
 
     /// The caret move for Command-Up (`moveToBeginningOfDocument:`) or Command-Down
-    /// (`moveToEndOfDocument:`) with no other modifier; nil for any other key.
+    /// (`moveToEndOfDocument:`) with no other modifier; nil for any other key. These are the keys of
+    /// Go ▸ Top and Bottom, which the page's web view also leaves to the menu bar (`PageWebView`).
     static func caretCommand(for event: NSEvent) -> Selector? {
         guard event.type == .keyDown,
               event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
