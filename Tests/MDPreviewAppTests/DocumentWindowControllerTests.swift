@@ -750,6 +750,74 @@ import WebKit
     }
 }
 
+// MARK: - Notices from the first render
+
+@MainActor @Suite(.webPages) struct DocumentWindowFirstNoticeTests {
+    /// Whether the page's notice can be seen once its entrance has run (displayed, inside the page,
+    /// with a size, fully opaque), and the words it draws.
+    static func shownNotice(_ controller: DocumentWindowController) async throws -> (visible: Bool, words: String) {
+        let result = try await controller.page.evaluateForTesting("""
+            const notice = document.getElementById('mdp-notice');
+            await Promise.race([Promise.all(notice.getAnimations().map((animation) => animation.finished)),
+                                new Promise((resolve) => setTimeout(resolve, 1000))]);
+            const style = getComputedStyle(notice);
+            const box = notice.getBoundingClientRect();
+            return [!notice.hidden && style.display !== 'none' && style.visibility !== 'hidden'
+                        && Number(style.opacity) === 1 && box.width > 0 && box.height > 0 && box.top >= 0,
+                    getComputedStyle(notice, '::before').content];
+            """) as? [Any]
+        let parts = try #require(result)
+        return (try #require(parts[0] as? Bool), try #require(parts[1] as? String))
+    }
+
+    /// A document that is not valid UTF-8 says so on the page when its window shows it, as well as
+    /// in the subtitle.
+    @Test func aDocumentThatIsNotUTF8ShowsItsNoticeWhenTheWindowShows() async throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        try Data(Array("# Not UTF-8\n\n".utf8) + [0xFF] + Array("\n".utf8)).write(to: fixture.file)
+        let controller = try fixture.makeController()
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        try drawAsIfOnScreen(controller.page.webView)
+        #expect(await showOffScreen(controller))
+        #expect(controller.window?.subtitle == "Not valid UTF-8")
+        let notice = try await Self.shownNotice(controller)
+        #expect(notice.visible)
+        #expect(notice.words == "\"\(DocumentSession.Notice.notUTF8)\"")
+        #expect(fixture.announced.items == [DocumentSession.Notice.notUTF8])
+    }
+
+    /// A file removed before the page is first shown: the window shows the last version read and
+    /// says on the page that the file was removed.
+    @Test func aFileRemovedBeforeTheFirstRenderShowsItsNoticeWhenTheWindowShows() async throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let loaded = try DocumentLoader.load(fixture.file)
+        try FileManager.default.removeItem(at: fixture.file)
+        // The watcher reports the removal as soon as it starts, so the session knows of it before
+        // the page reports ready (a turn of the main actor against a round trip to a new process).
+        var environment = fixture.environment
+        environment.makeWatcher = { url, onEvent in
+            onEvent(.removed)
+            return FileWatcher(url: url, queue: .main, onEvent: onEvent)
+        }
+        requirePageSlot()
+        let controller = DocumentWindowController(
+            url: fixture.file, loaded: loaded, services: fixture.services, environment: environment,
+            findPasteboard: fixture.findPasteboard, announce: { _ in }, beep: {}, opener: fixture.opener,
+            autosaves: false, otherWindows: { [] }, documentWindows: { [] })
+        defer { controller.stop(); controller.window?.orderOut(nil) }
+        try drawAsIfOnScreen(controller.page.webView)
+        #expect(await eventually { controller.session.isFileMissing })
+        #expect(!controller.session.hasRendered)
+        #expect(await showOffScreen(controller))
+        #expect(controller.session.isFileMissing)
+        let notice = try await Self.shownNotice(controller)
+        #expect(notice.visible)
+        #expect(notice.words == "\"\(DocumentSession.Notice.removed)\"")
+    }
+}
+
 // MARK: - Layout, failure and the page behind the window
 
 /// Polls `condition` every 20 ms for up to `timeout`; for state WebKit changes without telling us.
