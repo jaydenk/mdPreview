@@ -6,7 +6,7 @@ mdPreview shows Markdown files as a rendered preview and lets you tick task list
 
 mdPreview needs macOS 27 or later and an Apple silicon Mac. Each release is signed with a Developer ID certificate and notarised by Apple, so it opens without a Gatekeeper warning beyond macOS's usual first-open question for a downloaded app.
 
-The first release, 0.2.0, is not out yet; these commands and downloads work from then.
+0.2.0 is the first public release.
 
 ### With Homebrew
 

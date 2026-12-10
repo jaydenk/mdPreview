@@ -2,7 +2,7 @@
 
 All notable changes to mdPreview are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the app and the terminal tool share one version number.
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-12-10
 
 ### Added
 
