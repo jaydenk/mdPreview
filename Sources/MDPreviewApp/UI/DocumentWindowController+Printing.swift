@@ -30,8 +30,7 @@ extension DocumentWindowController {
     }
 
     /// The print job's title, which the print panel and the print queue show: the file's name
-    /// without its extension. It comes from a
-    /// file name, so its control and bidirectional characters are taken out (`ControlCharacters.neutralised`),
+    /// without its extension. It comes from a file name, so its control and bidirectional characters are taken out (`ControlCharacters.neutralised`),
     /// those that separate words becoming a space. It is only ever handed over as plain text (the
     /// job title), never read as markup or a format string. A name with nothing left is "Untitled".
     static func printTitle(for url: URL) -> String {
@@ -96,8 +95,8 @@ extension DocumentWindowController {
     /// A magnified page is put back to normal size before it prints, and left there
     /// (`prepareForPrinting()`). WebKit prints the page at its magnification (its scale is a
     /// transform on the whole page, which printing keeps, unlike the page zoom), and a magnified
-    /// page came out blank (but for the header and footer, which were asked for then). The change reaches the web content
-    /// process before the print operation's own requests, which follow it on the same connection.
+    /// page came out blank. The change reaches the web content process before the print operation's
+    /// own requests, which follow it on the same connection.
     private func runPrintOperation(with info: NSPrintInfo, showPanels: Bool, completion: ((Bool) -> Void)? = nil) {
         guard let window, printCompletion == nil else {
             completion?(false)
