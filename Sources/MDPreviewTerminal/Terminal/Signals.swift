@@ -167,15 +167,26 @@ private func handleCrashSignal(_ signal: Int32) {
     _ = raise(signal)
 }
 
-/// Set by `recordTerminationSignal` when `SIGTERM`, `SIGHUP`, `SIGINT` or `SIGQUIT` arrives; read
-/// on the main thread to tell a termination signal from other interruptions. Statically
-/// initialised and without exclusivity checks, like `restoreRecord`, so the handler that sets it
-/// makes no Swift runtime call.
-@exclusivity(unchecked) nonisolated(unsafe) private var terminationSignalFlag: Int32 = 0
+/// One bit (`1 << n`) for each termination signal n (`SIGTERM`, `SIGHUP`, `SIGINT`, `SIGQUIT`) the
+/// handler has caught; read on the main thread to tell a termination signal from other
+/// interruptions, and which. Statically initialised and without exclusivity checks, like
+/// `restoreRecord`, so the handler that sets it makes no Swift runtime call.
+@exclusivity(unchecked) nonisolated(unsafe) private var terminationSignalFlags: Int32 = 0
 
-/// Catches a termination signal for its dispatch source and records that one arrived.
+/// Catches a termination signal for its dispatch source and records that it arrived. Plain
+/// integer operations only (`&<<` neither traps nor calls the runtime).
 private func recordTerminationSignal(_ signal: Int32) {
-    terminationSignalFlag = 1
+    terminationSignalFlags |= 1 &<< signal
+}
+
+/// Set by `recordStopRequest` when `SIGTSTP` is caught; taken (read and cleared) on the main
+/// thread by `SignalSources.takeStopRequest`. Statically initialised and without exclusivity
+/// checks, like `terminationSignalFlag`.
+@exclusivity(unchecked) nonisolated(unsafe) private var stopRequestFlag: Int32 = 0
+
+/// Catches `SIGTSTP` for its dispatch source and records that a stop was asked for.
+private func recordStopRequest(_ signal: Int32) {
+    stopRequestFlag = 1
 }
 
 /// How `SignalSources.observe` replaces a signal's disposition before observing it.
@@ -187,6 +198,8 @@ enum SignalCatching {
     case interrupting
     /// As `.interrupting`, and record the arrival for `SignalSources.terminationSignalArrived`.
     case recordingTermination
+    /// As `.interrupting`, and record the arrival for `SignalSources.takeStopRequest`.
+    case recordingStop
 }
 
 /// Lets a dispatch source observe a signal that would otherwise terminate the process, and keeps
@@ -205,7 +218,64 @@ final class SignalSources {
 
     /// Whether a termination signal has arrived (it may not have reached its source yet).
     nonisolated static var terminationSignalArrived: Bool {
-        terminationSignalFlag != 0
+        terminationSignalFlags != 0
+    }
+
+    /// Whether the handler caught `signal`. A signal source also counts a delivery the handler
+    /// never saw, such as one made while the signal was ignored (kqueue(2), `EVFILT_SIGNAL`), so a
+    /// termination source acts only when this is true.
+    nonisolated static func wasCaught(_ signal: Int32) -> Bool {
+        terminationSignalFlags & (1 &<< signal) != 0
+    }
+
+    /// The first caught termination signal, in the order `SIGTERM`, `SIGHUP`, `SIGINT`, `SIGQUIT`;
+    /// nil when none has arrived.
+    nonisolated static var arrivedTerminationSignal: Int32? {
+        [SIGTERM, SIGHUP, SIGINT, SIGQUIT].first { wasCaught($0) }
+    }
+
+    /// Runs `body` with `signals` ignored, then puts back the dispositions they had. A child
+    /// started meanwhile still gets them at their default when it is spawned with
+    /// `POSIX_SPAWN_SETSIGDEF` (an ignored signal otherwise stays ignored across `exec`).
+    static func withIgnored(_ signals: [Int32], _ body: () -> Void) {
+        var previous = Array(repeating: sigaction(), count: signals.count)
+        for (index, signal) in signals.enumerated() {
+            var ignore = sigaction()
+            ignore.__sigaction_u.__sa_handler = SIG_IGN
+            sigemptyset(&ignore.sa_mask)
+            _ = sigaction(signal, &ignore, &previous[index])
+        }
+        body()
+        for (index, signal) in signals.enumerated() { _ = sigaction(signal, &previous[index], nil) }
+    }
+
+    /// Whether `SIGTSTP` has been caught since the last call; clears the record.
+    ///
+    /// A signal source counts every attempt to deliver its signal, also one made while the signal
+    /// is at its default action (kqueue(2), `EVFILT_SIGNAL`), which for `SIGTSTP` has already
+    /// stopped the process: `Terminal`'s own stop, or Ctrl-Z in a program it runs. Only a `SIGTSTP`
+    /// that the handler caught asks for a stop, so the source acts only when this is true. The
+    /// handler runs before the source's event: xnu delivers a signal sent to the process to the
+    /// first thread that does not block it, the main thread, on whose queue the source runs.
+    static func takeStopRequest() -> Bool {
+        defer { stopRequestFlag = 0 }
+        return stopRequestFlag != 0
+    }
+
+    /// Forgets a caught `SIGTSTP` whose source has not run yet.
+    static func discardStopRequest() {
+        stopRequestFlag = 0
+    }
+
+    /// Runs `body` with `signal` at its default action, then puts back the disposition it had.
+    static func withDefaultAction(for signal: Int32, _ body: () -> Void) {
+        var defaultAction = sigaction()
+        defaultAction.__sigaction_u.__sa_handler = nil  // SIG_DFL, `(void (*)(int))0` in <sys/signal.h>.
+        sigemptyset(&defaultAction.sa_mask)
+        var previous = sigaction()
+        _ = sigaction(signal, &defaultAction, &previous)
+        body()
+        _ = sigaction(signal, &previous, nil)
     }
 
     /// Calls `handler` on the main actor each time `signal` arrives, after replacing the signal's
@@ -213,10 +283,10 @@ final class SignalSources {
     func observe(_ signal: Int32, catching: SignalCatching = .none, handler: @escaping @MainActor () -> Void) {
         if catching != .none {
             var action = sigaction()
-            if catching == .recordingTermination {
-                action.__sigaction_u.__sa_handler = recordTerminationSignal
-            } else {
-                action.__sigaction_u.__sa_handler = catchSignalForDispatch
+            switch catching {
+            case .recordingTermination: action.__sigaction_u.__sa_handler = recordTerminationSignal
+            case .recordingStop: action.__sigaction_u.__sa_handler = recordStopRequest
+            case .interrupting, .none: action.__sigaction_u.__sa_handler = catchSignalForDispatch
             }
             action.sa_flags = 0  // No SA_RESTART: see `Terminal.takeTerminal`.
             sigemptyset(&action.sa_mask)

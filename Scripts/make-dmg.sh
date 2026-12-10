@@ -9,7 +9,8 @@
 # lock, so the next attach failed with "Resource temporarily unavailable" and the attachment never went away by itself.
 # Whatever made it, this returns only once the image is free: not attached (hdiutil info lists none for its path) and
 # with nobody holding its lock. If either is not so, it says which, detaches its own image by device, removes it and
-# fails; it never touches another image.
+# fails; if the image won't detach, it says so and leaves the file in place, so the attachment can still be found by
+# the image's path. It never touches another image.
 set -euo pipefail
 
 [[ $# -eq 2 && -d "$1" ]] || { echo "usage: make-dmg.sh <app> <dmg>" >&2; exit 2; }
@@ -19,12 +20,16 @@ APP="${1%/}"; DMG="$2"
 STAGE=$(mktemp -d)
 DONE=0
 # On every exit before the end, whatever stopped it: the stage goes, and so does any attachment of the image this
-# script made (and the image, which is then suspect).
+# script made (and the image, which is then suspect, once it is detached). The exit status stays the failure's.
 finish() {
   rm -rf "$STAGE"
   if (( DONE == 0 )) && [[ -e "$DMG" ]]; then
-    eject_image "$DMG" || true
-    rm -f "$DMG"
+    if eject_image "$DMG"; then
+      rm -f "$DMG"
+    else
+      # Removing the file would hide the attachment from anyone looking for the image by its path.
+      echo "error: couldn't detach $DMG; left in place, still attached, for it to be found and ejected" >&2
+    fi
   fi
 }
 trap finish EXIT

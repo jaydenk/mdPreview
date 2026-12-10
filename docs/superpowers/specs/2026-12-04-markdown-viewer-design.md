@@ -48,7 +48,6 @@ running the commands in it, ticking steps off and not losing your place.
 - Linux or Windows support for the terminal tool.
 - Images drawn inside the terminal.
 - A Quick Look extension.
-- An in-app auto-updater.
 - App Store distribution.
 
 ### Anti-goals
@@ -431,10 +430,22 @@ refine; the table sets the intended coverage.
 
 - Swift throughout; macOS 27 minimum; Swift 6.4 and Xcode 27.
 - Display text in Australian English.
-- Third-party code is limited to md4c and highlight.js, both vendored. Any
-  further dependency needs a reason.
-- No network access by either tool except the app loading remote images
-  when the user allows it.
+- Third-party code is limited to md4c and highlight.js, both vendored, and
+  Sparkle 2.10.1 in the Mac app target only, for updates, at the author's
+  request (2026-12-08). The Swift package (core, terminal tool and the app
+  library) has no dependency. Any further dependency needs a reason.
+- Network use, both HTTPS and only by the app, is of exactly two kinds:
+  (1) remote images, only when the user allows them; (2) Sparkle's update
+  check (the appcast on github.com, whose request names the app's version)
+  and the update's download, only when the user chooses Check for Updates…
+  or has said yes to automatic checks. Sparkle's system profile is off, and
+  every install is the user's choice: Sparkle never downloads or installs on
+  its own (`SUAllowsAutomaticUpdates` is NO). A release's notes are shown in
+  Sparkle's own window, from the signed feed, with no scripts
+  (`SUEnableJavaScript` is off by default). The terminal tool uses no network.
+- The system's own Translate item in the page's Control-click menu may send
+  the selected text to Apple when the reader chooses it; that is the
+  system's feature, used at the reader's request, not the app's network use.
 - Diagnostics: both tools log through the system log. The app records
   system-provided crash diagnostics locally. Nothing is sent anywhere.
 - Each tool keeps its own small state (positions, settings). They do not
@@ -489,7 +500,10 @@ open to correction:
 7. Undo and Redo for ticks in the app.
 8. Terminal colours follow the terminal; no terminal themes yet.
 9. Mouse off by default in the terminal.
-10. No auto-updater; updates through GitHub releases and Homebrew.
+10. Sparkle for the app, at the owner's request (2026-12-08): Check for
+    Updates…, automatic checks only after the reader says yes, a signed
+    appcast on each GitHub release. The terminal tool updates through
+    Homebrew or a new download.
 11. The app does not claim to be the default Markdown handler.
 12. Position is remembered between sessions, separately by each tool.
 13. Terminal tool built before the app.

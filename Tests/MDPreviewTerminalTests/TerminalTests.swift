@@ -52,7 +52,7 @@ private func expectRestored(
         "every termios field should be as it was before the child started", sourceLocation: sourceLocation)
 }
 
-@Suite("Terminal")
+@Suite("Terminal", .childProcesses)
 struct TerminalTests {
     // MARK: - Pure pieces
 
@@ -69,17 +69,249 @@ struct TerminalTests {
         #expect(Terminal.frame(["a"], rows: 0) == "\(escape)[?2026h\(escape)[H\(escape)[?2026l")
     }
 
+    @Test("A repainted frame clears the whole screen first, inside the synchronised output")
+    func frameClearingFirst() {
+        #expect(
+            Terminal.frame(["one"], rows: 24, clearingFirst: true)
+                == "\(escape)[?2026h\(escape)[2J\(escape)[Hone\(escape)[K\(escape)[?2026l")
+    }
+
+    // MARK: - Copying through the terminal (OSC 52)
+
+    @Test("OSC 52 carries the text only as base64, so ESC, BEL or ST in it cannot end the sequence")
+    func osc52CarriesOnlyBase64() throws {
+        let text = "a\u{1B}]52;c;x\u{07}b\u{1B}\\c\u{9C}"
+        let sequence = try #require(Clipboard.osc52Sequence(for: text))
+        let prefix = "\u{1B}]52;c;", terminator = "\u{1B}\\"
+        #expect(sequence == prefix + Data(text.utf8).base64EncodedString() + terminator)
+        let payload = sequence.dropFirst(prefix.count).dropLast(terminator.count)
+        let base64 = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=".unicodeScalars)
+        #expect(payload.unicodeScalars.allSatisfy(base64.contains))
+        #expect(Clipboard.osc52Sequence(for: "") == prefix + terminator)
+    }
+
+    @Test("OSC 52 refuses text whose base64 would pass 100,000 bytes, rather than cutting it short")
+    func osc52RefusesPastTheLimit() throws {
+        #expect(Clipboard.osc52Limit == 100_000)
+        // 75,000 bytes make exactly 100,000 of base64; one more byte makes 100,004.
+        let atLimit = try #require(Clipboard.osc52Sequence(for: String(repeating: "x", count: 75_000)))
+        #expect(atLimit.utf8.count == "\u{1B}]52;c;".utf8.count + 100_000 + 2)
+        #expect(Clipboard.osc52Sequence(for: String(repeating: "x", count: 75_001)) == nil)
+        // Bytes, not characters: 25,001 three-byte characters are 75,003 bytes.
+        #expect(Clipboard.osc52Sequence(for: String(repeating: "界", count: 25_001)) == nil)
+    }
+
+    @Test("Copying goes through the terminal over SSH, and to the pasteboard otherwise")
+    func routeIsTerminalOverSSH() {
+        #expect(Clipboard.route(environment: ["SSH_TTY": "/dev/ttys999"]) == .terminal)
+        #expect(Clipboard.route(environment: ["SSH_CONNECTION": "10.0.0.2 50000 10.0.0.1 22"]) == .terminal)
+        #expect(Clipboard.route(environment: [:]) == .pasteboard)
+        #expect(Clipboard.route(environment: ["SSH_TTY": "", "SSH_CONNECTION": ""]) == .pasteboard)
+        #expect(Clipboard.route(environment: ["TMUX": "/tmp/tmux-501/default,1,0"]) == .pasteboard)
+    }
+
+    // MARK: - The window title
+
+    @Test("The title is set only in terminals that push and pop it, never in tmux, GNU screen or with TERM=dumb")
+    func titleSequencesOnlyForTerminalsThatPushAndPop() throws {
+        let iTerm = try #require(TerminalTitle.sequences(forFileName: "plan.md", environment: ["TERM_PROGRAM": "iTerm.app"]))
+        #expect(iTerm.enter == "\u{1B}[22;0t\u{1B}]2;plan.md\u{1B}\\")
+        #expect(iTerm.leave == "\u{1B}[23;0t")
+        #expect(TerminalTitle.sequences(forFileName: "plan.md", environment: ["TERM": "xterm-kitty"]) != nil)
+        for environment: [String: String] in [
+            [:],
+            ["TERM_PROGRAM": "Apple_Terminal"],
+            // Both parse the push and pop but ignore them (Ghostty's `stream_handler.zig` lists
+            // `title_push` and `title_pop` as unimplemented; WezTerm's `terminalstate` drops
+            // `PushWindowTitle` and `PopWindowTitle`), so the file name would outlive the viewer.
+            ["TERM_PROGRAM": "ghostty"],
+            ["TERM_PROGRAM": "WezTerm"],
+            ["TERM_PROGRAM": "iTerm.app", "TMUX": "/tmp/tmux-501/default,1,0"],
+            ["TERM_PROGRAM": "iTerm.app", "TERM": "dumb"],
+            ["TERM": "xterm-kitty", "TMUX": ""],
+            // GNU screen sets `STY` in every window it starts and, like tmux, keeps its own title.
+            ["TERM_PROGRAM": "iTerm.app", "STY": "1234.ttys001.host"],
+            ["TERM": "xterm-kitty", "STY": ""],
+        ] {
+            #expect(TerminalTitle.sequences(forFileName: "plan.md", environment: environment) == nil, "\(environment)")
+        }
+    }
+
+    @Test("The title drops control and bidirectional characters and keeps at most 200 characters")
+    func titleDropsControlAndBidiCharacters() {
+        #expect(TerminalTitle.text(forFileName: "a\u{1B}]2;x\u{07}\u{202E}b.md") == "a]2;xb.md")
+        #expect(TerminalTitle.text(forFileName: "\u{200F}\u{9B}c\u{2066}.md\u{2028}") == "c.md")
+        let long = String(repeating: "界", count: 250) + ".md"
+        #expect(TerminalTitle.text(forFileName: long) == String(repeating: "界", count: 200))
+        #expect(TerminalTitle.set("a\u{1B}\\b.md") == "\u{1B}]2;a\\b.md\u{1B}\\")
+    }
+
+    @Test("Setting a new title sends only OSC 2, with no second push")
+    func titleSetIsOSC2Only() {
+        #expect(TerminalTitle.set("notes.md") == "\u{1B}]2;notes.md\u{1B}\\")
+    }
+
+    // MARK: - Handing the document to the editor, the app and Finder
+
+    /// The script `sh -c` is given for an editor value, as git builds it.
+    private static func editorScript(_ value: String) -> String { value + " \"$@\"" }
+
+    @Test("The editor runs through sh -c with the path as its own argument, and +LINE only for editors that take it")
+    func editorCommandPassesTheLineToEditorsThatTakeIt() {
+        let file = URL(fileURLWithPath: "/tmp/notes/plan.md")
+        #expect(HandOff.editorCommand(environment: ["EDITOR": "vim"], file: file, line: 12)
+            == ["/bin/sh", "-c", Self.editorScript("vim"), "vim", "+12", "/tmp/notes/plan.md"])
+        // A value with arguments works as it does for git; `code` is not on the list, so no line.
+        #expect(HandOff.editorCommand(environment: ["VISUAL": "code -w"], file: file, line: 12)
+            == ["/bin/sh", "-c", Self.editorScript("code -w"), "code -w", "/tmp/notes/plan.md"])
+        // By the command's base name, whatever folder it is in and whatever follows it.
+        for value in ["/opt/homebrew/bin/nvim", "emacsclient -t", "'/opt/My Tools/vi' -n", "\"/usr/bin/nano\""] {
+            let command = HandOff.editorCommand(environment: ["EDITOR": value], file: file, line: 3)
+            #expect(command?.dropFirst(4).first == "+3", "\(value)")
+        }
+        for name in ["vi", "vim", "nvim", "nano", "emacs", "emacsclient", "micro", "mg", "joe", "ne", "kak"] {
+            #expect(HandOff.editorCommand(environment: ["EDITOR": name], file: file, line: 7)?[4] == "+7", "\(name)")
+        }
+        // A name not on the list, even one that starts like one, gets no line.
+        for value in ["subl -w", "vimdiff", "/usr/local/bin/nanoo", "mate -w", "bbedit --wait"] {
+            #expect(HandOff.editorCommand(environment: ["EDITOR": value], file: file, line: 7)?.count == 5, "\(value)")
+        }
+    }
+
+    @Test("VISUAL comes before EDITOR, and an empty or blank one counts as unset")
+    func editorCommandPrefersVisual() {
+        let file = URL(fileURLWithPath: "/tmp/plan.md")
+        #expect(HandOff.editorCommand(environment: ["VISUAL": "nvim", "EDITOR": "nano"], file: file, line: 1)?[3] == "nvim")
+        #expect(HandOff.editorCommand(environment: ["VISUAL": "", "EDITOR": "nano"], file: file, line: 1)?[3] == "nano")
+        #expect(HandOff.editorCommand(environment: ["VISUAL": " \t", "EDITOR": "nano"], file: file, line: 1)?[3] == "nano")
+    }
+
+    @Test("With neither VISUAL nor EDITOR set there is no editor command")
+    func noEditorGivesNil() {
+        let file = URL(fileURLWithPath: "/tmp/plan.md")
+        #expect(HandOff.editorCommand(environment: [:], file: file, line: 1) == nil)
+        #expect(HandOff.editorCommand(environment: ["VISUAL": "", "EDITOR": "  "], file: file, line: 1) == nil)
+        #expect(HandOff.editorCommand(environment: ["PAGER": "less"], file: file, line: 1) == nil)
+    }
+
+    @Test("A file name with a leading dash, spaces, quotes or a newline stays one absolute argument, outside the script")
+    func editorCommandKeepsAwkwardNamesWhole() throws {
+        let folder = URL(fileURLWithPath: "/tmp/a folder", isDirectory: true)
+        for name in ["-rf.md", "--help", "it's \"quoted\".md", "two\nlines.md", "$(touch x).md", "-c; echo hi.md", "+3.md"] {
+            let file = URL(fileURLWithPath: name, relativeTo: folder)
+            let command = try #require(HandOff.editorCommand(environment: ["EDITOR": "vim"], file: file, line: 2))
+            #expect(command == ["/bin/sh", "-c", Self.editorScript("vim"), "vim", "+2", "/tmp/a folder/" + name], "\(name)")
+            #expect(HandOff.openInAppCommand(file: file).last == "/tmp/a folder/" + name)
+            #expect(HandOff.revealCommand(file: file).last == "/tmp/a folder/" + name)
+        }
+        // A relative file is made absolute, so even a bare leading dash can never read as an option.
+        let relative = URL(fileURLWithPath: "-x.md")
+        #expect(HandOff.editorCommand(environment: ["EDITOR": "vim"], file: relative, line: 1)?.last?.hasPrefix("/") == true)
+        // A line below 1 (an empty document) is sent as 1.
+        #expect(HandOff.editorCommand(environment: ["EDITOR": "vim"], file: folder, line: 0)?[4] == "+1")
+    }
+
+    /// Answers nil for its first `quietCalls` calls, then `signal`: a termination signal that
+    /// arrives once the child has started.
+    private final class ArrivingSignal {
+        var calls = 0
+        let quietCalls: Int, signal: Int32
+        init(after quietCalls: Int, _ signal: Int32) { (self.quietCalls, self.signal) = (quietCalls, signal) }
+        func next() -> Int32? {
+            calls += 1
+            return calls > quietCalls ? signal : nil
+        }
+    }
+
+    @Test("No child is started once a termination signal has arrived; otherwise it runs and is reaped with its status")
+    func childRunsOnlyWithoutAnArrivedTerminationSignal() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("mdpreview-handoff-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let marker = folder.appendingPathComponent("ran").path
+        let touch = ["/bin/sh", "-c", "touch \"$1\"", "sh", marker]
+        for signal in [SIGTERM, SIGHUP, SIGINT, SIGQUIT] {
+            #expect(HandOff.spawnAndWait(touch, streams: "/dev/null", passesOnTermination: true, arrivedSignal: { signal }) == -1)
+            #expect(HandOff.spawnAndWait(touch, streams: "/dev/null", passesOnTermination: false, arrivedSignal: { signal }) == -1)
+        }
+        #expect(!FileManager.default.fileExists(atPath: marker), "nothing should have run")
+        #expect(HandOff.spawnAndWait(touch, streams: "/dev/null", passesOnTermination: true, arrivedSignal: { nil }) == 0)
+        #expect(FileManager.default.fileExists(atPath: marker))
+        #expect(HandOff.spawnAndWait(["/bin/sh", "-c", "exit 3"], streams: "/dev/null", passesOnTermination: true,
+                                     arrivedSignal: { nil }) == 3)
+        #expect(HandOff.spawnAndWait(["/bin/sh", "-c", "kill -TERM $$"], streams: "/dev/null", passesOnTermination: true,
+                                     arrivedSignal: { nil }) == 128 + SIGTERM)
+        #expect(HandOff.spawnAndWait(["/no/such/program"], streams: "/dev/null", passesOnTermination: true,
+                                     arrivedSignal: { nil }) == -1)
+    }
+
+    @Test("A termination signal arriving while a child runs is passed on to that child only; open's children are left alone")
+    func terminationIsPassedOnToTheChildOnly() {
+        // `exec`: the shell becomes `sleep`, so the child is the process that sleeps.
+        let sleeper = ["/bin/sh", "-c", "exec sleep 30"]
+        let started = ContinuousClock.now
+        let arriving = ArrivingSignal(after: 1, SIGTERM)
+        #expect(HandOff.spawnAndWait(sleeper, streams: "/dev/null", passesOnTermination: true, arrivedSignal: arriving.next)
+            == 128 + SIGTERM)
+        #expect(ContinuousClock.now - started < .seconds(10), "the child should have been ended, not waited for")
+        // Without passing on, a short child is simply waited for.
+        let quick = ["/bin/sh", "-c", "sleep 0.2; exit 4"]
+        #expect(HandOff.spawnAndWait(quick, streams: "/dev/null", passesOnTermination: false,
+                                     arrivedSignal: ArrivingSignal(after: 1, SIGTERM).next) == 4)
+    }
+
+    @Test("Only an editor that could not be started, or ended 126 or 127 as sh does for a command it cannot run, is reported")
+    func editorNotices() {
+        #expect(Controller.editorNotice(status: 0) == nil)
+        #expect(Controller.editorNotice(status: 1) == nil)
+        #expect(Controller.editorNotice(status: 130) == nil)
+        #expect(Controller.editorNotice(status: -1) == "Could not start the editor")
+        #expect(Controller.editorNotice(status: 126) == "Editor ended with status 126 — check VISUAL or EDITOR")
+        #expect(Controller.editorNotice(status: 127) == "Editor ended with status 127 — check VISUAL or EDITOR")
+    }
+
+    @Test("The app is opened by its bundle identifier, and Finder reveals the file, both through /usr/bin/open")
+    func openCommands() {
+        let file = URL(fileURLWithPath: "/tmp/plan.md")
+        #expect(HandOff.appBundleID == "io.github.jaydenk.mdPreview")
+        #expect(HandOff.openInAppCommand(file: file) == ["/usr/bin/open", "-b", "io.github.jaydenk.mdPreview", "/tmp/plan.md"])
+        #expect(HandOff.revealCommand(file: file) == ["/usr/bin/open", "-R", "--", "/tmp/plan.md"])
+    }
+
     @Test(
-        "Colour follows NO_COLOR and TERM",
+        "Colour follows the flag, then NO_COLOR, then CLICOLOR_FORCE, then CLICOLOR, then the terminal",
         arguments: [
-            ([String: String](), true),
-            (["TERM": "xterm-256color"], true),
-            (["TERM": "dumb"], false),
-            (["TERM": "xterm-256color", "NO_COLOR": "1"], false),
-            (["TERM": "xterm-256color", "NO_COLOR": ""], true),
-        ])
-    func colourSupport(environment: [String: String], expected: Bool) {
-        #expect(Terminal.supportsColour(environment: environment) == expected)
+            // The terminal decides.
+            (ColourChoice.auto, [String: String](), true, true),
+            (.auto, [:], false, false),
+            (.auto, ["TERM": "xterm-256color"], true, true),
+            (.auto, ["TERM": "dumb"], true, false),
+            // NO_COLOR: an empty value counts as unset.
+            (.auto, ["TERM": "xterm-256color", "NO_COLOR": "1"], true, false),
+            (.auto, ["TERM": "xterm-256color", "NO_COLOR": ""], true, true),
+            // CLICOLOR_FORCE: set and not 0 forces colour, even off a terminal or with TERM=dumb.
+            (.auto, ["CLICOLOR_FORCE": "1"], false, true),
+            (.auto, ["CLICOLOR_FORCE": "1", "TERM": "dumb"], true, true),
+            (.auto, ["CLICOLOR_FORCE": "0"], false, false),
+            (.auto, ["CLICOLOR_FORCE": ""], false, false),
+            // NO_COLOR beats CLICOLOR_FORCE, which beats CLICOLOR.
+            (.auto, ["NO_COLOR": "1", "CLICOLOR_FORCE": "1"], true, false),
+            (.auto, ["CLICOLOR_FORCE": "1", "CLICOLOR": "0"], false, true),
+            // CLICOLOR=0 turns colour off; any other value leaves it to the terminal.
+            (.auto, ["CLICOLOR": "0"], true, false),
+            (.auto, ["CLICOLOR": "1"], true, true),
+            (.auto, ["CLICOLOR": "1"], false, false),
+            (.auto, ["CLICOLOR": ""], true, true),
+            // The command line beats every variable.
+            (.always, ["NO_COLOR": "1"], false, true),
+            (.always, ["TERM": "dumb", "CLICOLOR": "0"], false, true),
+            (.never, ["CLICOLOR_FORCE": "1"], true, false),
+            (.never, [:], true, false),
+        ] as [(ColourChoice, [String: String], Bool, Bool)])
+    func colourFollowsTheFlagThenNoColorThenClicolor(
+        choice: ColourChoice, environment: [String: String], outputIsTerminal: Bool, expected: Bool
+    ) {
+        #expect(ColourPolicy.usesColour(choice, environment: environment, outputIsTerminal: outputIsTerminal) == expected)
     }
 
     @Test(
@@ -326,6 +558,12 @@ struct TerminalTests {
     /// outside, it has not, so `kill %1` makes it restore from the background, where `tcsetattr`
     /// would raise SIGTTOU and stop it again unless the restore blocks that signal. With
     /// `stty tostop`, so would the restore's `write` of the leave sequences.
+    ///
+    /// The shell is not asked to exit afterwards; the helper kills it. Under load (about one case in
+    /// 50 here) bash 3.2 never reaped the job after `kill %1`: the viewer had exited and sat as
+    /// bash's zombie, bash still listed it as stopped and answered `exit` with "There are stopped
+    /// jobs.", and the wait for the shell timed out. That was taken for a viewer that stayed
+    /// stopped; the job's own end, checked below, is what this test is about.
     @Test(
         "After a stop and bg, the job stops again for the terminal and kill ends it",
         arguments: ["Ctrl-Z", "SIGSTOP", "SIGSTOP with tostop", "SIGSTOP with resize"])
@@ -335,8 +573,6 @@ struct TerminalTests {
         try pty.send("kill %1\r")
         try await pty.waitForProcessToEnd(job, timeout: timeout)
         #expect(pty.isInCanonicalEchoMode)
-        try pty.send("exit\r")
-        _ = try await pty.waitForExit(timeout: timeout)
     }
 
     @Test("After Ctrl-Z, bg and fg, the viewer redraws, reads keys and quits cleanly")
@@ -420,7 +656,12 @@ struct TerminalTests {
         try pty.send("fg\r")
         let redrawn = try await pty.waitForOutput(containing: "READY \(size)", afterOffset: foregroundAt, timeout: timeout)
         if let limit {
-            #expect(ContinuousClock.now - sentAt < limit, "READY should follow fg within \(limit)")
+            // Timed to when the reader got `READY`, not to when this task resumed: in a parallel run
+            // a task can resume seconds after its output arrived.
+            let start = redrawn.utf8.index(redrawn.startIndex, offsetBy: foregroundAt)
+            let ready = try #require(redrawn.range(of: "READY \(size)", range: start..<redrawn.endIndex))
+            let arrived = try #require(pty.arrivalTime(ofByteAt: redrawn.utf8.distance(from: redrawn.startIndex, to: ready.upperBound) - 1))
+            #expect(arrived - sentAt < limit, "READY should follow fg within \(limit)")
         }
         #expect(occursInOrder(
             [alternateScreenOn, "READY \(size)"], in: redrawn,
@@ -478,6 +719,8 @@ struct TerminalTests {
             ([String: String](), "COLOUR on"),
             (["TERM": "dumb"], "COLOUR off"),
             (["NO_COLOR": "1"], "COLOUR off"),
+            (["CLICOLOR": "0"], "COLOUR off"),
+            (["TERM": "dumb", "CLICOLOR_FORCE": "1"], "COLOUR on"),
         ])
     func colourReport(environment: [String: String], expected: String) async throws {
         let pty = try await startCheck(environment: environment)

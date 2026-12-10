@@ -573,8 +573,16 @@ details > :last-child {
     line-height: 1.4;
 }
 
-#mdp-notice:empty {
+#mdp-notice:not([data-text]) {
     display: none;
+}
+
+/* The app's own bars draw their words as generated content (page.js, showBarText), which WebKit's
+   find does not search: Find never lands on them. */
+#mdp-notice::before,
+#mdp-remote-images span::before,
+#mdp-remote-images button::before {
+    content: attr(data-text);
 }
 
 @media (prefers-reduced-motion: no-preference) {

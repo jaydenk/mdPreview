@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import MDPreviewApp
+import MDPreviewCore
 
 @Suite struct LinkTargetTests {
     let document = URL(fileURLWithPath: "/Users/u/docs/plan.md")
@@ -66,6 +66,13 @@ import Testing
         #expect(classify("jav\r\nascript:alert(1)") == .refused("javascript"))
         #expect(classify("  other.md ") == .markdownFile(URL(fileURLWithPath: "/Users/u/docs/other.md"), anchor: nil))
         #expect(classify(" \t ") == .refused(""))
+    }
+
+    @Test func relativeFileURLResolvesAgainstTheDocumentsFolder() {
+        #expect(classify("file:notes.md") == .markdownFile(URL(fileURLWithPath: "/Users/u/docs/notes.md"), anchor: nil))
+        #expect(classify("file:sub/run.command") == .otherFile(URL(fileURLWithPath: "/Users/u/docs/sub/run.command")))
+        #expect(LinkTarget.classify("file:notes.md", inFolder: URL(fileURLWithPath: "/work/", isDirectory: true))
+            == .markdownFile(URL(fileURLWithPath: "/work/notes.md"), anchor: nil))
     }
 
     @Test func fileURLWithARemoteHostIsRefused() {

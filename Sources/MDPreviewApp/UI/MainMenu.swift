@@ -10,18 +10,31 @@ import UniformTypeIdentifiers
 /// submenu by its identifier.
 ///
 /// Undo and Redo send the window controller's `undoTick:` and `redoTick:`, never `undo:` and
-/// `redo:`, which a focused web view would answer with its own undo. Find, zoom and scrolling use
-/// actions of the app's own for the same reason.
+/// `redo:`, which a focused web view would answer with its own undo. Find, zoom, scrolling, Back and
+/// Forward use actions of the app's own for the same reason.
 @MainActor enum MainMenu {
     static let windowMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.window")
     static let helpMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.help")
     static let servicesMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.services")
     static let themeMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.theme")
+    static let editMenu = NSUserInterfaceItemIdentifier("mdPreview.menu.edit")
 
-    static func build(themes: [Theme], selectedThemeID: String, editorName: String?) -> NSMenu {
+    /// What the system adds to Edit as launching finishes and is taken out again: Start Dictation
+    /// (`startDictation:`, an action no header declares, answered by `NSApplication`). Emoji & Symbols
+    /// (`orderFrontCharacterPalette:`) stays: the Find field takes typing, and a reader may want an
+    /// emoji or an accented letter there (the item also carries Control-Command-Space).
+    static let textInputActions: Set<Selector> = [Selector(("startDictation:"))]
+
+    /// `shareItem` is the document controller's Share item (`NSDocumentController.standardShareMenuItem()`),
+    /// placed in File; nil leaves File without one. `checksForUpdates` adds Check for Updates… after
+    /// About: the app built by Xcode has an updater (Sparkle); the package alone, as under `swift test`,
+    /// has none.
+    static func build(themes: [Theme], selectedThemeID: String, editorName: String?,
+                      shareItem: NSMenuItem? = nil, checksForUpdates: Bool = false) -> NSMenu
+    {
         let main = NSMenu(title: "Main Menu")
         for menu in [
-            applicationMenu(), fileMenu(editorName: editorName), editMenu(),
+            applicationMenu(checksForUpdates: checksForUpdates), fileMenu(editorName: editorName, shareItem: shareItem), editMenuItems(),
             viewMenu(themes: themes, selectedThemeID: selectedThemeID), goMenu(), windowMenuItems(), helpMenuItems(),
         ] {
             let item = NSMenuItem(title: menu.title, action: nil, keyEquivalent: "")
@@ -29,6 +42,28 @@ import UniformTypeIdentifiers
             main.addItem(item)
         }
         return main
+    }
+
+    /// Takes the text-input items (`textInputActions`) out of `menu` and its submenus, found by their
+    /// actions rather than titles, which follow the system language; then any separator they leave
+    /// at an end of a menu or beside another separator. Called once launching has finished, after
+    /// the system has added them. (The defaults key said to stop it adding Start Dictation,
+    /// `NSDisabledDictationMenuItem`, is undocumented, so it is not used.)
+    static func removeTextInputItems(from menu: NSMenu) {
+        for item in menu.items {
+            if let action = item.action, textInputActions.contains(action) {
+                menu.removeItem(item)
+            } else if let submenu = item.submenu {
+                removeTextInputItems(from: submenu)
+            }
+        }
+        var previousIsSeparator = true
+        for item in menu.items {
+            if item.isSeparatorItem && previousIsSeparator { menu.removeItem(item) } else {
+                previousIsSeparator = item.isSeparatorItem
+            }
+        }
+        if let last = menu.items.last, last.isSeparatorItem { menu.removeItem(last) }
     }
 
     /// The title of the File menu's editor item.
@@ -49,9 +84,13 @@ import UniformTypeIdentifiers
 
     // MARK: - Menus
 
-    private static func applicationMenu() -> NSMenu {
+    private static func applicationMenu(checksForUpdates: Bool) -> NSMenu {
         let menu = NSMenu(title: "mdPreview")
         menu.addItem(item("About mdPreview", #selector(NSApplication.orderFrontStandardAboutPanel(_:))))
+        // Where Sparkle's documentation and most Mac apps put it.
+        if checksForUpdates {
+            menu.addItem(item("Check for Updates…", #selector(AppDelegate.checkForUpdates(_:))))
+        }
         menu.addItem(item("Acknowledgements", #selector(AppDelegate.showAcknowledgements(_:))))
         menu.addItem(.separator())
         menu.addItem(item("Settings…", #selector(AppDelegate.showSettings(_:)), ","))
@@ -70,7 +109,7 @@ import UniformTypeIdentifiers
         return menu
     }
 
-    private static func fileMenu(editorName: String?) -> NSMenu {
+    private static func fileMenu(editorName: String?, shareItem: NSMenuItem?) -> NSMenu {
         let menu = NSMenu(title: "File")
         // No Open Recent here: on macOS 27 the document controller inserts its own after Open… while
         // the app finishes launching, and fills it each time it opens. It recognises an existing
@@ -80,8 +119,14 @@ import UniformTypeIdentifiers
         menu.addItem(item("Close", #selector(NSWindow.performClose(_:)), "w"))
         menu.addItem(.separator())
         menu.addItem(item("Reveal in Finder", #selector(DocumentWindowController.revealInFinder(_:)), "r", [.command, .shift]))
+        // Shown in Reveal in Finder's place while Option is held: an alternate item has the same key
+        // as the item before it with other modifiers, and directly follows it (`NSMenuItem.isAlternate`).
+        let copyPath = item("Copy Path", #selector(DocumentWindowController.copyPath(_:)), "r", [.command, .shift, .option])
+        copyPath.isAlternate = true
+        menu.addItem(copyPath)
         menu.addItem(item(editorTitle(editorName), #selector(DocumentWindowController.openInEditor(_:)), "e", [.command, .shift]))
         menu.addItem(.separator())
+        if let shareItem { menu.addItem(shareItem) }
         menu.addItem(item("Export as PDF…", #selector(DocumentWindowController.exportAsPDF(_:))))
         menu.addItem(.separator())
         menu.addItem(item("Page Setup…", #selector(NSDocument.runPageLayout(_:)), "p", [.command, .shift]))
@@ -89,8 +134,10 @@ import UniformTypeIdentifiers
         return menu
     }
 
-    private static func editMenu() -> NSMenu {
+    private static func editMenuItems() -> NSMenu {
+        // AppKit recognises the Edit menu by this title when it adds its own items to it.
         let menu = NSMenu(title: "Edit")
+        menu.identifier = editMenu
         menu.addItem(item("Undo Tick", #selector(DocumentWindowController.undoTick(_:)), "z"))
         menu.addItem(item("Redo Tick", #selector(DocumentWindowController.redoTick(_:)), "z", [.command, .shift]))
         menu.addItem(.separator())
@@ -105,14 +152,29 @@ import UniformTypeIdentifiers
         find.addItem(item("Find Next", #selector(DocumentWindowController.findNextMatch(_:)), "g"))
         find.addItem(item("Find Previous", #selector(DocumentWindowController.findPreviousMatch(_:)), "g", [.command, .shift]))
         find.addItem(item("Use Selection for Find", #selector(DocumentWindowController.useSelectionForFind(_:)), "e"))
+        // The standard action (`NSResponder.h`); the page's web view leaves it to the window.
+        find.addItem(item("Jump to Selection", #selector(NSResponder.centerSelectionInVisibleArea(_:)), "j"))
         let findItem = NSMenuItem(title: "Find", action: nil, keyEquivalent: "")
         findItem.submenu = find
         menu.addItem(findItem)
+        // The standard actions (`NSTextView.h`). The page's web view answers them, speaking its
+        // selection, or the whole page with nothing selected; the Find field's editor speaks its own.
+        let speech = NSMenu(title: "Speech")
+        speech.addItem(item("Start Speaking", #selector(NSTextView.startSpeaking(_:))))
+        speech.addItem(item("Stop Speaking", #selector(NSTextView.stopSpeaking(_:))))
+        let speechItem = NSMenuItem(title: "Speech", action: nil, keyEquivalent: "")
+        speechItem.submenu = speech
+        menu.addItem(speechItem)
         return menu
     }
 
     private static func viewMenu(themes: [Theme], selectedThemeID: String) -> NSMenu {
         let menu = NSMenu(title: "View")
+        // The window's own actions (`NSWindow.h`). AppKit retitles Show Toolbar to Show or Hide
+        // Toolbar in its own words, because the item starts with one of its titles; it gives
+        // Customise Toolbar… no title of its own, so the app's spelling stays.
+        menu.addItem(item("Show Toolbar", #selector(NSWindow.toggleToolbarShown(_:)), "t", [.command, .option]))
+        menu.addItem(item("Customise Toolbar…", #selector(NSWindow.runToolbarCustomizationPalette(_:))))
         menu.addItem(item("Show Sidebar", #selector(DocumentWindowController.toggleSidebar(_:)), "s", [.command, .control]))
         menu.addItem(.separator())
         let theme = NSMenu(title: "Theme")
@@ -141,6 +203,10 @@ import UniformTypeIdentifiers
         let up = String(UnicodeScalar(NSUpArrowFunctionKey)!)
         let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
         let menu = NSMenu(title: "Go")
+        // Titled and keyed as in Safari and Finder.
+        menu.addItem(item("Back", #selector(DocumentWindowController.goBackInDocument(_:)), "["))
+        menu.addItem(item("Forward", #selector(DocumentWindowController.goForwardInDocument(_:)), "]"))
+        menu.addItem(.separator())
         menu.addItem(item("Next Heading", #selector(DocumentWindowController.nextHeading(_:)), down, [.command, .option]))
         menu.addItem(item("Previous Heading", #selector(DocumentWindowController.previousHeading(_:)), up, [.command, .option]))
         menu.addItem(.separator())

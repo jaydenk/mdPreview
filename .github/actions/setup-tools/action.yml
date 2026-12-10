@@ -1,7 +1,7 @@
 name: Set up the build tools
 description: >-
-  Selects Xcode 27 and installs the pinned XcodeGen, checked against the SHA-256 GitHub publishes for it.
-  Shared by ci.yml and the release workflow so the two cannot drift. XcodeGen is installed under
+  Selects Xcode 27 and installs the pinned XcodeGen and fish, each checked against the SHA-256 GitHub publishes for it.
+  Shared by ci.yml and the release workflow so the two cannot drift. Both are installed under
   $RUNNER_TEMP, never in the checkout.
 runs:
   using: composite
@@ -26,3 +26,22 @@ runs:
         unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
         echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
         "$RUNNER_TEMP/xcodegen/bin/xcodegen" --version
+    # fish 4.9.3, for Scripts/test-release.sh's checks of the fish completion (fish -n and its answers), which fail
+    # rather than skip without it. Pinned as XcodeGen is: the release's own macOS asset (a Developer ID-signed app whose
+    # Resources/base/usr/local holds bin/fish and its share folder), checked against the digest GitHub publishes for it
+    # (gh api repos/fish-shell/fish-shell/releases/tags/4.9.3). Homebrew installs only its current fish, with no way to
+    # pin a version. Unpacked under $RUNNER_TEMP, never in the checkout.
+    - name: Install fish 4.9.3
+      shell: bash
+      run: |
+        set -euo pipefail
+        curl -fsSL -o "$RUNNER_TEMP/fish.app.zip" \
+          https://github.com/fish-shell/fish-shell/releases/download/4.9.3/fish-4.9.3.app.zip
+        echo "3619fa92d540ed0dff4816594429290550d21b92226e0523457e5f0242c5e9a8  $RUNNER_TEMP/fish.app.zip" \
+          | shasum -a 256 -c -
+        unzip -q "$RUNNER_TEMP/fish.app.zip" -d "$RUNNER_TEMP/fish"
+        bin="$RUNNER_TEMP/fish/fish-4.9.3.app/Contents/Resources/base/usr/local/bin"
+        echo "$bin" >> "$GITHUB_PATH"
+        version="$("$bin/fish" --version)"
+        echo "$version"
+        [[ "$version" == "fish, version 4.9.3" ]] || { echo "error: expected fish 4.9.3, got: $version" >&2; exit 1; }

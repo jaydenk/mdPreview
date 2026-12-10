@@ -22,20 +22,40 @@ private struct Scratch: ~Copyable {
     }
 }
 
-private func expectedPlain(_ markdown: String, contentWidth: Int) -> String {
-    let lines = snapshot(markdown, width: contentWidth).split(separator: "\n", omittingEmptySubsequences: false)
+/// The layout printed output uses without colour: struck-through text keeps its `~~` marks, and
+/// links are numbered.
+private func layOutPlain(_ markdown: String, width: Int, file: URL? = nil) -> LaidOutDocument {
+    let document = MarkdownParser.parse(Data(markdown.utf8))
+    let workingDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+    var options = LayoutOptions(width: width, marksStrikethrough: true, documentURL: file,
+                                workingDirectory: workingDirectory)
+    let destinations = LinkResolver.destinations(in: document, documentURL: file, workingDirectory: workingDirectory)
+    options.linkNumbers = LinkResolver.numbers(for: destinations)
+    return DocumentLayout.layOut(document, options: options)
+}
+
+private func expectedPlain(_ markdown: String, contentWidth: Int, file: URL? = nil) -> String {
+    let lines = layOutPlain(markdown, width: contentWidth, file: file).lines.map(\.content.plainText)
     let trimmed = lines.map { line -> String in
         var text = "  " + line
         while text.last == " " { text.removeLast() }
         return text
     }
-    return trimmed.joined(separator: "\n") + "\n"
+    let destinations = LinkResolver.destinations(
+        in: MarkdownParser.parse(Data(markdown.utf8)), documentURL: file,
+        workingDirectory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true))
+    let list = destinations.isEmpty ? "" : "\n" + PlainOutput.linkList(destinations)
+    return trimmed.joined(separator: "\n") + "\n" + list
 }
 
+/// Renders with an empty environment unless one is given, so the test runner's own `NO_COLOR`
+/// or `CLICOLOR_FORCE` cannot change the result.
 private func render(
-    _ input: Input, colour: ColourChoice = .auto, width: Int? = nil, standardInput: FileHandle = .nullDevice
+    _ input: Input, colour: ColourChoice = .auto, width: Int? = nil, standardInput: FileHandle = .nullDevice,
+    environment: [String: String] = [:]
 ) async -> (output: String, status: Int32, error: String?) {
-    await renderPlain(input: input, colour: colour, width: width, standardInput: standardInput)
+    await renderPlain(input: input, colour: colour, width: width, environment: environment,
+                      standardInput: standardInput)
 }
 
 @Suite("PlainOutput")
@@ -48,7 +68,7 @@ struct PlainOutputTests {
             let result = await render(.file(url))
             #expect(result.status == 0, "\(name)")
             #expect(result.error == nil, "\(name)")
-            #expect(result.output == expectedPlain(markdown, contentWidth: 78), "\(name)")
+            #expect(result.output == expectedPlain(markdown, contentWidth: 78, file: url), "\(name)")
         }
     }
 
@@ -57,9 +77,11 @@ struct PlainOutputTests {
         let markdown = try fixture("everything")
         let url = try scratch.file("a.md", Data(markdown.utf8))
         let result = await render(.file(url), width: 40)
-        #expect(result.output == expectedPlain(markdown, contentWidth: 38))
-        // Every line fits, except the table lines the layout flagged to scroll sideways.
-        let laid = layOut(markdown, width: 38)
+        #expect(result.output == expectedPlain(markdown, contentWidth: 38, file: url))
+        // Every line fits, link numbers included, except the table lines the layout flagged to
+        // scroll sideways.
+        #expect(result.output.contains("[1]"))
+        let laid = layOutPlain(markdown, width: 38, file: url)
         let lines = result.output.components(separatedBy: "\n")
         for (line, rendered) in zip(lines, laid.lines) where !rendered.scrollsSideways {
             #expect(line.displayWidth <= 40, "\(line)")
@@ -112,6 +134,29 @@ struct PlainOutputTests {
         }
     }
 
+    @Test func plainOutputKeepsStrikethroughMarks() async throws {
+        let scratch = try Scratch()
+        let url = try scratch.file("a.md", Data("~~gone~~\n".utf8))
+        let plain = await render(.file(url), colour: .never)
+        #expect(plain.output == "  ~~gone~~\n")
+        let coloured = await render(.file(url), colour: .always)
+        #expect(coloured.output == "  \u{1B}[9mgone\u{1B}[0m\n")
+    }
+
+    @Test func clicolorForceColoursPrintedOutputUnlessNoColorIsSet() async throws {
+        let scratch = try Scratch()
+        let url = try scratch.file("a.md", Data("# Title\n\n~~gone~~ [site](https://example.com)\n".utf8))
+        let forced = await render(.file(url), environment: ["CLICOLOR_FORCE": "1"])
+        #expect(forced.output.contains("\u{1B}[1mTitle"))
+        #expect(forced.output.contains("\u{1B}[9mgone"))
+        #expect(forced.output.contains("\u{1B}]8;;https://example.com"))
+        for environment in [["CLICOLOR_FORCE": "1", "NO_COLOR": "1"], ["CLICOLOR_FORCE": "0"], ["CLICOLOR": "1"]] {
+            let result = await render(.file(url), environment: environment)
+            #expect(!result.output.unicodeScalars.contains("\u{1B}"), "\(environment)")
+            #expect(result.output.contains("~~gone~~"), "\(environment)")
+        }
+    }
+
     @Test func aBlockWithAnUnknownLanguageIsPrintedPlain() async throws {
         let scratch = try Scratch()
         let url = try scratch.file("a.md", Data("```nonesuchlang\nlet x = 1\n```\n".utf8))
@@ -128,6 +173,20 @@ struct PlainOutputTests {
         #expect(result.status == 0)
         #expect(result.output == expectedPlain("# Hi", contentWidth: 78))
         #expect(result.output.contains("Hi"))
+    }
+
+    @Test func emptyStandardInputIsAUsageErrorOnlyWhenImplied() async throws {
+        let implied = await render(.impliedStandardInput, standardInput: FileHandle(forReadingAtPath: "/dev/null")!)
+        #expect(implied.status == 64)
+        #expect(implied.output.isEmpty)
+        #expect(implied.error == "mdpreview: no file given and standard input is empty\nTry 'mdpreview --help' for usage.")
+        let asked = await render(.standardInput, standardInput: FileHandle(forReadingAtPath: "/dev/null")!)
+        #expect(asked.status == 0)
+        #expect(asked.error == nil)
+        let pipe = Pipe()
+        pipe.fileHandleForWriting.write(Data("# Hi".utf8))
+        try pipe.fileHandleForWriting.close()
+        #expect(await render(.impliedStandardInput, standardInput: pipe.fileHandleForReading).status == 0)
     }
 
     @Test func standardInputOverTheLimitIsRefused() async throws {
@@ -154,7 +213,7 @@ struct PlainOutputTests {
         let scratch = try Scratch()
         let typed = scratch.directory.path + "/"
         let result = await renderPlain(input: .file(URL(fileURLWithPath: typed)), colour: .auto, width: nil,
-                                       standardInput: .nullDevice, typedPath: typed)
+                                       environment: [:], standardInput: .nullDevice, typedPath: typed)
         #expect(result.error == "mdpreview: not a file: \(typed)")
     }
 
@@ -314,7 +373,7 @@ struct PlainOutputTests {
         // (1) Nothing hostile enters the encoder: laid-out spans hold no control, and every link
         // destination is printable ASCII.
         let laidOut = DocumentLayout.layOut(MarkdownParser.parse(Data(markdown.utf8)),
-                                            options: LayoutOptions(width: 78))
+                                            options: LayoutOptions(width: 78, documentURL: url))
         var linkCount = 0
         for line in laidOut.lines {
             for span in line.content.spans {
@@ -349,6 +408,101 @@ struct PlainOutputTests {
             #expect(!opener.1.contains("evil.example"))
             #expect(opener.1.unicodeScalars.allSatisfy { (0x20...0x7E).contains($0.value) })
         }
+    }
+
+    // MARK: Links
+
+    @Test func plainOutputNumbersLinksAndListsThemOnce() async throws {
+        let scratch = try Scratch()
+        let url = try scratch.file("a.md", Data("[one](https://example.com/) and [two](https://example.com/)\n".utf8))
+        let result = await render(.file(url))
+        #expect(result.output == "  one[1] and two[1]\n\nLinks:\n  [1] https://example.com/\n")
+        #expect(result.output.hasSuffix("\nLinks:\n  [1] https://example.com/\n"))
+    }
+
+    /// The list is printed text, not an OSC 8 hyperlink, so the terminals' 2,000-byte hyperlink
+    /// limit does not apply: a longer web address is still numbered and listed in full (the
+    /// viewer gives it no hyperlink).
+    @Test func plainOutputListsAWebAddressLongerThanAHyperlinkMayBe() async throws {
+        let scratch = try Scratch()
+        let long = "https://example.com/" + String(repeating: "a", count: 2_100 - 20)
+        #expect(long.utf8.count == 2_100)
+        let url = try scratch.file("a.md", Data("[long](\(long)) and [mail](mailto:a@example.com?subject=Hi)\n".utf8))
+        let result = await render(.file(url))
+        #expect(result.output == "  long[1] and mail[2]\n\nLinks:\n  [1] \(long)\n  [2] mailto:a@example.com?subject=Hi\n")
+    }
+
+    @Test func plainOutputListsPathsAnchorsAndWebAddressesInDocumentOrder() async throws {
+        let scratch = try Scratch()
+        let markdown = "# Top\n\n[b](https://b.example/) ![pic](p.png) [top](#top) [b again](https://b.example/) "
+            + "[mail](mailto:a@example.com) [notes](notes.md) [same](./notes.md) [up](../x.md#Part%20Two)\n"
+        let url = try scratch.file("doc.md", Data(markdown.utf8))
+        let folder = url.deletingLastPathComponent().absoluteURL.standardizedFileURL.path
+        let parent = URL(fileURLWithPath: folder).deletingLastPathComponent().path
+        let result = await render(.file(url), width: 200)
+        #expect(result.output == """
+              Top
+              ═══
+
+              b[1] [image: pic][2] top[3] b again[1] mail[4] notes[5] same[5] up[6]
+
+            Links:
+              [1] https://b.example/
+              [2] \(folder)/p.png
+              [3] #top
+              [4] mailto:a@example.com
+              [5] \(folder)/notes.md
+              [6] \(parent)/x.md#Part Two
+
+            """)
+        #expect(!result.output.contains("file:"))
+    }
+
+    @Test func plainListShowsLocalFilesAsPaths() async throws {
+        let scratch = try Scratch()
+        let markdown = "[run](run.command) [app](Thing.app/x) ![photo](photo.png) [abs](file:///abs/notes.md)\n"
+        let url = try scratch.file("doc.md", Data(markdown.utf8))
+        let folder = url.deletingLastPathComponent().absoluteURL.standardizedFileURL.path
+        let result = await render(.file(url))
+        #expect(result.output == """
+              run[1] app[2] [image: photo][3] abs[4]
+
+            Links:
+              [1] \(folder)/run.command
+              [2] \(folder)/Thing.app/x
+              [3] \(folder)/photo.png
+              [4] /abs/notes.md
+
+            """)
+    }
+
+    @Test func colouredOutputWritesOnlyWebHyperlinks() async throws {
+        let scratch = try Scratch()
+        let url = try scratch.file("a.md", Data("[one](https://example.com/) [two](two.md) [three](#x)\n".utf8))
+        let result = await render(.file(url), colour: .always)
+        #expect(result.output.matches(of: /\x{1B}\]8;;https:\/\/example.com\/\x{1B}\\/).count == 1)
+        #expect(result.output.matches(of: /\x{1B}\]8;;[^\x{1B}]/).count == 1)
+        #expect(!result.output.contains("file:"))
+    }
+
+    @Test func colouredOutputWritesHyperlinksAndNoList() async throws {
+        let scratch = try Scratch()
+        let url = try scratch.file("a.md", Data("[one](https://example.com/)\n".utf8))
+        let result = await render(.file(url), colour: .always)
+        #expect(result.output.contains("\u{1B}]8;;https://example.com/\u{1B}\\"))
+        #expect(!result.output.contains("Links:"))
+        #expect(!result.output.contains("[1]"))
+    }
+
+    @Test func aDocumentWithoutLinksHasNoList() async throws {
+        let scratch = try Scratch()
+        let url = try scratch.file("a.md", Data("plain [refused](javascript:x)\n".utf8))
+        #expect(await render(.file(url)).output == "  plain refused\n")
+    }
+
+    @Test func plainLinkListNeutralisesControls() {
+        #expect(PlainOutput.linkList(["https://a/\u{1B}[31m\u{202E}\u{9B}x", "https://b/"])
+            == "Links:\n  [1] https://a/\u{FFFD}[31m\u{FFFD}\u{FFFD}x\n  [2] https://b/\n")
     }
 
     @Test func theEncoderExposesItsControlNeutraliser() {

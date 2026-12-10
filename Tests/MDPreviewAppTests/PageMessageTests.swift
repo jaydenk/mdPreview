@@ -31,8 +31,29 @@ import Testing
             == .scroll(position: SavedPosition(line: 1, offset: 0), heading: nil))
     }
 
+    /// Whether the page made the scroll itself (an app's move, a restore, a placement), or the reader
+    /// did: a boolean, and the reader's when it is missing.
+    @Test func scrollSaysWhetherThePageMadeIt() {
+        #expect(PageMessage(body: ["type": "scroll", "line": 4, "offset": 0, "heading": 1, "byPage": true])
+            == .scroll(position: SavedPosition(line: 4, offset: 0), heading: 1, byPage: true))
+        #expect(PageMessage(body: ["type": "scroll", "line": 4, "offset": 0, "byPage": false])
+            == .scroll(position: SavedPosition(line: 4, offset: 0), heading: nil, byPage: false))
+        #expect(PageMessage(body: ["type": "scroll", "line": 4, "offset": 0])
+            == .scroll(position: SavedPosition(line: 4, offset: 0), heading: nil, byPage: false))
+    }
+
     @Test func loadRemoteImagesDecodes() {
         #expect(PageMessage(body: ["type": "loadRemoteImages"]) == .loadRemoteImages)
+    }
+
+    /// The raw href of the link under the pointer (or focused), or null when there is none. Any
+    /// length is passed on: `LinkStatus` shows a fixed text for one over `LinkLimit.maximumLength`.
+    @Test func hoverMessageDecodes() {
+        #expect(PageMessage(body: ["type": "hover", "href": "x"]) == .hover("x"))
+        #expect(PageMessage(body: ["type": "hover", "href": NSNull()]) == .hover(nil))
+        #expect(PageMessage(body: ["type": "hover", "href": ""]) == .hover(""))
+        let long = String(repeating: "a", count: 5_000)
+        #expect(PageMessage(body: ["type": "hover", "href": long]) == .hover(long))
     }
 
     // MARK: Malformed bodies
@@ -72,6 +93,11 @@ import Testing
         // copy: missing or not a string.
         ["type": "copy"] as Any,
         ["type": "copy", "text": 5] as Any,
+        // hover: no href, or one that is neither a string nor null.
+        ["type": "hover"] as Any,
+        ["type": "hover", "href": 5] as Any,
+        ["type": "hover", "href": true] as Any,
+        ["type": "hover", "href": ["x"]] as Any,
         // scroll: missing or bad line, bad offset, bad heading.
         ["type": "scroll", "offset": 0] as Any,
         ["type": "scroll", "line": 1] as Any,
@@ -86,6 +112,8 @@ import Testing
         ["type": "scroll", "line": 1, "offset": 0, "heading": -1] as Any,
         ["type": "scroll", "line": 1, "offset": 0, "heading": 0.5] as Any,
         ["type": "scroll", "line": 1, "offset": 0, "heading": "2"] as Any,
+        ["type": "scroll", "line": 1, "offset": 0, "byPage": 1] as Any,
+        ["type": "scroll", "line": 1, "offset": 0, "byPage": "true"] as Any,
     ]}
 
     @Test func malformedBodyGivesNil() {

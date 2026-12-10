@@ -38,6 +38,9 @@ enum PseudoTerminalError: Error, CustomStringConvertible {
     case timedOut(String, output: String)
     case unsafeJob(String)
 
+    /// How much of the output a timeout reports: enough for several whole frames of the viewer.
+    private static let reportedOutputLength = 4000
+
     var description: String {
         switch self {
         case .executableMissing(let path):
@@ -47,7 +50,11 @@ enum PseudoTerminalError: Error, CustomStringConvertible {
         case .unsafeJob(let reason):
             "the announced job cannot be used: \(reason)"
         case .timedOut(let what, let output):
-            "timed out waiting for \(what); output so far: \(PseudoTerminal.visible(output))"
+            // What was awaited is said at both ends, and the output is cut to its end: on CI a failure whose
+            // line carried the whole output arrived without its start, so nothing said which wait had failed.
+            "timed out waiting for \(what); the end of the output so far: "
+                + "\(PseudoTerminal.visible(String(output.suffix(Self.reportedOutputLength)))) "
+                + "[timed out waiting for \(what)]"
         }
     }
 }
@@ -114,6 +121,8 @@ final class PseudoTerminal: @unchecked Sendable {
 
     // Confined to `outputQueue`.
     private var output: [UInt8] = []
+    /// For each read, the output's length after it and when it was made, oldest first.
+    private var arrivals: [(end: Int, at: ContinuousClock.Instant)] = []
     /// Set when the read source was suspended at end of file. Written only on `outputQueue`,
     /// while that queue's block holds this object; read in `deinit`, which runs only after every
     /// such block has let go of it.
@@ -146,12 +155,19 @@ final class PseudoTerminal: @unchecked Sendable {
     ///
     /// With `standardInput`, `mdpreview` reads that file as its standard input instead of the pty,
     /// as in `mdpreview - < file`; its output and the controlling terminal are still the pty.
+    ///
+    /// With `parent` (a program and its arguments), that program runs on the pty instead, given
+    /// the `mdpreview` command line as its last arguments, and is expected to run it as a child in
+    /// its own process group, as a script or `make` does without job control.
     init(
         arguments: [String], columns: Int, rows: Int, environment: [String: String] = [:],
-        underJobControlShell: Bool = false, inBackground: Bool = false, standardInput: URL? = nil
+        underJobControlShell: Bool = false, inBackground: Bool = false, standardInput: URL? = nil,
+        parent: [String]? = nil
     ) throws {
         precondition(!inBackground || underJobControlShell, "a background job needs the job-control shell")
         precondition(standardInput == nil || !underJobControlShell, "standard input is redirected only without the shell")
+        precondition(parent == nil || !underJobControlShell, "a parent runs only without the shell")
+        requireChildSlot()
         let executable = Self.executableURL.path
         guard FileManager.default.isExecutableFile(atPath: executable) else {
             throw PseudoTerminalError.executableMissing(executable)
@@ -191,7 +207,7 @@ final class PseudoTerminal: @unchecked Sendable {
             childEnvironment["HISTFILE"] = "/dev/null"  // Belt and braces: HOME is temporary too.
             command = ["/bin/bash", "--norc", "--noprofile", "--noediting", "-i"]
         } else {
-            command = [executable] + arguments
+            command = (parent ?? []) + [executable] + arguments
         }
         // `exec` applies the redirections in this (session-leading) shell, then replaces it. Opening
         // the pty for standard output is then what makes it the controlling terminal.
@@ -375,6 +391,17 @@ final class PseudoTerminal: @unchecked Sendable {
         attemptSignal(signal, to: id, asGroup: true) { Issue.record("\(Self.refusalCommentPrefix)\($0)") }
     }
 
+    /// Lets this helper signal process `id`, which a `parent` reported (as its child), if it is
+    /// safe and in the child's session. Returns whether it was accepted.
+    @discardableResult
+    func acceptSessionProcess(_ id: pid_t) -> Bool {
+        guard Self.unsafeIDRefusal(for: id) == nil, getsid(id) == processID else { return false }
+        processLock.lock()
+        signallable.insert(id)
+        processLock.unlock()
+        return true
+    }
+
     /// Records a job's process group, after checking it, so it may be signalled and is killed
     /// with everything else when this object is released.
     private func recordJob(_ group: pid_t) {
@@ -497,6 +524,13 @@ final class PseudoTerminal: @unchecked Sendable {
         return job
     }
 
+    /// When this helper read the output's byte at `offset` (in UTF-8 bytes) from the pty: the
+    /// moment the test process had it, however late the task waiting for it resumed. Nil if that
+    /// byte has not arrived.
+    func arrivalTime(ofByteAt offset: Int) -> ContinuousClock.Instant? {
+        outputQueue.sync { arrivals.first { $0.end > offset }?.at }
+    }
+
     /// Everything written to the pty so far.
     var outputSoFar: String {
         outputQueue.sync { String(decoding: output, as: UTF8.self) }
@@ -551,7 +585,7 @@ final class PseudoTerminal: @unchecked Sendable {
         while true {
             if let termination = reapIfEnded() { return termination }
             guard ContinuousClock.now < deadline else {
-                throw PseudoTerminalError.timedOut("process \(processID) to end", output: outputSoFar)
+                throw PseudoTerminalError.timedOut("the spawned process \(processID) to end", output: outputSoFar)
             }
             // waitpid has no timeout and kqueue cannot report a stop, so poll the state briefly.
             try await Task.sleep(for: .milliseconds(5))
@@ -596,6 +630,7 @@ final class PseudoTerminal: @unchecked Sendable {
     static func runWithoutTerminal(
         arguments: [String], environment: [String: String] = [:], timeout: Duration
     ) async throws -> (termination: Termination, standardError: String) {
+        requireChildSlot()
         let executable = executableURL.path
         guard FileManager.default.isExecutableFile(atPath: executable) else {
             throw PseudoTerminalError.executableMissing(executable)
@@ -657,6 +692,7 @@ final class PseudoTerminal: @unchecked Sendable {
             let count = read(primary, &buffer, buffer.count)
             if count > 0 {
                 output += buffer[..<count]
+                arrivals.append((output.count, ContinuousClock.now))
                 continue
             }
             if count < 0 && errno == EINTR { continue }

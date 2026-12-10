@@ -131,6 +131,49 @@ struct PositionStoreTests {
         }
     }
 
+    /// Saves a position for a new document, then rewrites the store by hand so its one entry
+    /// holds `sourceLine` and `focusIndex` as written (any JSON number text), and reads it back.
+    private func readBack(sourceLine: String, focusIndex: String, in directory: URL) throws -> SavedPosition? {
+        let file = directory.appending(path: "positions.json")
+        let store = PositionStore(fileURL: file)
+        let doc = try document("a.md", in: directory)
+        store.save(position(1), for: doc)
+        let key = try #require(
+            (try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+                .flatMap { $0["entries"] as? [String: Any] }?.keys.first)
+        let keyJSON = String(decoding: try JSONEncoder().encode(key), as: UTF8.self)
+        let text = """
+            {"version":1,"entries":{\(keyJSON):{"savedAt":1,"position":{"sourceLine":\(sourceLine),\
+            "focusKind":"task","focusIndex":\(focusIndex),"focusText":"- [ ] Apples"}}}}
+            """
+        try Data(text.utf8).write(to: file)
+        return store.position(for: doc)
+    }
+
+    @Test func extremeNumbersInThePositionsFileAreClamped() throws {
+        try withTemporaryDirectory { directory in
+            let saved = try #require(
+                try readBack(sourceLine: "9223372036854775807", focusIndex: "-9223372036854775808", in: directory))
+            #expect(saved.sourceLine == Int(Int32.max) && saved.focusIndex == 0)
+            #expect(saved.focusKind == "task" && saved.focusText == "- [ ] Apples")
+        }
+    }
+
+    @Test func numbersBelowTheRangeAreClampedUpAndAboveItDown() throws {
+        try withTemporaryDirectory { directory in
+            let saved = try #require(
+                try readBack(sourceLine: "-9223372036854775808", focusIndex: "9223372036854775807", in: directory))
+            #expect(saved.sourceLine == 1 && saved.focusIndex == Int(Int32.max))
+        }
+    }
+
+    @Test func clampingLeavesAnInRangePositionAndAMissingFocusIndexAlone() {
+        let inRange = SavedPosition(sourceLine: 42, focusKind: "heading", focusIndex: 3, focusText: "Install")
+        #expect(inRange.clamped() == inRange)
+        #expect(position(0).clamped() == position(1))
+        #expect(position(7).clamped().focusIndex == nil)
+    }
+
     @Test func theFileRecordsVersionOne() throws {
         try withTemporaryDirectory { directory in
             let file = directory.appending(path: "positions.json")

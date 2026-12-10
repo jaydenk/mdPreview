@@ -64,9 +64,17 @@ enum TableLayout {
     ///
     /// `rows` are the table's `tableRow` blocks. Rows with fewer cells than the table has
     /// columns are padded with empty cells. Header rows are bold and separated from the body by
-    /// a rule; a table with no body rows has no rule.
-    static func layOut(_ rows: [Block], alignments: [ColumnAlignment], available: Int) -> LaidOutTable {
-        let parsed = rows.compactMap(ParsedRow.init)
+    /// a rule; a table with no body rows has no rule. `options` is passed to the cells'
+    /// inline layout; its width is not used. The cells' links are appended to `links`, row by
+    /// row and cell by cell (see `InlineLayout.rows`).
+    static func layOut(
+        _ rows: [Block], alignments: [ColumnAlignment], available: Int, options: LayoutOptions,
+        links: inout [String]
+    ) -> LaidOutTable {
+        var parsed: [ParsedRow] = []
+        for row in rows {
+            if let row = ParsedRow(row, options: options, links: &links) { parsed.append(row) }
+        }
         let columnCount = max(alignments.count, parsed.map(\.cells.count).max() ?? 0)
         guard columnCount > 0, let first = parsed.first, let last = parsed.last else {
             return LaidOutTable(lines: [], scrollsSideways: false)
@@ -110,14 +118,15 @@ enum TableLayout {
         var line: Int
         var cells: [[[StyledCharacter]]]
 
-        init?(_ block: Block) {
+        init?(_ block: Block, options: LayoutOptions, links: inout [String]) {
             guard case .tableRow(let isHeader) = block.kind else { return nil }
             self.isHeader = isHeader
             line = block.line
             let style = isHeader ? Palette.tableHeader : .plain
-            cells = block.children.compactMap { cell in
-                guard case .tableCell(let content) = cell.kind else { return nil }
-                return InlineLayout.rows(content, style: style)
+            cells = []
+            for cell in block.children {
+                guard case .tableCell(let content) = cell.kind else { continue }
+                cells.append(InlineLayout.rows(content, style: style, options: options, links: &links))
             }
         }
     }

@@ -13,11 +13,16 @@ import Testing
     }
 
     private(set) var calls: [Call] = []
+    /// Whether opening a document fails.
+    var failsToOpen = false
 
     var opener: LinkOpener {
         LinkOpener(
             openURL: { [unowned self] in calls.append(.openURL($0)) },
-            openDocument: { [unowned self] in calls.append(.openDocument($0, $1)) },
+            openDocument: { [unowned self] url, anchor, failed in
+                calls.append(.openDocument(url, anchor))
+                if failsToOpen { failed() }
+            },
             reveal: { [unowned self] in calls.append(.reveal($0)) })
     }
 }
@@ -27,8 +32,20 @@ import Testing
 
     private func calls(for target: LinkTarget) -> [Calls.Call] {
         let calls = Calls()
-        calls.opener.open(target)
+        calls.opener.open(target) { Issue.record("no failure expected") }
         return calls.calls
+    }
+
+    /// A Markdown file that cannot be opened is reported to the caller, which shows a notice of
+    /// fixed words: the opener presents no alert (AppKit's would name the file the document chose).
+    @Test func aDocumentThatCannotBeOpenedIsReportedToTheCaller() {
+        let calls = Calls()
+        calls.failsToOpen = true
+        var failures = 0
+        let other = URL(fileURLWithPath: "/Users/u/docs/\u{202E}txt.exe missing.md")
+        calls.opener.open(.markdownFile(other, anchor: nil)) { failures += 1 }
+        #expect(calls.calls == [.openDocument(other, nil)])
+        #expect(failures == 1)
     }
 
     @Test func webLinksGoToOpenURL() throws {
@@ -152,7 +169,8 @@ extension LinkOpenerTests {
     func setChecked(task: Int, _ isChecked: Bool) {}
     func scroll(to position: SavedPosition) {}
     func scrollToHeading(_ index: Int) { headings.append(index) }
-    func setTheme(id: String) {}
+    func scrollToEdge(bottom: Bool) {}
+    func setTheme(id: String, revision: String) {}
     func showNotice(_ text: String) {}
     func setRemoteImageNotice(count: Int) {}
 }
@@ -176,7 +194,7 @@ extension LinkOpenerTests {
             positions: PositionStore(fileURL: folder.appending(path: "positions.json")),
             highlights: HighlightCache(highlighter: Highlighter()), undoManager: UndoManager(),
             environment: DocumentSession.Environment(
-                writeClipboard: { _ in }, open: { _ in }, isInsideAppBundle: { _ in insideAppBundle }))
+                writeClipboard: { _ in }, open: { _, _ in }, isInsideAppBundle: { _ in insideAppBundle }))
     }
 
     func cleanUp() {

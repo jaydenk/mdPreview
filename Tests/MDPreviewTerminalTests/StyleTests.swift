@@ -180,4 +180,24 @@ struct StyleTests {
         // The only ESC left is the encoder's own final reset.
         #expect(count("\u{1B}", in: output) == 1)
     }
+
+    // MARK: Palette
+
+    /// Bright black is the background colour on Solarized-style schemes, so nothing may use it;
+    /// what was bright black is dim, which follows the reader's own foreground colour.
+    @Test func paletteUsesNoBrightBlack() {
+        for style in Palette.allStyles {
+            #expect(style.foreground != .brightBlack, "\(style)")
+        }
+        let dim = Style(isDim: true)
+        #expect(Palette.rule == dim)
+        #expect(Palette.quoteBar == dim)
+        #expect(Palette.codeBar == dim)
+        #expect(Palette.listMarker == dim)
+        #expect(Palette.token(kind: "comment") == dim)
+        #expect(Palette.token(kind: "meta") == dim)
+        // `allStyles` reaches the token styles and every heading level too.
+        #expect(Palette.allStyles.contains(Palette.token(kind: "keyword")))
+        #expect(Palette.allStyles.contains(Palette.heading(level: 6)))
+    }
 }

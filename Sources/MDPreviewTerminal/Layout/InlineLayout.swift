@@ -19,11 +19,26 @@ enum InlineLayout {
     // MARK: Building rows
 
     /// The rows of an inline sequence: one per hard break, plus one. A soft break reads as a
-    /// space, as does any newline left in text.
+    /// space, as does any newline left in text. With `options.marksStrikethrough`, struck-through
+    /// text is also put between `~~` marks, drawn in the surrounding style. Links and images are
+    /// styled as links; only web and mail ones carry a hyperlink (`LinkResolver.hyperlinkAddress`).
+    /// With `options.linkNumbers`, each one whose `LinkResolver.listedText` is listed there is
+    /// followed by its number, `[n]`, also in the surrounding style.
+    ///
+    /// Each link's destination, as written, is appended to `links`, and its text is styled with
+    /// that index as its `linkOrdinal`, so links are numbered in the order they are laid out.
     ///
     /// The walk keeps its own stack of open inline sequences rather than recursing, so nesting as
     /// deep as the core allows cannot exhaust the thread's stack.
-    static func rows(_ inlines: [Inline], style: Style) -> [[StyledCharacter]] {
+    static func rows(_ inlines: [Inline], style: Style, options: LayoutOptions,
+                     links: inout [String]) -> [[StyledCharacter]] {
+        func marker(for destination: String) -> String? {
+            guard let numbers = options.linkNumbers,
+                  let listed = LinkResolver.listedText(destination, documentURL: options.documentURL,
+                                                       workingDirectory: options.workingDirectory),
+                  let number = numbers[listed] else { return nil }
+            return "[\(number)]"
+        }
         var rows: [[(text: String, style: Style)]] = [[]]
         func append(_ text: String, _ style: Style) {
             let cleaned = Sanitiser.clean(text).replacing("\n", with: " ")
@@ -53,15 +68,27 @@ enum InlineLayout {
             case .strong(let content):
                 open.append((content[...], style.adding(Palette.strong)))
             case .strikethrough(let content):
+                if options.marksStrikethrough {
+                    // The closing mark waits beneath the content, so it comes after it.
+                    append("~~", style)
+                    open.append(([Inline.text("~~")][...], style))
+                }
                 open.append((content[...], style.adding(Palette.strikethrough)))
             case .link(let destination, _, let content):
                 var linkStyle = style.adding(Palette.link)
-                linkStyle.link = Sanitiser.cleanLinkDestination(destination)
+                linkStyle.link = LinkResolver.hyperlinkAddress(destination)
+                linkStyle.linkOrdinal = links.count
+                links.append(destination)
+                if let marker = marker(for: destination) {
+                    // As with `~~`, the number waits beneath the content, so it comes after it.
+                    open.append(([Inline.text(marker)][...], style))
+                }
                 open.append((content[...], linkStyle))
             case .image(let source, _, let alt):
                 var imageStyle = style.adding(Palette.link)
-                imageStyle.link = Sanitiser.cleanLinkDestination(source)
+                imageStyle.link = LinkResolver.hyperlinkAddress(source)
                 append("[image: \(alt)]", imageStyle)
+                if let marker = marker(for: source) { append(marker, style) }
             }
         }
         return rows.map(characters)

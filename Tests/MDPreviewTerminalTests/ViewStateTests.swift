@@ -35,6 +35,13 @@ struct Viewer {
         return effects
     }
 
+    /// Types `/`, then `text`, then Enter.
+    mutating func search(_ text: String) {
+        press(.character("/"))
+        for character in text { press(.character(character)) }
+        press(.enter)
+    }
+
     func line(of stop: Stop) throws -> Int {
         try #require(layout.lineIndex(of: stop))
     }
@@ -362,11 +369,128 @@ struct ViewStateTests {
     @Test func enterJumpsToTheFirstMatchAtOrAfterTheTopIgnoringCase() {
         var viewer = Viewer(needlesMarkdown)
         viewer.state.top = 20
+        viewer.press(.character("/"), .character("n"), .character("e"), .character("e"), .character("d"),
+                     .character("l"), .character("e"), .enter)
+        #expect(viewer.state.mode == .reading)
+        #expect(viewer.state.searchText == "needle")
+        #expect(viewer.state.top == 50)
+    }
+
+    @Test func searchIsCaseInsensitiveUntilAnUppercaseLetter() {
+        #expect(!TextSearch.isCaseSensitive("needle 5."))
+        #expect(TextSearch.isCaseSensitive("Needle"))
+        #expect(TextSearch.isCaseSensitive("café É"))
+        #expect(TextSearch.contains("Needle 5.", "needle"))
+        #expect(!TextSearch.contains("needle", "Needle"))
+        #expect(TextSearch.ranges(of: "needle", in: "needle NEEDLE Needle").count == 3)
+        #expect(TextSearch.ranges(of: "Needle", in: "needle NEEDLE Needle").count == 1)
+
+        var viewer = Viewer(needlesMarkdown)
         viewer.press(.character("/"), .character("n"), .character("E"), .character("E"), .character("D"),
                      .character("L"), .character("E"), .enter)
-        #expect(viewer.state.mode == .reading)
-        #expect(viewer.state.searchText == "nEEDLE")
-        #expect(viewer.state.top == 50)
+        #expect(viewer.state.notice == "No matches")
+        #expect(viewer.state.top == 0)
+    }
+
+    @Test func enterShowsTheMatchPosition() {
+        var viewer = Viewer(needlesMarkdown)
+        #expect(viewer.state.matchStatus(in: viewer.layout) == nil)
+        viewer.press(.character("/"))
+        for character in "needle" { viewer.press(.character(character)) }
+        viewer.press(.enter)
+        #expect(viewer.state.currentMatch == 0)
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "1/3")
+        viewer.press(.character("n"))
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "2/3")
+        viewer.press(.character("N"))
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "1/3")
+        viewer.press(.character("N"))
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "3/3")
+        #expect(viewer.state.top == 90)
+
+        // A search with no matches leaves no count behind from the one before.
+        viewer.press(.character("/"), .character("x"), .character("y"), .enter)
+        #expect(viewer.state.currentMatch == nil)
+        #expect(viewer.state.matchStatus(in: viewer.layout) == nil)
+    }
+
+    @Test func nAndShiftNCountEveryMatchOnTheLastScreenWithoutMoving() {
+        // Needles on rendered lines 104, 110 and 116, all on the last full view (top 100).
+        let markdown = (0..<60).map { [52, 55, 58].contains($0) ? "Needle \($0)." : "Line \($0)." }
+            .joined(separator: "\n\n")
+        var viewer = Viewer(markdown)
+        viewer.search("needle")
+        #expect(viewer.state.top == viewer.maximumTop)
+        var statuses: [String?] = []
+        for _ in 0..<3 {
+            viewer.press(.character("n"))
+            statuses.append(viewer.state.matchStatus(in: viewer.layout))
+            #expect(viewer.state.top == viewer.maximumTop)
+        }
+        #expect(statuses == ["2/3", "3/3", "1/3"])
+        statuses = []
+        for _ in 0..<2 {
+            viewer.press(.character("N"))
+            statuses.append(viewer.state.matchStatus(in: viewer.layout))
+        }
+        #expect(statuses == ["3/3", "2/3"])
+        #expect(viewer.state.top == viewer.maximumTop)
+    }
+
+    @Test func scrollingWithAnActiveSearchDoesNotSearchAgain() {
+        var viewer = Viewer(needlesMarkdown)
+        viewer.search("needle")
+        let stored = viewer.state.matchingLines
+        #expect(stored == [10, 50, 90])
+        // Swap in lines with no needle, without a new layout being adopted: a rescan would find
+        // nothing, so a count that survives scrolling and drawing came from the stored lines.
+        let threads = needlesMarkdown.replacingOccurrences(of: "Needle", with: "Thread")
+        viewer.layout = Viewer.layOut(MarkdownParser.parse(Data(threads.utf8)), columns: 60)
+        viewer.press(.character("j"), .character("k"), .pageDown, .scrollDown, .character("d"), .character("g"))
+        #expect(viewer.state.matchingLines == stored)
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "1/3")
+        #expect(viewer.frame().last?.plainText.contains("1/3") == true)
+    }
+
+    @Test func nCountsTheMatchItMovesToPastOnesBelowTheLastFullView() {
+        let markdown = (0..<60).map { [5, 55].contains($0) ? "Needle \($0)." : "Line \($0)." }
+            .joined(separator: "\n\n")
+        var viewer = Viewer(markdown)
+        viewer.search("needle")
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "1/2")
+        viewer.press(.character("n"))
+        #expect(viewer.state.top == viewer.maximumTop)
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "2/2")
+        viewer.press(.character("n"))
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "1/2")
+    }
+
+    @Test func typingASearchDoesNotMoveTheViewOrTheCount() {
+        var viewer = Viewer(needlesMarkdown)
+        viewer.search("line")
+        let top = viewer.state.top
+        viewer.press(.character("/"))
+        for character in "Needle" { viewer.press(.character(character)) }
+        #expect(viewer.state.top == top)
+        #expect(viewer.state.activeSearchText == "Needle")
+        #expect(viewer.state.searchText == "line")
+        #expect(viewer.state.currentMatch == 0)
+        viewer.press(.escape)
+        #expect(viewer.state.activeSearchText == "line")
+    }
+
+    @Test func adoptingANewLayoutKeepsTheMatchCountInRange() {
+        var viewer = Viewer(needlesMarkdown)
+        viewer.search("needle")
+        viewer.press(.character("N"))
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "3/3")
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        // The third needle is gone from the new version.
+        viewer.document = MarkdownParser.parse(Data((0..<60).map { [5, 25].contains($0) ? "Needle \($0)." : "Line \($0)." }
+            .joined(separator: "\n\n").utf8))
+        viewer.layout = Viewer.layOut(viewer.document, columns: 60)
+        viewer.state.adopt(layout: viewer.layout, document: viewer.document, keeping: anchor, previousFocus: nil)
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "2/2")
     }
 
     @Test func enterWrapsToTheFirstMatchWhenNoneFollow() {
@@ -380,16 +504,20 @@ struct ViewStateTests {
         var viewer = Viewer("Line.\n\nCafé au lait.")
         viewer.press(.character("/"), .character("c"), .character("a"), .character("f"), .character("e"), .enter)
         #expect(viewer.state.notice == "No matches")
-        viewer.press(.character("/"), .character("C"), .character("A"), .character("F"), .character("É"), .enter)
+        // Lower case, so case is ignored, and the accent must match.
+        viewer.press(.character("/"), .character("c"), .character("a"), .character("f"), .character("é"), .enter)
         #expect(viewer.state.notice == nil)
-        #expect(viewer.state.searchText == "CAFÉ")
+        #expect(viewer.state.searchText == "café")
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "1/1")
     }
 
     @Test func enterWithEmptyTextClearsTheSearch() {
         var viewer = Viewer(needlesMarkdown)
-        viewer.state.searchText = "needle"
+        viewer.search("needle")
+        #expect(viewer.state.currentMatch == 0)
         viewer.press(.character("/"), .enter)
         #expect(viewer.state.searchText == nil)
+        #expect(viewer.state.currentMatch == nil)
         #expect(viewer.state.mode == .reading)
     }
 
@@ -505,6 +633,114 @@ struct ViewStateTests {
         viewer.press(.character("o"))
         #expect(viewer.state.mode == .reading)
         #expect(viewer.state.notice == "No headings")
+    }
+
+    // MARK: Help, half pages, repaint and Escape
+
+    @Test func questionMarkOpensHelpAndEscapeClosesIt() {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.press(.character("?"))
+        #expect(viewer.state.mode == .help(firstRow: 0))
+        viewer.press(.escape)
+        #expect(viewer.state.mode == .reading)
+    }
+
+    @Test func questionMarkOrQClosesHelpWithoutQuitting() {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.press(.character("?"), .character("?"))
+        #expect(viewer.state.mode == .reading)
+        viewer.press(.character("?"))
+        #expect(viewer.press(.character("q")) == [])
+        #expect(viewer.state.mode == .reading)
+    }
+
+    @Test func helpScrollsClampedAndLeavesTheDocumentStill() {
+        // 60 × 20: the box shows 16 of the entries.
+        var viewer = Viewer(sectionsMarkdown)
+        let last = KeyHelp.entries.count - KeyHelp.shownCount(rows: 20)
+        #expect(last > 0)
+        viewer.press(.character("?"), .up, .character("k"))
+        #expect(viewer.state.mode == .help(firstRow: 0))
+        viewer.press(.down, .character("j"))
+        #expect(viewer.state.mode == .help(firstRow: min(2, last)))
+        for _ in 0..<KeyHelp.entries.count { viewer.press(.down) }
+        #expect(viewer.state.mode == .help(firstRow: last))
+        viewer.press(.up)
+        #expect(viewer.state.mode == .help(firstRow: last - 1))
+        // Keys that mean something in reading do nothing here.
+        viewer.press(.character("G"), .tab, .character("/"))
+        #expect(viewer.state.mode == .help(firstRow: last - 1))
+        #expect(viewer.state.top == 0)
+        #expect(viewer.state.focus == nil)
+    }
+
+    @Test func wheelScrollsTheHelpBoxNotTheDocument() {
+        // 60 × 20: the box shows 16 of the entries; a notch moves it by the wheel's step, clamped.
+        var viewer = Viewer(sectionsMarkdown)
+        let last = KeyHelp.lastFirstRow(rows: 20)
+        #expect(last > 0)
+        viewer.press(.character("?"), .scrollDown)
+        #expect(viewer.state.mode == .help(firstRow: min(ViewState.wheelStep, last)))
+        for _ in 0..<KeyHelp.entries.count { viewer.press(.scrollDown) }
+        #expect(viewer.state.mode == .help(firstRow: last))
+        viewer.press(.scrollUp)
+        #expect(viewer.state.mode == .help(firstRow: max(last - ViewState.wheelStep, 0)))
+        for _ in 0..<KeyHelp.entries.count { viewer.press(.scrollUp) }
+        #expect(viewer.state.mode == .help(firstRow: 0))
+        #expect(viewer.state.top == 0)
+    }
+
+    @Test func adoptKeepsHelpOpenWithinTheNewSize() {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.state.mode = .help(firstRow: KeyHelp.entries.count)
+        viewer.state.size = TerminalSize(columns: 60, rows: 10)
+        viewer.state.adopt(layout: viewer.layout, document: viewer.document,
+                           keeping: viewer.state.anchor(in: viewer.layout), previousFocus: nil)
+        #expect(viewer.state.mode == .help(firstRow: KeyHelp.entries.count - KeyHelp.shownCount(rows: 10)))
+    }
+
+    @Test func dAndUMoveHalfAViewport() {
+        // 60 × 20: viewport 19, half 9.
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.press(.character("d"))
+        #expect(viewer.state.top == 9)
+        viewer.press(.character("d"))
+        #expect(viewer.state.top == 18)
+        viewer.press(.character("u"))
+        #expect(viewer.state.top == 9)
+        viewer.press(.character("u"), .character("u"))
+        #expect(viewer.state.top == 0)
+        for _ in 0..<40 { viewer.press(.character("d")) }
+        #expect(viewer.state.top == viewer.maximumTop)
+    }
+
+    @Test func controlLAsksForARepaint() {
+        var viewer = Viewer(sectionsMarkdown)
+        #expect(viewer.press(.control("l")) == [.repaint])
+        #expect(viewer.state.mode == .reading)
+        viewer.press(.character("?"))
+        #expect(viewer.press(.control("l")) == [.repaint])
+        #expect(viewer.state.mode == .help(firstRow: 0))
+    }
+
+    @Test func escapeClearsTheSearchHighlight() {
+        var viewer = Viewer(needlesMarkdown)
+        viewer.press(.character("/"))
+        for character in "Needle" { viewer.press(.character(character)) }
+        viewer.press(.enter, .character("n"))
+        #expect(viewer.state.searchText == "Needle")
+        #expect(viewer.state.matchStatus(in: viewer.layout) == "2/3")
+        let top = viewer.state.top
+        viewer.press(.escape)
+        #expect(viewer.state.searchText == nil)
+        #expect(viewer.state.currentMatch == nil)
+        #expect(viewer.state.matchingLines.isEmpty)
+        #expect(viewer.state.matchStatus(in: viewer.layout) == nil)
+        #expect(viewer.state.mode == .reading)
+        #expect(viewer.state.top == top)
+        // With no search, n finds nothing to count.
+        viewer.press(.character("n"))
+        #expect(viewer.state.currentMatch == nil)
     }
 
     // MARK: Copying code
@@ -672,7 +908,7 @@ struct ViewStateTests {
         #expect(viewer.press(.character("q")) == [.quit])
         #expect(viewer.press(.control("c")) == [.quit])
         #expect(viewer.press(.control("z")) == [.suspend])
-        #expect(viewer.press(.control("l")) == [])
+        #expect(viewer.press(.control("l")) == [.repaint])
     }
 
     @Test func anyKeyClearsANotice() {
@@ -683,6 +919,58 @@ struct ViewStateTests {
         viewer.state.notice = "No headings"
         viewer.press(.control("l"))
         #expect(viewer.state.notice == nil)
+    }
+
+    // MARK: Handing off to the editor, the app and Finder
+
+    @Test func eAEditsTheFocusedStopsLine() {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.press(.tab, .tab)
+        #expect(viewer.state.focus == .task(0))
+        #expect(viewer.press(.character("e")) == [.edit(sourceLine: viewer.document.tasks[0].line)])
+        viewer.press(.character("]"))
+        #expect(viewer.state.focus == .heading(1))
+        #expect(viewer.press(.character("e")) == [.edit(sourceLine: viewer.document.headings[1].line)])
+        // The view is left where it is.
+        let top = viewer.state.top
+        viewer.press(.character("e"))
+        #expect(viewer.state.top == top && viewer.state.mode == .reading)
+    }
+
+    @Test func eWithoutAFocusEditsTheTopLine() {
+        var viewer = Viewer(sectionsMarkdown)
+        #expect(viewer.press(.character("e")) == [.edit(sourceLine: 1)])
+        viewer.press(.character("d"))
+        let topSourceLine = viewer.layout.lines[viewer.state.top].sourceLine
+        #expect(topSourceLine > 1)
+        #expect(viewer.press(.character("e")) == [.edit(sourceLine: topSourceLine)])
+        // An empty document has no lines: the editor opens at line 1.
+        var empty = Viewer("")
+        #expect(empty.press(.character("e")) == [.edit(sourceLine: 1)])
+    }
+
+    @Test func capitalAOpensInApp() {
+        var viewer = Viewer(sectionsMarkdown)
+        #expect(viewer.press(.character("A")) == [.openInApp])
+        // Lower case does nothing.
+        #expect(viewer.press(.character("a")) == [])
+    }
+
+    @Test func capitalFReveals() {
+        var viewer = Viewer(sectionsMarkdown)
+        #expect(viewer.press(.character("F")) == [.revealInFinder])
+        #expect(viewer.press(.character("f")) == [])
+    }
+
+    @Test func handOffKeysTypeIntoASearchAndDoNothingInOverlays() {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.press(.character("/"))
+        #expect(viewer.press(.character("e"), .character("A"), .character("F")) == [])
+        #expect(viewer.state.mode == .search(text: "eAF"))
+        viewer.press(.escape, .character("?"))
+        #expect(viewer.press(.character("e"), .character("A"), .character("F")) == [])
+        viewer.press(.escape, .character("o"))
+        #expect(viewer.press(.character("e"), .character("A"), .character("F")) == [])
     }
 
     // MARK: Adopting a new layout
@@ -810,6 +1098,77 @@ struct ViewStateTests {
                            previousFocus: (stop: .task(2), text: "- [ ] three"))
         #expect(viewer.state.focus == .task(2))
         #expect(try new.line(of: .task(2)) - viewer.state.top == 7)
+    }
+
+    private static let threeParagraphsAbove = "Inserted one.\n\nInserted two.\n\nInserted three.\n\n"
+
+    @Test func linesInsertedAboveWithNothingFocusedKeepTheTopLineText() throws {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.state.top = try #require(viewer.layout.lines.firstIndex { $0.content.plainText == "Filler 20." })
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        #expect(anchor.topText == "Filler 20.")
+        let new = Viewer(Self.threeParagraphsAbove + sectionsMarkdown)
+        viewer.state.adopt(layout: new.layout, document: new.document, keeping: anchor, previousFocus: nil)
+        #expect(viewer.state.focus == nil)
+        #expect(new.layout.lines[viewer.state.top].content.plainText == "Filler 20.")
+    }
+
+    @Test func linesRemovedAboveWithNothingFocusedKeepTheTopLineText() throws {
+        let original = Self.threeParagraphsAbove + sectionsMarkdown
+        var viewer = Viewer(original)
+        viewer.state.top = try #require(viewer.layout.lines.firstIndex { $0.content.plainText == "Filler 20." })
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        let new = Viewer(sectionsMarkdown)
+        viewer.state.adopt(layout: new.layout, document: new.document, keeping: anchor, previousFocus: nil)
+        #expect(new.layout.lines[viewer.state.top].content.plainText == "Filler 20.")
+    }
+
+    @Test func aTopLineTextMovedFurtherThanOneViewportFallsBackToTheSourceLine() throws {
+        var viewer = Viewer(sectionsMarkdown)
+        viewer.state.top = try #require(viewer.layout.lines.firstIndex { $0.content.plainText == "Filler 20." })
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        // Twenty paragraphs are forty rendered lines, more than the 19-row viewport.
+        let new = Viewer((1...20).map { "Inserted \($0)." }.joined(separator: "\n\n") + "\n\n" + sectionsMarkdown)
+        viewer.state.adopt(layout: new.layout, document: new.document, keeping: anchor, previousFocus: nil)
+        #expect(viewer.state.top == new.layout.firstLineIndex(atOrAfterSourceLine: anchor.sourceLine))
+        #expect(new.layout.lines[viewer.state.top].content.plainText != "Filler 20.")
+    }
+
+    @Test func aWidthChangeIgnoresARepeatedTopLineTextAndKeepsTheSourceLineRule() throws {
+        // At 60 columns the paragraph's second line is "Repeated.", which is also the next
+        // paragraph. At 30 columns the paragraph wraps differently, so only the source line counts.
+        let paragraph = Array(repeating: "word", count: 11).joined(separator: " ") + " Repeated."
+        var viewer = Viewer(filler(1...3) + "\n\n" + paragraph + "\n\nRepeated.\n\n" + filler(4...30))
+        let first = try #require(viewer.layout.lines.firstIndex { $0.content.plainText.hasPrefix("word") })
+        try #require(viewer.layout.lines[first + 1].content.plainText == "Repeated.")
+        viewer.state.top = first + 1
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        let narrow = Viewer.layOut(viewer.document, columns: 30)
+        let expected = narrow.firstLineIndex(atOrAfterSourceLine: anchor.sourceLine) + 1
+        try #require(narrow.lines[expected].content.plainText != "Repeated.")
+        viewer.state.size = TerminalSize(columns: 30, rows: 20)
+        viewer.state.adopt(layout: narrow, document: viewer.document, keeping: anchor, previousFocus: nil)
+        #expect(viewer.state.top == expected)
+    }
+
+    @Test func aBlankTopLineWithLinesInsertedAboveKeepsTheSourceLineRule() throws {
+        var viewer = Viewer(sectionsMarkdown)
+        let filler19 = try #require(viewer.layout.lines.firstIndex { $0.content.plainText == "Filler 19." })
+        try #require(viewer.layout.lines[filler19 + 1].content.plainText.isEmpty)
+        viewer.state.top = filler19 + 1
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        #expect(anchor.topText == "")
+        // One paragraph of two source lines: everything below moves down three source lines.
+        let new = Viewer("Inserted one.\nInserted two.\n\n" + sectionsMarkdown)
+        let first = new.layout.firstLineIndex(atOrAfterSourceLine: anchor.sourceLine)
+        var expected = first
+        if new.layout.lines[first].sourceLine == anchor.sourceLine {
+            let run = new.layout.lines[first...].prefix { $0.sourceLine == anchor.sourceLine }.count
+            expected = first + min(anchor.offset, run - 1)
+        }
+        try #require(!new.layout.lines[expected].content.plainText.isEmpty)
+        viewer.state.adopt(layout: new.layout, document: new.document, keeping: anchor, previousFocus: nil)
+        #expect(viewer.state.top == expected)
     }
 
     @Test func adoptPositionsBySourceLineWhenTheFocusedTaskWasRemoved() throws {
@@ -981,6 +1340,246 @@ struct ViewStateTests {
         #expect(viewer.state.anchor(in: viewer.layout) == Self.unpositioned)
     }
 
+    // MARK: Links
+
+    /// Two links near the top, one far below them, and the heading that one points at.
+    private static let linksMarkdown = """
+        # Links
+
+        See [the notes](file:///tmp/plan/notes.md) and [the site](https://example.com/).
+
+        \(filler(1...30))
+
+        ## Far
+
+        A [jump](#links) back up.
+        """
+
+    private static func linkLine(_ text: String, in viewer: Viewer) throws -> Int {
+        try #require(viewer.layout.lines.firstIndex { $0.content.plainText.contains(text) })
+    }
+
+    @Test func theLayoutListsEveryLinkInDocumentOrderWithItsFirstLine() throws {
+        let viewer = Viewer(Self.linksMarkdown)
+        let see = try Self.linkLine("the notes", in: viewer)
+        let far = try Self.linkLine("jump", in: viewer)
+        #expect(viewer.layout.links == [
+            LaidOutLink(destination: "file:///tmp/plan/notes.md", line: see),
+            LaidOutLink(destination: "https://example.com/", line: see),
+            LaidOutLink(destination: "#links", line: far),
+        ])
+        let ordinals = viewer.layout.lines[see].content.spans.compactMap(\.style.linkOrdinal)
+        #expect(Set(ordinals) == [0, 1])
+    }
+
+    @Test func linksInATableAreCountedInReadingOrder() {
+        let viewer = Viewer("| A | B |\n|---|---|\n| [one](1.md) | [two](2.md) |\n| [three](3.md) | x |\n")
+        #expect(viewer.layout.links.map(\.destination) == ["1.md", "2.md", "3.md"])
+        #expect(viewer.layout.links.allSatisfy { $0.line != nil })
+    }
+
+    @Test func lFocusesTheNextLinkAndScrollsItIn() throws {
+        var viewer = Viewer(Self.linksMarkdown)
+        let see = try Self.linkLine("the notes", in: viewer)
+        let far = try Self.linkLine("jump", in: viewer)
+        #expect(viewer.press(.character("l")) == [])
+        #expect(viewer.state.linkFocus == LinkFocus(line: see, ordinal: 0, destination: "file:///tmp/plan/notes.md"))
+        #expect(viewer.state.top == 0)
+        viewer.press(.character("l"))
+        #expect(viewer.state.linkFocus == LinkFocus(line: see, ordinal: 1, destination: "https://example.com/"))
+        viewer.press(.character("l"))
+        #expect(viewer.state.linkFocus == LinkFocus(line: far, ordinal: 2, destination: "#links"))
+        #expect(viewer.state.top == min(far - ViewState.focusRow, viewer.maximumTop))
+        // At the last link, as Tab at the last stop: it stays.
+        viewer.press(.character("l"))
+        #expect(viewer.state.linkFocus?.ordinal == 2)
+    }
+
+    @Test func capitalLWalksBackFromTheLastLink() throws {
+        var viewer = Viewer(Self.linksMarkdown)
+        viewer.press(.character("L"))
+        #expect(viewer.state.linkFocus?.ordinal == 2)
+        viewer.press(.character("L"))
+        #expect(viewer.state.linkFocus?.ordinal == 1)
+        #expect(viewer.state.top == max(try Self.linkLine("the notes", in: viewer) - ViewState.focusRow, 0))
+        viewer.press(.character("L"), .character("L"))
+        #expect(viewer.state.linkFocus?.ordinal == 0)
+    }
+
+    @Test func lWithNoLinksSaysSo() {
+        var viewer = Viewer(sectionsMarkdown)
+        #expect(viewer.press(.character("l")) == [])
+        #expect(viewer.state.linkFocus == nil)
+        #expect(viewer.state.notice == "No links")
+    }
+
+    @Test func enterOnAFocusedLinkFollowsIt() {
+        var viewer = Viewer(Self.linksMarkdown)
+        viewer.press(.character("l"))
+        #expect(viewer.press(.enter) == [.followLink("file:///tmp/plan/notes.md")])
+        viewer.press(.character("l"))
+        #expect(viewer.press(.character(" ")) == [.followLink("https://example.com/")])
+        // Following leaves the focus where it was, for when the reader comes back.
+        #expect(viewer.state.linkFocus?.ordinal == 1)
+    }
+
+    @Test func enterOnAFocusedLinkScrolledAwayBringsItBackFirst() throws {
+        var viewer = Viewer(Self.linksMarkdown)
+        viewer.press(.character("l"), .character("G"))
+        #expect(viewer.state.top > 0)
+        #expect(viewer.press(.enter) == [])
+        #expect(viewer.state.visibleLines(in: viewer.layout).contains(try Self.linkLine("the notes", in: viewer)))
+        #expect(viewer.press(.enter) == [.followLink("file:///tmp/plan/notes.md")])
+    }
+
+    /// A task whose text is a link: Tab can focus the task and `l` the link on the same line.
+    private static let taskWithLink = "# Plan\n\n- [ ] Read [the notes](notes.md)\n"
+
+    @Test func lClearsTheStopFocusSoEnterFollowsTheLink() {
+        var viewer = Viewer(Self.taskWithLink)
+        viewer.press(.tab, .tab)
+        #expect(viewer.state.focus == .task(0))
+        viewer.press(.character("l"))
+        #expect(viewer.state.focus == nil)
+        #expect(viewer.state.linkFocus?.destination == "notes.md")
+        #expect(viewer.press(.enter) == [.followLink("notes.md")])
+    }
+
+    @Test func tabClearsLinkFocusSoEnterTicks() {
+        var viewer = Viewer(Self.taskWithLink)
+        viewer.press(.character("l"), .tab)
+        #expect(viewer.state.linkFocus == nil)
+        #expect(viewer.state.focus == .heading(0))
+        viewer.press(.tab)
+        #expect(viewer.press(.enter) == [.toggle(taskIndex: 0)])
+    }
+
+    @Test(arguments: [Key.backTab, .character("]"), .character("["), .escape])
+    func otherKeysClearLinkFocus(key: Key) {
+        var viewer = Viewer(Self.taskWithLink)
+        viewer.press(.character("l"))
+        #expect(viewer.state.linkFocus != nil)
+        viewer.press(key)
+        #expect(viewer.state.linkFocus == nil)
+    }
+
+    @Test func clickingAStopClearsLinkFocus() throws {
+        var viewer = Viewer(Self.taskWithLink)
+        viewer.press(.character("l"))
+        let row = try viewer.line(of: .task(0)) - viewer.state.top
+        // On the task's text, past its mark: focuses it without ticking.
+        #expect(viewer.press(.mouseDown(column: 20, row: row)) == [])
+        #expect(viewer.state.focus == .task(0))
+        #expect(viewer.state.linkFocus == nil)
+    }
+
+    @Test func choosingAHeadingInTheOutlineClearsLinkFocus() {
+        var viewer = Viewer(Self.linksMarkdown)
+        viewer.press(.character("l"), .character("o"), .down, .enter)
+        #expect(viewer.state.focus == .heading(1))
+        #expect(viewer.state.linkFocus == nil)
+    }
+
+    @Test func backspaceGoesBack() {
+        var viewer = Viewer(Self.linksMarkdown)
+        #expect(viewer.press(.backspace) == [.goBack])
+    }
+
+    @Test func showingAHeadingByItsAnchorFocusesIt() throws {
+        var viewer = Viewer(Self.linksMarkdown)
+        viewer.press(.character("l"))
+        let (document, layout) = (viewer.document, viewer.layout)
+        let far = viewer.state.showHeading(anchor: "far", document: document, layout: layout)
+        #expect(far)
+        #expect(viewer.state.focus == .heading(1))
+        #expect(viewer.state.linkFocus == nil)
+        #expect(viewer.state.top == min(try viewer.line(of: .heading(1)) - ViewState.focusRow, viewer.maximumTop))
+        // As the app does: exactly first, then ignoring case.
+        let links = viewer.state.showHeading(anchor: "LINKS", document: document, layout: layout)
+        #expect(links)
+        #expect(viewer.state.focus == .heading(0))
+        let nowhere = viewer.state.showHeading(anchor: "nowhere", document: document, layout: layout)
+        #expect(!nowhere)
+        #expect(viewer.state.focus == .heading(0))
+    }
+
+    /// Five columns of at least 8 cells cannot fit 38: the table scrolls sideways, its last
+    /// column (holding the link) beyond the right edge.
+    private static let wideTableWithLink = """
+        | Column 1 | Column 2 | Column 3 | Column 4 | Column 5 |
+        |---|---|---|---|---|
+        | aaaaaaaa | bbbbbbbb | cccccccc | dddddddd | [farlink](far.md) |
+        """
+
+    private static func linkIsOnScreen(_ viewer: Viewer) -> Bool {
+        viewer.frame().dropLast().contains { $0.plainText.contains("farlink") }
+    }
+
+    @Test func aLinkInATableScrolledSidewaysIsBroughtIntoViewWhenFocused() {
+        var viewer = Viewer(Self.wideTableWithLink, columns: 40)
+        #expect(viewer.layout.widestTableOverflow > 0)
+        #expect(!Self.linkIsOnScreen(viewer))
+        viewer.press(.character("l"))
+        #expect(viewer.state.sideways > 0)
+        #expect(Self.linkIsOnScreen(viewer))
+    }
+
+    @Test func aLinkScrolledOutOfViewSidewaysIsBroughtBackBeforeItIsFollowed() {
+        var viewer = Viewer(Self.wideTableWithLink, columns: 40)
+        viewer.press(.character("l"))
+        while viewer.state.sideways > 0 { viewer.press(.left) }
+        #expect(!Self.linkIsOnScreen(viewer))
+        #expect(viewer.press(.enter) == [])
+        #expect(Self.linkIsOnScreen(viewer))
+        #expect(viewer.press(.enter) == [.followLink("far.md")])
+    }
+
+    @Test func adoptKeepsTheLinkFocusAtANewWidth() throws {
+        var viewer = Viewer(Self.linksMarkdown)
+        viewer.press(.character("l"), .character("l"), .character("l"))
+        let anchor = viewer.state.anchor(in: viewer.layout)
+        viewer.layout = Viewer.layOut(viewer.document, columns: 24)
+        viewer.state.size = TerminalSize(columns: 24, rows: 20)
+        viewer.state.adopt(layout: viewer.layout, document: viewer.document, keeping: anchor, previousFocus: nil)
+        let far = try Self.linkLine("jump", in: viewer)
+        #expect(viewer.state.linkFocus == LinkFocus(line: far, ordinal: 2, destination: "#links"))
+    }
+
+    @Test func adoptFollowsAFocusedLinkWhenALinkIsInsertedAboveIt() {
+        var viewer = Viewer(Self.linksMarkdown)
+        viewer.press(.character("l"), .character("l"))
+        let edited = MarkdownParser.parse(Data(("[new](new.md)\n\n" + Self.linksMarkdown).utf8))
+        viewer.layout = Viewer.layOut(edited, columns: 60)
+        viewer.state.adopt(layout: viewer.layout, document: edited, keeping: Self.unpositioned, previousFocus: nil)
+        #expect(viewer.state.linkFocus?.ordinal == 2)
+        #expect(viewer.state.linkFocus?.destination == "https://example.com/")
+    }
+
+    @Test func adoptDropsALinkFocusWhoseLinkIsGone() {
+        var viewer = Viewer(Self.linksMarkdown)
+        viewer.press(.character("l"))
+        let edited = MarkdownParser.parse(Data("# Links\n\nNo links now.\n".utf8))
+        viewer.layout = Viewer.layOut(edited, columns: 60)
+        viewer.state.adopt(layout: viewer.layout, document: edited, keeping: Self.unpositioned, previousFocus: nil)
+        #expect(viewer.state.linkFocus == nil)
+    }
+
+    @Test func theFocusedLinkIsDrawnReversedOnEveryLineItWrapsTo() throws {
+        var viewer = Viewer("Start [a link whose text wraps over lines](x.md) end [other](y.md).", columns: 22)
+        viewer.press(.character("l"))
+        // The status bar is reversed too; only the document rows are looked at.
+        let documentRows = viewer.frame().dropLast()
+        let rowsWithReversedText = documentRows.map { row in
+            row.spans.filter(\.style.isReversed).map(\.text).joined()
+        }.filter { !$0.isEmpty }
+        #expect(rowsWithReversedText.count >= 2)
+        #expect(rowsWithReversedText.joined(separator: " ").split(separator: " ").joined(separator: " ")
+                == "a link whose text wraps over lines")
+        viewer.press(.character("l"))
+        let other = viewer.frame().dropLast().flatMap(\.spans).filter(\.style.isReversed).map(\.text).joined()
+        #expect(other == "other")
+    }
+
     // MARK: Sizes
 
     static let everyKey: [Key] = [
@@ -988,14 +1587,16 @@ struct ViewStateTests {
         .pageDown, .home, .end, .scrollUp, .scrollDown, .character(" "), .character("j"), .character("k"),
         .character("g"), .character("G"), .character("/"), .character("n"), .character("N"), .character("o"),
         .character("c"), .character("m"), .character("]"), .character("["), .mouseDown(column: 0, row: 0),
-        .control("l"), .control("f"), .control("b"),
+        .control("l"), .control("f"), .control("b"), .character("d"), .character("u"), .character("?"),
+        .character("l"), .character("L"),
     ]
 
     @Test(arguments: [TerminalSize(columns: 1, rows: 1), TerminalSize(columns: 10, rows: 3),
                       TerminalSize(columns: 0, rows: 0)])
     func everyKeyIsSafeAtTinySizes(size: TerminalSize) {
-        #expect(Self.everyKey.count == 32)
-        var viewer = Viewer(sectionsMarkdown + "\n\n" + codeMarkdown, columns: size.columns, rows: size.rows)
+        #expect(Self.everyKey.count == 37)
+        var viewer = Viewer(sectionsMarkdown + "\n\n" + codeMarkdown + "\n\n" + Self.linksMarkdown,
+                            columns: size.columns, rows: size.rows)
         viewer.state.searchText = "filler"
         for _ in 0..<3 {
             for key in Self.everyKey {

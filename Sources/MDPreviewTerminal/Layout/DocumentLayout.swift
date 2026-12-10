@@ -9,10 +9,25 @@ enum DocumentLayout {
         _ document: Document, options: LayoutOptions, highlights: [Int: [HighlightToken]] = [:]
     ) -> LaidOutDocument {
         let width = max(1, min(options.width, LayoutOptions.maximumContentWidth))
-        var builder = LayoutBuilder(document: document, width: width, highlights: highlights)
+        var builder = LayoutBuilder(document: document, width: width, highlights: highlights,
+                                    options: options)
         builder.layOut(document.blocks, separatedByBlankLines: true)
         return LaidOutDocument(lines: builder.lines, codeBlocks: builder.codeBlocks,
-                               widestTableOverflow: builder.widestTableOverflow)
+                               widestTableOverflow: builder.widestTableOverflow,
+                               links: laidOutLinks(builder.links, in: builder.lines))
+    }
+
+    /// Each link's destination with the first line its text is drawn on, found in one pass.
+    private static func laidOutLinks(_ destinations: [String], in lines: [RenderedLine]) -> [LaidOutLink] {
+        var links = destinations.map { LaidOutLink(destination: $0, line: nil) }
+        for (index, line) in lines.enumerated() {
+            for span in line.content.spans {
+                if let ordinal = span.style.linkOrdinal, links.indices.contains(ordinal), links[ordinal].line == nil {
+                    links[ordinal].line = index
+                }
+            }
+        }
+        return links
     }
 }
 
@@ -125,8 +140,12 @@ private struct LayoutBuilder {
     let width: Int
     /// Tokens by code block index.
     let highlights: [Int: [HighlightToken]]
+    /// The options as given; the inline layout uses them, and `width` above replaces theirs.
+    let options: LayoutOptions
     private(set) var lines: [RenderedLine] = []
     private(set) var codeBlocks: [CodeBlock] = []
+    /// Every link's destination, in the order laid out (see `InlineLayout.rows`).
+    private(set) var links: [String] = []
     /// Cells the widest sideways-scrolling table, with its containers' prefix, exceeds the width by.
     private(set) var widestTableOverflow = 0
     private var tableCount = 0
@@ -157,10 +176,11 @@ private struct LayoutBuilder {
     let maximumPrefixWidth: Int
     static let contentWidthInWidePanes = 20
 
-    init(document: Document, width: Int, highlights: [Int: [HighlightToken]]) {
+    init(document: Document, width: Int, highlights: [Int: [HighlightToken]], options: LayoutOptions) {
         self.document = document
         self.width = width
         self.highlights = highlights
+        self.options = options
         maximumPrefixWidth = max(width - Self.contentWidthInWidePanes, width / 2)
     }
 
@@ -242,7 +262,7 @@ private struct LayoutBuilder {
         case .heading(let level, let content, let headingIndex):
             layOutHeading(level: level, content: content, stop: .heading(headingIndex), line: line)
         case .paragraph(let content):
-            for row in InlineLayout.rows(content, style: .plain) {
+            for row in InlineLayout.rows(content, style: .plain, options: options, links: &links) {
                 for wrapped in InlineLayout.wrap(row, width: availableWidth) {
                     emit(wrapped, line: line)
                 }
@@ -274,7 +294,7 @@ private struct LayoutBuilder {
     private mutating func layOutHeading(level: Int, content: [Inline], stop: Stop, line: Int) {
         let style = Palette.heading(level: level)
         var wrapped: [StyledLine] = []
-        for row in InlineLayout.rows(content, style: style) {
+        for row in InlineLayout.rows(content, style: style, options: options, links: &links) {
             wrapped += InlineLayout.wrap(row, width: availableWidth)
         }
         for (index, text) in wrapped.enumerated() {
@@ -355,7 +375,8 @@ private struct LayoutBuilder {
     private mutating func layOutTable(_ rows: [Block], alignments: [ColumnAlignment]) {
         let index = tableCount
         tableCount += 1
-        let table = TableLayout.layOut(rows, alignments: alignments, available: availableWidth)
+        let table = TableLayout.layOut(rows, alignments: alignments, available: availableWidth,
+                                       options: options, links: &links)
         for tableLine in table.lines {
             let line = max(tableLine.sourceLine, lines.last?.sourceLine ?? tableLine.sourceLine)
             emit(tableLine.content, line: line, table: index, scrollsSideways: table.scrollsSideways)

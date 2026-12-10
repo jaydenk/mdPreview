@@ -1,0 +1,334 @@
+.\" The manual for the mdpreview terminal tool, in mdoc(7). Checked with mandoc -T lint by
+.\" Scripts/test-release.sh. The KEYS list follows KeyHelp.entries (Sources/MDPreviewTerminal/View/KeyHelp.swift)
+.\" entry for entry, in the same order: ArgumentsTests.manPageListsEveryKey fails when they differ.
+.Dd December 9, 2026
+.Dt MDPREVIEW 1
+.Os
+.Sh NAME
+.Nm mdpreview
+.Nd read a Markdown file in the terminal and tick its task lists
+.Sh SYNOPSIS
+.Nm
+.Op Fl \-color Ns = Ns Ar when
+.Op Fl \-width Ar columns
+.Ar file
+.Nm
+.Op Ar options
+.Fl
+.Nm
+.Fl \-help | Fl h
+.Nm
+.Fl \-version
+.Sh DESCRIPTION
+In a terminal,
+.Nm
+opens the Markdown
+.Ar file
+full-screen: headings, lists, quotes, tables and highlighted code are drawn with
+the terminal's own colours, and the document can be scrolled, searched and
+followed from link to link.
+A task list item's checkbox can be ticked or unticked in place, which changes
+exactly one byte of the file, and only when the file still holds the task as
+shown; that is the only change
+.Nm
+ever makes to a document.
+.Pp
+The file is watched: when another program changes or replaces it, the new
+version is shown, keeping the place and the focus where they still exist.
+The place in each file is remembered between runs (see
+.Sx FILES ) .
+.Pp
+With
+.Fl ,
+or with the document piped in and no file named, the document is read from
+standard input (up to 16 MiB); it is then read-only, and nothing is remembered
+for it.
+.Pp
+When standard output is not a terminal, the rendered document is printed
+instead, wrapped to 80 columns or to
+.Fl \-width .
+Without colour, each web, mail and local link and image is followed by a
+number, as in
+.Ql the guide[1] ,
+and the destinations are listed at the end under
+.Ql Links\&: .
+Links with other schemes, or whose destination holds a control or
+bidirectional character, get no number and are not listed.
+.Ss Links
+Only web and mail links
+.Pq Li http , Li https No and Li mailto
+are clickable terminal hyperlinks, where the terminal supports them and
+.Ev TERM
+is not
+.Ql dumb .
+Links to local files are never clickable, and no
+.Li file://
+hyperlink is ever written, because the terminal would pass such an address to
+macOS, which may run it.
+.Pp
+In the viewer,
+.Ic l
+and
+.Ic L
+move to a link and Enter follows it:
+.Bl -bullet
+.It
+A link within the document
+.Pq Li #section
+scrolls to that heading.
+.It
+A link to another Markdown file
+.Po Li .md , .markdown , .mdown , .mkd , .mkdn
+or
+.Li .mdwn
+.Pc
+is followed inside the viewer: it opens in place, read as text and never run,
+and Backspace comes back to the document it was followed from.
+.It
+A link to any other local file or folder is only revealed in Finder
+.Pq Li open -R ,
+which selects it and opens nothing.
+.It
+Web and mail links are passed to
+.Xr open 1 ,
+which gives them to the browser or the mail app.
+A mail link keeps only its address and the fields
+.Li to , cc , bcc , subject
+and
+.Li body .
+.It
+A link with any other scheme is not opened; the status bar says so.
+Nor is a web address written without
+.Li //
+and a host, with a backslash before its path, or with
+.Ql %
+in its host
+.Pq Li https:example.com , https:/x , https://a%2eexample/ ,
+since a browser would read a different host into it; it gets no hyperlink
+either.
+.El
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl \-color Ns = Ns Ar when , Fl \-colour Ns = Ns Ar when
+When to use colour:
+.Cm auto
+(the default),
+.Cm always
+or
+.Cm never .
+With
+.Cm auto ,
+the rules under
+.Sx ENVIRONMENT
+decide.
+.It Fl \-width Ar columns , Fl \-width Ns = Ns Ar columns
+Wrap text to at most
+.Ar columns
+columns, a whole number of 1 or more.
+The viewer never sets more than 100 columns of text on a line.
+.It Fl \-help , Fl h
+Print a summary of the usage, the keys, the environment and the exit statuses,
+and exit.
+.It Fl \-version
+Print the version and exit.
+.It Fl \-
+End the options: every later argument is a file name.
+.El
+.Sh KEYS
+.Bl -tag -width Ds
+.It "Tab / Shift-Tab"
+Next or previous stop: every heading and every checkbox, in document order.
+.It "] / ["
+Next or previous heading, skipping checkboxes.
+.It "l / L"
+Next or previous link, in document order; the focused link is drawn reversed
+(see
+.Sx Links ) .
+.It "Space or Enter"
+Tick or untick the focused checkbox, or follow the focused link.
+If it has been scrolled out of view, the first press brings it back and the
+next one acts.
+.It Backspace
+Back to the document the last link was followed from, where it was left
+(up to 50 documents back).
+.It "Up / Down, j / k"
+Scroll a line.
+.It "d / u"
+Scroll half a page down or up.
+.It "PageUp / PageDown"
+Scroll a page; Ctrl-B and Ctrl-F do the same.
+.It "g / G"
+Go to the top or the bottom; Home and End do the same.
+.It "Left / Right"
+Scroll a wide table sideways.
+.It /
+Search: type the text, then Enter to go to it; Escape cancels.
+Matches are highlighted as you type.
+Case is ignored unless the search has a capital letter.
+.It "n / N"
+Next or previous match.
+.It Escape
+Clear the search (its highlights and its match count) and the link focus.
+.It o
+Headings outline: Up and Down choose, Enter jumps,
+.Ic o
+or Escape closes it.
+.It c
+Copy the code block in view to the clipboard; when several are in view, each is
+labelled with a letter to press.
+Over SSH the copy goes through the terminal instead (see
+.Sx ENVIRONMENT ) .
+.It e
+Edit the file in your editor
+.Pq Ev VISUAL , No else Ev EDITOR
+at the focused heading's or checkbox's line, else the top line's.
+The viewer gives the terminal to the editor and comes back when it ends,
+showing what was saved.
+.It A
+Open the file in the mdPreview app.
+.It F
+Reveal the file in Finder.
+.It m
+Turn mouse support on or off.
+When it is on, clicking a checkbox's mark ticks it, clicking elsewhere on a
+heading's or checkbox's line focuses it, and the wheel scrolls the document, or
+the help box while it is open.
+Mouse support is off by default, as it stops the terminal's own text selection.
+.It \&?
+Show the keys in a box.
+Up and Down or
+.Ic j
+and
+.Ic k
+scroll it, as does the mouse wheel while mouse support is on, and
+.Ic \&? ,
+.Ic q
+or Escape close it.
+.It Ctrl-L
+Clear the screen and draw it again.
+.It Ctrl-Z
+Suspend;
+.Ic fg
+in the shell brings the viewer back.
+.It "q or Ctrl-C"
+Quit.
+.El
+.Sh ENVIRONMENT
+Colour is decided by the first of these rules that applies; a variable set to
+an empty value counts as unset.
+These are
+.Nm Ns 's
+own rules, modelled on the NO_COLOR and CLICOLOR conventions:
+.Fl \-color Ns = Ns Cm always
+or
+.Cm never ;
+then
+.Ev NO_COLOR ;
+then
+.Ev CLICOLOR_FORCE ;
+then
+.Ev CLICOLOR ;
+then whether the output is a terminal and
+.Ev TERM
+is not
+.Ql dumb .
+.Bl -tag -width Ds
+.It Ev NO_COLOR
+Set and not empty: no colour, unless
+.Fl \-color Ns = Ns Cm always .
+.It Ev CLICOLOR_FORCE
+Set to anything but
+.Ql 0 :
+colour, printed output included, unless
+.Ev NO_COLOR
+is set or
+.Fl \-color Ns = Ns Cm never .
+.It Ev CLICOLOR
+.Ql 0 :
+no colour, unless
+.Ev CLICOLOR_FORCE
+is set or
+.Fl \-color Ns = Ns Cm always .
+.It Ev TERM
+.Ql dumb :
+the viewer writes no hyperlinks, and no colour unless
+.Fl \-color Ns = Ns Cm always
+or
+.Ev CLICOLOR_FORCE .
+.It Ev VISUAL , Ev EDITOR
+The editor
+.Ic e
+runs:
+.Ev VISUAL ,
+or
+.Ev EDITOR
+when
+.Ev VISUAL
+is unset or empty.
+The value is a command line read by
+.Pa /bin/sh ,
+as git reads it, so
+.Ql code -w
+works; the file's path follows as a separate argument.
+Editors known to take
+.Ar +line
+.Pq such as Nm vi , Nm vim , Nm nvim , Nm nano No and Nm emacs
+are also given the line.
+A termination signal for the viewer while the editor runs is passed on to the
+editor alone; when the value is more than one command, it goes to the shell
+running them.
+.It Ev SSH_TTY , Ev SSH_CONNECTION
+Either set and not empty:
+.Ic c
+does not touch this Mac's clipboard, but sends the text back through the
+terminal with an OSC 52 escape sequence, and the terminal you are looking at
+puts it on your clipboard.
+The terminal must allow programs to set the clipboard, and tmux needs
+.Ql set -s set-clipboard on .
+A tmux session keeps the environment it started with, so one started locally
+and later attached over SSH (or the reverse) may copy to the wrong clipboard
+while still saying
+.Ql Copied .
+.It Ev MDPREVIEW_STATE_DIR
+The folder for
+.Pa terminal-positions.json ,
+in place of
+.Pa ~/Library/Application Support/mdPreview .
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa ~/Library/Application Support/mdPreview/terminal-positions.json
+The place (top line and focus) in each file viewed, remembered between runs.
+.Nm
+remembers your place only in the document you opened it with; documents
+reached by following a link open at the top.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds
+.It 0
+Success, also when the reader of a pipe stops early.
+.It 64
+The command line is wrong, or names no file and standard input is empty.
+.It 66
+The file or standard input cannot be read.
+.It 70
+The output is a terminal but there is no terminal to read keys from.
+.It 74
+The output cannot be written.
+.It 128+ Ns Ar n
+Ended by signal
+.Ar n ,
+after saving the place and restoring the terminal (129: the terminal closed).
+.El
+.Sh EXAMPLES
+View a file:
+.Dl $ mdpreview plan.md
+Print it, with colour, to a pager:
+.Dl $ mdpreview \-\-color=always README.md | less \-R
+Read standard input:
+.Dl $ cat notes.md | mdpreview
+.Sh SEE ALSO
+.Xr less 1 ,
+.Xr open 1
+.Pp
+.Lk https://github.com/jaydenk/mdPreview

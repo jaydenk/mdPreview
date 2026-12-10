@@ -8,7 +8,32 @@ enum Effect: Sendable, Equatable {
     case toggle(taskIndex: Int)
     case copyCodeBlock(Int)
     case setMouseReporting(Bool)
+    /// Clear the whole screen and draw the next frame in full (Ctrl-L), for a screen that
+    /// something else has written over.
+    case repaint
+    /// Open the file in the reader's editor (`VISUAL`, else `EDITOR`) at this source line, with
+    /// the terminal given up until the editor ends.
+    case edit(sourceLine: Int)
+    /// Open the file in the mdPreview app.
+    case openInApp
+    /// Show the file selected in a Finder window.
+    case revealInFinder
+    /// Follow a link: its destination as written in the document. The controller resolves it
+    /// (`LinkResolver.target`) and decides what, if anything, may happen.
+    case followLink(String)
+    /// Return to the document shown before the last link was followed.
+    case goBack
     case suspend, quit
+}
+
+/// The link the reader has moved to with `l` or `L`.
+struct LinkFocus: Sendable, Equatable {
+    /// The first rendered line of the link's text.
+    var line: Int
+    /// Its index in `LaidOutDocument.links`.
+    var ordinal: Int
+    /// Its destination as written, for following it and for finding it again in a new layout.
+    var destination: String
 }
 
 /// What keys currently mean.
@@ -20,6 +45,8 @@ enum Mode: Sendable, Equatable {
     case outline(selected: Int)
     /// Several code blocks are visible; awaiting the letter of one.
     case copyChoice(blocks: [Int])
+    /// The keys box, scrolled so `KeyHelp.entries[firstRow]` is its first entry shown.
+    case help(firstRow: Int)
 }
 
 /// Where the view is, kept across a new layout (a resize or a reload) by `ViewState.adopt`.
@@ -33,6 +60,12 @@ struct ViewAnchor: Sendable, Equatable {
     /// The source line of the focused stop's first line, when it has one: where to look for a
     /// replacement focus if the stop is gone.
     var focusSourceLine: Int?
+    /// The plain text of the rendered line at the top: where to put the top back when lines were
+    /// inserted or removed above it and no focus was re-found to hold the view.
+    var topText: String?
+    /// The terminal's columns when the anchor was taken. At other columns the lines may wrap
+    /// differently, so `topText` says nothing about where the top line went.
+    var columns: Int?
 }
 
 /// The viewer's state and its reducer. Pure: no input or output, no clocks.
@@ -48,12 +81,23 @@ struct ViewState: Sendable, Equatable {
 
     /// Index of the first visible rendered line.
     var top = 0
+    /// The focused heading or checkbox. Never set together with `linkFocus`.
     var focus: Stop?
+    /// The focused link. Never set together with `focus`: `l` and `L` clear the stop focus, and
+    /// anything that focuses a stop clears this.
+    var linkFocus: LinkFocus?
     /// Cells scrolled for sideways tables.
     var sideways = 0
     var mode: Mode = .reading
     /// The active search, after Enter.
     var searchText: String?
+    /// Which of the active search's matching lines the view was last taken to (by Enter, `n` or
+    /// `N`), counting from 0; nil with no search or no match.
+    var currentMatch: Int?
+    /// The indices of the rendered lines that match the active search, found when the search is
+    /// made, stepped through or given a new layout, so drawing a frame never scans the document.
+    /// Empty with no search.
+    var matchingLines: [Int] = []
     var isMouseOn = false
     var notice: String?
     var size: TerminalSize
@@ -64,6 +108,21 @@ struct ViewState: Sendable, Equatable {
 
     /// Rows available for the document (rows minus the status bar), at least 0.
     var viewportHeight: Int { max(0, size.rows - 1) }
+
+    /// The text to highlight: what is being typed while a search is open, else the active search.
+    var activeSearchText: String? {
+        if case .search(let text) = mode { return text }
+        return searchText
+    }
+
+    /// Where the view is among the active search's matching lines, such as `3/12`; nil with no
+    /// search or no current match. Reads the stored `matchingLines` and does not scan `layout`;
+    /// nil if they reach past its end, as they would for a layout never adopted.
+    func matchStatus(in layout: LaidOutDocument) -> String? {
+        guard searchText != nil, let currentMatch, matchingLines.indices.contains(currentMatch),
+              let last = matchingLines.last, last < layout.lines.count else { return nil }
+        return "\(currentMatch + 1)/\(matchingLines.count)"
+    }
 
     /// Handles one key against the document and layout currently on screen.
     mutating func handle(_ key: Key, document: Document, layout: LaidOutDocument) -> [Effect] {
@@ -78,6 +137,8 @@ struct ViewState: Sendable, Equatable {
         case .control("z"):
             if case .copyChoice = mode { mode = .reading }
             return [.suspend]
+        // Whatever is open stays open: the same frame is drawn again, from a cleared screen.
+        case .control("l"): return [.repaint]
         default: break
         }
         switch mode {
@@ -95,6 +156,9 @@ struct ViewState: Sendable, Equatable {
                choice < blocks.count {
                 return [.copyCodeBlock(blocks[choice])]
             }
+            return []
+        case .help(let firstRow):
+            handleHelp(key, firstRow: firstRow)
             return []
         }
     }
@@ -115,13 +179,23 @@ struct ViewState: Sendable, Equatable {
     /// 1. with a re-found focus that was visible (`anchor.focusRow`), so that stop's first line is
     ///    on the same screen row, which holds even when lines were inserted or removed above. The
     ///    row is limited to the current viewport, so the focus stays visible after a shrink;
-    /// 2. otherwise `anchor.offset` lines into the run of lines with `anchor.sourceLine`, or at
+    /// 2. with no focus re-found, at the same columns as the anchor and a top text that is not
+    ///    blank, when the line rule 3 picks no longer reads `anchor.topText` (lines were
+    ///    inserted or removed above), at the line with that text nearest the old `top`, if one
+    ///    is within a viewport's height of it;
+    /// 3. otherwise `anchor.offset` lines into the run of lines with `anchor.sourceLine`, or at
     ///    the first line after it when that source line has no lines now.
     /// `top` is then clamped. A focus found only by the fallback never moves the view.
     ///
+    /// A focused link is kept on the link of the same destination nearest its old place among
+    /// the links (see `refind(_:in:)`), and dropped when no drawn link has that destination; it
+    /// never moves the view.
+    ///
     /// An open outline is kept (its selection limited to the headings there are) and an open copy
-    /// choice is closed, since its blocks may now be others. With `keepsMode`, for a new layout of
-    /// the same document at the same width (newly highlighted code), the mode is kept as it is.
+    /// choice is closed, since its blocks may now be others. The search's matching lines are found
+    /// again, and the current match among them. With `keepsMode`, for a new layout of the same
+    /// document at the same width (newly highlighted code), the mode and the current match are
+    /// kept as they are.
     mutating func adopt(layout: LaidOutDocument, document: Document,
                         keeping anchor: ViewAnchor, previousFocus: (stop: Stop, text: String)?,
                         keepsMode: Bool = false) {
@@ -138,6 +212,7 @@ struct ViewState: Sendable, Equatable {
         } else {
             focus = nil
         }
+        linkFocus = linkFocus.flatMap { Self.refind($0, in: layout) }
 
         if layout.lines.isEmpty {
             top = 0
@@ -153,19 +228,56 @@ struct ViewState: Sendable, Equatable {
                 let run = layout.lines[first...].prefix { $0.sourceLine == anchor.sourceLine }.count
                 offset = min(max(anchor.offset, 0), run - 1)
             }
-            top = clampedTop(first + offset, in: layout)
+            let bySourceLine = first + offset
+            // A blank line matches any separator, and after a width change the text has re-wrapped:
+            // in both cases the text says nothing, so only the source line counts.
+            if refound == nil, anchor.columns == size.columns, let text = anchor.topText,
+               !text.allSatisfy(\.isWhitespace), layout.lines[bySourceLine].content.plainText != text,
+               let line = Self.nearestLine(withText: text, around: top, within: viewportHeight, in: layout) {
+                top = clampedTop(line, in: layout)
+            } else {
+                top = clampedTop(bySourceLine, in: layout)
+            }
         }
 
         sideways = min(max(sideways, 0), max(layout.widestTableOverflow, 0))
+        refindMatches(in: layout, keepsCurrent: keepsMode)
         guard !keepsMode else { return }
         switch mode {
         case .outline(let selected):
             mode = document.headings.isEmpty ? .reading : .outline(selected: min(selected, document.headings.count - 1))
         case .copyChoice:
             mode = .reading
+        case .help(let firstRow):
+            mode = .help(firstRow: min(max(firstRow, 0), KeyHelp.lastFirstRow(rows: size.rows)))
         case .reading, .search:
             break
         }
+    }
+
+    /// The index of the line whose plain text is `text` nearest `index` and at most `distance`
+    /// lines from it, the earlier on a tie; nil when there is none.
+    private static func nearestLine(withText text: String, around index: Int, within distance: Int,
+                                    in layout: LaidOutDocument) -> Int? {
+        for step in 0...max(distance, 0) {
+            for candidate in [index - step, index + step]
+            where layout.lines.indices.contains(candidate) && layout.lines[candidate].content.plainText == text {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    /// The drawn link with the same destination as `focus` whose ordinal is nearest the old one,
+    /// the earlier on a tie; nil when there is none.
+    private static func refind(_ focus: LinkFocus, in layout: LaidOutDocument) -> LinkFocus? {
+        var best: (ordinal: Int, line: Int)?
+        for (ordinal, link) in layout.links.enumerated() {
+            guard link.destination == focus.destination, let line = link.line else { continue }
+            if let current = best, abs(current.ordinal - focus.ordinal) <= abs(ordinal - focus.ordinal) { continue }
+            best = (ordinal, line)
+        }
+        return best.map { LinkFocus(line: $0.line, ordinal: $0.ordinal, destination: focus.destination) }
     }
 
     /// Where the view is, for putting it back after a new layout with `adopt`.
@@ -175,7 +287,8 @@ struct ViewState: Sendable, Equatable {
         let sourceLine = layout.lines[index].sourceLine
         var anchor = ViewAnchor(sourceLine: sourceLine,
                                 offset: index - layout.firstLineIndex(atOrAfterSourceLine: sourceLine),
-                                focusRow: nil)
+                                focusRow: nil, topText: layout.lines[index].content.plainText,
+                                columns: size.columns)
         if let focus, let line = StopLines(layout).index(of: focus) {
             anchor.focusSourceLine = layout.lines[line].sourceLine
             if visibleLines(in: layout).contains(line) { anchor.focusRow = line - top }
@@ -211,15 +324,25 @@ struct ViewState: Sendable, Equatable {
     private mutating func handleReading(_ key: Key, document: Document, layout: LaidOutDocument) -> [Effect] {
         switch key {
         case .tab:
+            linkFocus = nil
             moveFocus(forward: true, headingsOnly: false, document: document, layout: layout)
         case .backTab:
+            linkFocus = nil
             moveFocus(forward: false, headingsOnly: false, document: document, layout: layout)
         case .character("]"):
+            linkFocus = nil
             moveFocus(forward: true, headingsOnly: true, document: document, layout: layout)
         case .character("["):
+            linkFocus = nil
             moveFocus(forward: false, headingsOnly: true, document: document, layout: layout)
+        case .character("l"):
+            moveLinkFocus(forward: true, in: layout)
+        case .character("L"):
+            moveLinkFocus(forward: false, in: layout)
         case .character(" "), .enter:
-            return toggleFocusedTask(in: layout)
+            return linkFocus == nil ? toggleFocusedTask(in: layout) : followFocusedLink(in: layout)
+        case .backspace:
+            return [.goBack]
         case .down, .character("j"):
             scroll(by: 1, in: layout)
         case .up, .character("k"):
@@ -228,6 +351,10 @@ struct ViewState: Sendable, Equatable {
             scroll(by: pageStep, in: layout)
         case .pageUp, .control("b"):
             scroll(by: -pageStep, in: layout)
+        case .character("d"):
+            scroll(by: halfPageStep, in: layout)
+        case .character("u"):
+            scroll(by: -halfPageStep, in: layout)
         case .home, .character("g"):
             top = 0
         case .end, .character("G"):
@@ -242,6 +369,9 @@ struct ViewState: Sendable, Equatable {
             sideways = max(min(sideways - Self.sidewaysStep, max(layout.widestTableOverflow, 0)), 0)
         case .character("/"):
             mode = .search(text: "")
+        case .escape:
+            clearSearch()
+            linkFocus = nil
         case .character("n"):
             stepThroughMatches(forward: true, in: layout)
         case .character("N"):
@@ -254,9 +384,17 @@ struct ViewState: Sendable, Equatable {
             }
         case .character("c"):
             return copy(in: layout)
+        case .character("e"):
+            return [.edit(sourceLine: editLine(document: document, layout: layout))]
+        case .character("A"):
+            return [.openInApp]
+        case .character("F"):
+            return [.revealInFinder]
         case .character("m"):
             isMouseOn.toggle()
             return [.setMouseReporting(isMouseOn)]
+        case .character("?"):
+            mode = .help(firstRow: 0)
         case .mouseDown(let column, let row):
             return click(column: column, row: row, in: layout)
         case .character("q"):
@@ -279,7 +417,62 @@ struct ViewState: Sendable, Equatable {
         return [.toggle(taskIndex: index)]
     }
 
+    /// Follows the focused link only while the reader can see it; one scrolled out of view, up,
+    /// down or (in a table too wide for the pane) sideways, is first brought back into view, as a
+    /// focused task is.
+    private mutating func followFocusedLink(in layout: LaidOutDocument) -> [Effect] {
+        guard let linkFocus else { return [] }
+        guard isShowing(linkFocus, in: layout) else {
+            bringIntoView(linkFocus, in: layout)
+            return []
+        }
+        return [.followLink(linkFocus.destination)]
+    }
+
+    /// Cells of a row's content the screen shows: the columns less the gutter.
+    private var shownCells: Int { max(size.columns - LayoutOptions.gutterWidth, 1) }
+
+    /// Where the link's text starts on its first line, in cells from the start of the content.
+    private static func startCell(ofLink ordinal: Int, on line: RenderedLine) -> Int? {
+        var cells = 0
+        for span in line.content.spans {
+            if span.style.linkOrdinal == ordinal { return cells }
+            cells += span.text.displayWidth
+        }
+        return nil
+    }
+
+    /// True when the link's first line is in view and, on a row that scrolls sideways, the start
+    /// of its text is too.
+    private func isShowing(_ link: LinkFocus, in layout: LaidOutDocument) -> Bool {
+        guard visibleLines(in: layout).contains(link.line) else { return false }
+        let line = layout.lines[link.line]
+        guard line.scrollsSideways, let start = Self.startCell(ofLink: link.ordinal, on: line) else { return true }
+        return (sideways..<(sideways + shownCells)).contains(start)
+    }
+
+    /// Scrolls the link's first line to the focus row when it is out of view, and on a row that
+    /// scrolls sideways, sideways so its text starts in view.
+    private mutating func bringIntoView(_ link: LinkFocus, in layout: LaidOutDocument) {
+        scrollIntoView(link.line, in: layout)
+        guard layout.lines.indices.contains(link.line) else { return }
+        let line = layout.lines[link.line]
+        guard line.scrollsSideways, let start = Self.startCell(ofLink: link.ordinal, on: line),
+              !(sideways..<(sideways + shownCells)).contains(start) else { return }
+        sideways = min(start, max(layout.widestTableOverflow, 0))
+    }
+
+    /// The line `e` opens the editor at: the focused stop's source line, else the top line's,
+    /// else (an empty document) 1.
+    private func editLine(document: Document, layout: LaidOutDocument) -> Int {
+        if let focus { return Self.sourceLine(of: focus, in: document) }
+        return layout.lines.isEmpty ? 1 : layout.lines[topLineIndex(in: layout)].sourceLine
+    }
+
     private var pageStep: Int { max(1, viewportHeight - 1) }
+
+    /// Half the viewport, rounded down, as `d` and `u` move in `less`.
+    private var halfPageStep: Int { max(1, viewportHeight / 2) }
 
     private func maximumTop(in layout: LaidOutDocument) -> Int {
         max(0, layout.lines.count - viewportHeight)
@@ -318,8 +511,48 @@ struct ViewState: Sendable, Equatable {
     /// Focuses `stop`, scrolling so `line` sits on the focus row when it is out of view.
     private mutating func focus(_ stop: Stop, line: Int?, in layout: LaidOutDocument) {
         focus = stop
-        guard let line, line < top || line >= top + viewportHeight else { return }
+        linkFocus = nil
+        guard let line else { return }
+        scrollIntoView(line, in: layout)
+    }
+
+    /// Scrolls so `line` sits on the focus row, when it is out of view.
+    private mutating func scrollIntoView(_ line: Int, in layout: LaidOutDocument) {
+        guard line < top || line >= top + viewportHeight else { return }
         top = clampedTop(line - Self.focusRow, in: layout)
+    }
+
+    /// Moves the link focus to the next or previous drawn link in document order, as Tab moves
+    /// between stops: from no link focus, to the first or the last; at the end, it stays. Clears
+    /// the stop focus, so Space and Enter then follow the link.
+    private mutating func moveLinkFocus(forward: Bool, in layout: LaidOutDocument) {
+        let drawn = layout.links.indices.filter { layout.links[$0].line != nil }
+        guard !drawn.isEmpty else {
+            notice = "No links"
+            return
+        }
+        focus = nil
+        let next: Int?
+        if let current = linkFocus?.ordinal {
+            next = forward ? drawn.first { $0 > current } : drawn.last { $0 < current }
+        } else {
+            next = forward ? drawn.first : drawn.last
+        }
+        guard let ordinal = next, let line = layout.links[ordinal].line else { return }
+        let link = LinkFocus(line: line, ordinal: ordinal, destination: layout.links[ordinal].destination)
+        linkFocus = link
+        bringIntoView(link, in: layout)
+    }
+
+    /// Focuses the heading whose anchor is `anchor`, compared exactly and then ignoring case (as
+    /// the app does), scrolling to it as Tab does; false, changing nothing, when no drawn heading
+    /// has it. For a link to a heading.
+    mutating func showHeading(anchor: String, document: Document, layout: LaidOutDocument) -> Bool {
+        let heading = document.headings.first { $0.anchor == anchor }
+            ?? document.headings.first { $0.anchor.caseInsensitiveCompare(anchor) == .orderedSame }
+        guard let heading, let line = StopLines(layout).index(of: .heading(heading.index)) else { return false }
+        focus(.heading(heading.index), line: line, in: layout)
+        return true
     }
 
     /// The rendered stop of the same kind as `previous.stop` whose text matches `previous.text`:
@@ -399,16 +632,20 @@ struct ViewState: Sendable, Equatable {
         case .enter:
             mode = .reading
             guard !text.isEmpty else {
-                searchText = nil
+                clearSearch()
                 return
             }
             searchText = text
-            let matches = matchingLines(text, in: layout)
-            guard let first = matches.first else {
+            let matches = Self.scanMatchingLines(text, in: layout)
+            matchingLines = matches
+            guard !matches.isEmpty else {
+                currentMatch = nil
                 notice = "No matches"
                 return
             }
-            top = clampedTop(matches.first { $0 >= top } ?? first, in: layout)
+            let match = matches.firstIndex { $0 >= top } ?? 0
+            currentMatch = match
+            top = clampedTop(matches[match], in: layout)
         case .escape:
             mode = .reading
         default:
@@ -426,27 +663,84 @@ struct ViewState: Sendable, Equatable {
         return String(kept)
     }
 
-    /// Jumps to the next or previous matching line that moves the view, wrapping. Matches
-    /// that would leave the view where it is (all already on screen) are passed over.
+    /// Ends the active search: no highlights, no match count.
+    private mutating func clearSearch() {
+        searchText = nil
+        currentMatch = nil
+        matchingLines = []
+    }
+
+    /// Makes the next or previous matching line the current match, wrapping, so every match is
+    /// counted in turn.
+    ///
+    /// While the current match is on screen, the step is from it, and the view moves only when
+    /// the new match is off screen: matches that share the last screen are stepped through with
+    /// the view still. Otherwise (no current match, or the reader has scrolled it away) the step
+    /// is from the view: forward to the first match below the top line, back to the last match
+    /// above it, and the view is taken to that match as Enter does.
     private mutating func stepThroughMatches(forward: Bool, in layout: LaidOutDocument) {
         guard let searchText else { return }
-        let matches = matchingLines(searchText, in: layout)
+        let matches = Self.scanMatchingLines(searchText, in: layout)
+        matchingLines = matches
         guard !matches.isEmpty else {
+            currentMatch = nil
             notice = "No matches"
             return
         }
-        let current = top
-        let ordered = forward
-            ? matches.filter { $0 > current } + matches.filter { $0 <= current }
-            : matches.filter { $0 < current }.reversed() + matches.filter { $0 >= current }.reversed()
-        let maximum = maximumTop(in: layout)
-        if let target = ordered.map({ min($0, maximum) }).first(where: { $0 != current }) {
-            top = target
+        let visible = visibleLines(in: layout)
+        if let current = currentMatch, matches.indices.contains(current), visible.contains(matches[current]) {
+            let match = (current + (forward ? 1 : matches.count - 1)) % matches.count
+            currentMatch = match
+            if !visible.contains(matches[match]) { top = clampedTop(matches[match], in: layout) }
+        } else {
+            let match = forward
+                ? matches.firstIndex { $0 > top } ?? 0
+                : matches.lastIndex { $0 < top } ?? matches.count - 1
+            currentMatch = match
+            top = clampedTop(matches[match], in: layout)
         }
     }
 
-    private func matchingLines(_ text: String, in layout: LaidOutDocument) -> [Int] {
+    /// After a new layout the lines may match differently: they are found again, and the current
+    /// match becomes the first at or after the top, else the last, and nil when nothing matches.
+    /// With `keepsCurrent` (the same text laid out again) the current match stays as it is.
+    private mutating func refindMatches(in layout: LaidOutDocument, keepsCurrent: Bool) {
+        guard let searchText else {
+            matchingLines = []
+            return
+        }
+        let matches = Self.scanMatchingLines(searchText, in: layout)
+        matchingLines = matches
+        guard !keepsCurrent, currentMatch != nil else { return }
+        currentMatch = matches.isEmpty ? nil : (matches.firstIndex { $0 >= top } ?? matches.count - 1)
+    }
+
+    /// The indices of the rendered lines that match `text`: a scan of the whole layout, made
+    /// only when a key or a new layout calls for it.
+    private static func scanMatchingLines(_ text: String, in layout: LaidOutDocument) -> [Int] {
         layout.lines.indices.filter { TextSearch.contains(layout.lines[$0].content.plainText, text) }
+    }
+
+    // MARK: Help
+
+    private mutating func handleHelp(_ key: Key, firstRow: Int) {
+        let last = KeyHelp.lastFirstRow(rows: size.rows)
+        switch key {
+        case .up, .character("k"):
+            mode = .help(firstRow: min(max(firstRow - 1, 0), last))
+        case .down, .character("j"):
+            mode = .help(firstRow: min(max(firstRow + 1, 0), last))
+        // The wheel (it reports only while mouse support is on) scrolls the box, not the document
+        // under it, by the step it scrolls a document.
+        case .scrollUp:
+            mode = .help(firstRow: min(max(firstRow - Self.wheelStep, 0), last))
+        case .scrollDown:
+            mode = .help(firstRow: min(max(firstRow + Self.wheelStep, 0), last))
+        case .escape, .character("?"), .character("q"):
+            mode = .reading
+        default:
+            break
+        }
     }
 
     // MARK: Outline
@@ -518,29 +812,41 @@ struct ViewState: Sendable, Equatable {
         let index = top + row
         guard layout.lines.indices.contains(index), let stop = layout.lines[index].stop else { return [] }
         focus = stop
+        linkFocus = nil
         guard case .task(let task) = stop, let markEnd = layout.lines[index].taskMarkEnd,
               column < LayoutOptions.gutterWidth + markEnd else { return [] }
         return [.toggle(taskIndex: task)]
     }
 }
 
-/// How the viewer matches search text against a line: case-insensitively, diacritic-sensitively.
+/// How the viewer matches search text against a line: diacritic-sensitively, and
+/// case-insensitively unless the search text holds an uppercase letter ("smartcase").
 enum TextSearch {
+    /// True when `text` holds an uppercase letter, so case must match.
+    static func isCaseSensitive(_ text: String) -> Bool {
+        text.contains { $0.isUppercase }
+    }
+
     static func contains(_ line: String, _ text: String) -> Bool {
-        !text.isEmpty && line.range(of: text, options: .caseInsensitive) != nil
+        !text.isEmpty && line.range(of: text, options: options(for: text)) != nil
     }
 
     /// Every non-overlapping match of `text` in `line`, in order.
     static func ranges(of text: String, in line: String) -> [Range<String.Index>] {
         guard !text.isEmpty else { return [] }
+        let options = options(for: text)
         var ranges: [Range<String.Index>] = []
         var searchStart = line.startIndex
         while searchStart < line.endIndex,
-              let range = line.range(of: text, options: .caseInsensitive, range: searchStart..<line.endIndex) {
+              let range = line.range(of: text, options: options, range: searchStart..<line.endIndex) {
             ranges.append(range)
             searchStart = range.upperBound
         }
         return ranges
+    }
+
+    private static func options(for text: String) -> String.CompareOptions {
+        isCaseSensitive(text) ? [] : .caseInsensitive
     }
 }
 

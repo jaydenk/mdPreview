@@ -3,12 +3,25 @@ import MDPreviewCore
 
 /// One heading in the sidebar.
 struct SidebarRow: Equatable {
-    var headingIndex: Int
-    var title: String
+    let headingIndex: Int
+    /// The heading's text as shown, read by VoiceOver and matched by type-select: always cleaned
+    /// (see `init`), however the row was made.
+    let title: String
     /// The heading's level less the shallowest level in the document, so the outline starts at 0.
-    var depth: Int
+    let depth: Int
     /// "done/total" of the tasks under the heading and its subheadings; nil when there are none.
-    var progress: String?
+    let progress: String?
+
+    /// `title` is the document's text, so it is cleaned here, where every row is made: its control
+    /// and bidirectional characters out (`ControlCharacters.neutralised`, a tab becoming a space),
+    /// spaces trimmed, and "Untitled" if nothing is left.
+    init(headingIndex: Int, title: String, depth: Int, progress: String?) {
+        self.headingIndex = headingIndex
+        let cleaned = ControlCharacters.neutralised(title).trimmingCharacters(in: .whitespacesAndNewlines)
+        self.title = cleaned.isEmpty ? SidebarModel.untitled : cleaned
+        self.depth = depth
+        self.progress = progress
+    }
 
     /// What VoiceOver reads: "TITLE, 2 of 5 done", or the title alone.
     var accessibilityLabel: String {
@@ -24,12 +37,10 @@ enum SidebarModel {
     static func rows(for document: Document) -> [SidebarRow] {
         let shallowest = document.headings.map(\.level).min() ?? 1
         return document.headings.map { heading in
-            let trimmed = heading.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = trimmed.isEmpty ? untitled : trimmed
             let (done, total) = document.progress(in: heading.rolledUpTasks)
             return SidebarRow(
                 headingIndex: heading.index,
-                title: title,
+                title: heading.text,
                 depth: heading.level - shallowest,
                 progress: progressLabel(done: done, total: total))
         }
@@ -47,10 +58,19 @@ enum SidebarModel {
         return (done, total)
     }
 
-    /// "3 / 12 ✓"; nil when the document has no tasks.
+    /// What typing a heading's first letters is matched against: the heading text alone, without
+    /// its indent or task count. AppKit does the matching itself, from this string: its first
+    /// characters against what was typed, ignoring case and accents (`NSTableView.h`; Task 15 found
+    /// the rule by experiment, and a copy of it here gave exactly AppKit's results).
+    static func typeSelectString(for row: SidebarRow) -> String {
+        row.title
+    }
+
+    /// "3 / 12": the toolbar's counter, whose item label ("Progress") says what it counts; nil when
+    /// the document has no tasks.
     static func toolbarProgress(for document: Document) -> String? {
         let (done, total) = document.progress
-        return total == 0 ? nil : "\(done) / \(total) ✓"
+        return total == 0 ? nil : "\(done) / \(total)"
     }
 }
 
@@ -81,7 +101,7 @@ enum SidebarModel {
         tableView.allowsMultipleSelection = false
         tableView.allowsColumnReordering = false
         tableView.allowsColumnResizing = false
-        tableView.focusRingType = .none
+        // The focus ring is left to the system, so keyboard navigation shows where the keyboard is.
         tableView.dataSource = self
         tableView.delegate = self
         tableView.target = self
@@ -160,6 +180,12 @@ enum SidebarModel {
         let cell = (tableView.makeView(withIdentifier: HeadingCell.identifier, owner: self) as? HeadingCell) ?? HeadingCell()
         cell.configure(with: rows[row])
         return cell
+    }
+
+    // MARK: Type-select (typing a heading's first letters selects it, a keyboard move)
+
+    func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
+        rows.indices.contains(row) ? SidebarModel.typeSelectString(for: rows[row]) : nil
     }
 }
 

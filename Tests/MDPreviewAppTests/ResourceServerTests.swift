@@ -161,6 +161,8 @@ private func httpResponse(_ url: URL, status: Int = 200, mime: String?) -> URLRe
         #expect(hit.status == 200 && hit.mimeType == "text/css" && hit.body == Data("body{}".utf8))
         #expect(await s.respond(to: page("/theme.css?id=missing")).status == 404)
         #expect(await s.respond(to: page("/theme.css")).status == 404)
+        // The revision only makes an edited theme a new address; the server ignores it.
+        #expect(await s.respond(to: page("/theme.css?id=dark&rev=1765.25-120")) == hit)
     }
 
     @Test func localImageIsServedWithItsType() async throws {

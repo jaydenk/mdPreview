@@ -48,13 +48,17 @@ struct HighlightCache {
     static let cacheLimit = 200
 
     private let highlighter: Highlighter
+    /// How long the engine may spend on one block before it is shown plain. Tests that are not
+    /// about that deadline pass a long one, so a busy machine cannot turn their blocks plain.
+    private let timeout: Duration
     private var cache = HighlightCache(limit: HighlightStore.cacheLimit)
     private var task: Task<Void, Never>?
     /// Counts requests, so a result that arrives after a newer request is ignored.
     private var generation = 0
 
-    init(highlighter: Highlighter = Highlighter()) {
+    init(highlighter: Highlighter = Highlighter(), timeout: Duration = Highlighter.defaultTimeout) {
         self.highlighter = highlighter
+        self.timeout = timeout
     }
 
     /// Tokens already known for these code blocks, keyed by code block index.
@@ -82,7 +86,7 @@ struct HighlightCache {
                 guard let language = block.language, !language.isEmpty,
                       self.cache.tokens(language: language, text: block.text) == nil else { continue }
                 guard self.highlighter.isAvailable else { return }
-                let tokens = await self.highlighter.highlight(block.text, language: language)
+                let tokens = await self.highlighter.highlight(block.text, language: language, timeout: self.timeout)
                 guard self.generation == current else { return }
                 guard let tokens else { continue }
                 self.cache.insert(tokens, language: language, text: block.text)

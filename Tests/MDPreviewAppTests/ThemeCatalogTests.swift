@@ -13,6 +13,12 @@ private let themeVariables = [
     "code-function", "code-variable", "code-meta", "code-addition", "code-deletion",
 ]
 
+/// The text and border variables (borders also draw rules) the System theme takes from the High
+/// Contrast theme when Increase Contrast is on.
+private let increaseContrastVariables = [
+    "color-text", "color-text-secondary", "color-heading", "color-notice-text", "code-text", "color-border",
+]
+
 private let builtInFiles = ["system", "github", "reading", "high-contrast"]
 
 /// A temporary folder that removes itself.
@@ -224,6 +230,36 @@ private func bundledText(_ name: String, in folder: String) throws -> String {
         for theme in catalog.themes() {
             let data = try #require(catalog.css(for: theme))
             #expect(String(data: data, encoding: .utf8)?.contains("--mdp-") == true)
+        }
+    }
+
+    /// With Increase Contrast on, the System theme takes the High Contrast theme's text colours and
+    /// its border colour (which also draws rules), light and dark; the rest stays the System theme's.
+    @Test func systemThemeAnswersIncreaseContrast() throws {
+        let system = strippingComments(try bundledText("system.css", in: "Themes"))
+        let highContrast = try #require(lightAndDark(try bundledText("high-contrast.css", in: "Themes")))
+        let lightRange = try #require(blockRange(
+            after: /@media\s*\(\s*prefers-contrast\s*:\s*more\s*\)(?!\s*and)/, in: system),
+            "system.css has no prefers-contrast: more block")
+        let darkRange = try #require(blockRange(
+            after: /@media\s*\(\s*prefers-contrast\s*:\s*more\s*\)\s*and\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)/,
+            in: system), "system.css has no dark prefers-contrast: more block")
+        let light = String(system[lightRange])
+        let dark = String(system[darkRange])
+        // Both come after the plain dark block, so they win over it.
+        let plainDark = try #require(blockRange(after: /@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)/, in: system))
+        #expect(lightRange.lowerBound > plainDark.lowerBound)
+        #expect(darkRange.lowerBound > lightRange.lowerBound)
+        for name in increaseContrastVariables {
+            let wantLight = try #require(value(of: name, in: highContrast.light))
+            let wantDark = try #require(value(of: name, in: highContrast.dark))
+            #expect(value(of: name, in: light) == wantLight, "light --mdp-\(name)")
+            #expect(value(of: name, in: dark) == wantDark, "dark --mdp-\(name)")
+        }
+        // Only those: links, backgrounds and code colours stay the System theme's.
+        for name in themeVariables where !increaseContrastVariables.contains(name) {
+            #expect(value(of: name, in: light) == nil, "light block sets --mdp-\(name)")
+            #expect(value(of: name, in: dark) == nil, "dark block sets --mdp-\(name)")
         }
     }
 
@@ -580,6 +616,16 @@ private func bundledText(_ name: String, in folder: String) throws -> String {
         #expect(meta.name == "Evil Theme")
     }
 
+    /// Line and paragraph separators (and the other characters `ControlCharacters` takes out of
+    /// the app's chrome) do not reach a menu title, whether the name is declared or the file's.
+    @Test func themeNameLosesLineSeparators() {
+        // A declared name ends at a line separator, as at any line break.
+        let meta = ThemeCatalog.metadata(in: "/* @name Dark\u{2028}Mode\u{2029}Two */", fileName: "dark.css")
+        #expect(meta.name == "Dark")
+        let fromFile = ThemeCatalog.metadata(in: "", fileName: "a\u{202E}b\u{2028}c.css")
+        #expect(fromFile.name == "ab c")
+    }
+
     @Test func themeNameOfOnlyInvisibleCharactersFallsBackToTheFileName() {
         let meta = ThemeCatalog.metadata(in: "/* @name \u{200B}\u{202E} \u{2060} */", fileName: "blank.css")
         #expect(meta.name == "blank")
@@ -600,5 +646,51 @@ private func bundledText(_ name: String, in folder: String) throws -> String {
         try folder.write("x.css", "/* @name <b>Bold</b> & \"Co\" */\n" + minimalTheme)
         let theme = try #require(ThemeCatalog(userFolder: folder.url).themes().last)
         #expect(theme.name == "<b>Bold</b> & \"Co\"")
+    }
+
+    // MARK: Revisions
+
+    @Test func editingTheChosenUserThemeChangesItsRevision() throws {
+        let folder = try TemporaryFolder()
+        let file = try folder.write("night.css", minimalTheme)
+        let catalog = ThemeCatalog(userFolder: folder.url)
+        let theme = catalog.resolve(id: "user:night.css").theme
+        let first = catalog.revision(of: theme)
+        #expect(!first.isEmpty)
+        #expect(catalog.revision(of: theme) == first, "unchanged while the file is unchanged")
+
+        // An edit that changes the size.
+        try folder.write("night.css", minimalTheme + ":root { --mdp-color-link: #00f; }\n")
+        let second = catalog.revision(of: theme)
+        #expect(second != first)
+
+        // An edit of the same size, saved later.
+        try folder.write("night.css", minimalTheme.replacingOccurrences(of: "#222", with: "#333")
+            + ":root { --mdp-color-link: #00f; }\n")
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSinceNow: 60)], ofItemAtPath: file.path)
+        #expect(catalog.revision(of: theme) != second)
+    }
+
+    /// `cp -p` or `touch -r` can put back the size and modification time; the change time still moves.
+    @Test func anEditThatKeepsSizeAndModificationTimeChangesTheRevision() throws {
+        let folder = try TemporaryFolder()
+        let file = try folder.write("night.css", minimalTheme)
+        let stamp: [FileAttributeKey: Any] = [.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)]
+        try FileManager.default.setAttributes(stamp, ofItemAtPath: file.path)
+        let catalog = ThemeCatalog(userFolder: folder.url)
+        let theme = catalog.resolve(id: "user:night.css").theme
+        let before = catalog.revision(of: theme)
+
+        try folder.write("night.css", minimalTheme.replacingOccurrences(of: "#222", with: "#333"))
+        try FileManager.default.setAttributes(stamp, ofItemAtPath: file.path)
+        #expect(catalog.revision(of: theme) != before)
+    }
+
+    @Test func builtInThemesHaveNoRevision() {
+        let catalog = ThemeCatalog(userFolder: URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)"))
+        for theme in catalog.themes() {
+            #expect(catalog.revision(of: theme) == "", "\(theme.id)")
+        }
     }
 }

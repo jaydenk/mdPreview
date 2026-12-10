@@ -16,7 +16,8 @@ import Testing
         case checked(task: Int, Bool)
         case scroll(SavedPosition)
         case heading(Int)
-        case theme(String)
+        case edge(bottom: Bool)
+        case theme(String, revision: String = "")
         case notice(String)
         case remoteImages(Int)
     }
@@ -71,7 +72,8 @@ import Testing
 
     func scroll(to position: SavedPosition) { record(.scroll(position)) }
     func scrollToHeading(_ index: Int) { record(.heading(index)) }
-    func setTheme(id: String) { record(.theme(id)) }
+    func scrollToEdge(bottom: Bool) { record(.edge(bottom: bottom)) }
+    func setTheme(id: String, revision: String) { record(.theme(id, revision: revision)) }
     func showNotice(_ text: String) { record(.notice(text)) }
     func setRemoteImageNotice(count: Int) { record(.remoteImages(count)) }
 
@@ -149,11 +151,14 @@ private final class HighlightCalls: Sendable {
     private(set) var loads = 0
     private(set) var toggles = 0
     var failLoads = false
+    /// Whether the stand-in link opener reports that it could not open what it was given.
+    var failOpens = false
     /// Runs straight after a successful tick, before the session reads the file back.
     var afterToggle: (() -> Void)?
     private(set) var changes = 0
-    /// What a chosen theme resolves to; a test changes it to stand for a theme file going or returning.
-    var resolveTheme: (String) -> String = { $0 }
+    /// What a chosen theme resolves to, and its revision; a test changes it to stand for a theme file
+    /// going, returning or being edited.
+    var resolveTheme: (String) -> (id: String, revision: String) = { ($0, "") }
 
     init(_ bytes: Data, name: String = "doc.md", highlighter: Highlighter = sharedHighlighter,
          documentByteLimit: Int = HighlightCache.maximumDocumentBytes, highlightTimeout: Duration = .seconds(30),
@@ -186,7 +191,10 @@ private final class HighlightCalls: Sendable {
                 return result
             },
             writeClipboard: { [unowned self] in clipboard.append($0) },
-            open: { [unowned self] in opened.append($0) })
+            open: { [unowned self] target, failed in
+                opened.append(target)
+                if failOpens { failed() }
+            })
         let loaded = try DocumentLoader.load(file)
         session = DocumentSession(
             url: file, loaded: loaded, page: page, settings: settings, positions: positions,
@@ -505,6 +513,61 @@ private let tasksText = """
         #expect(harness.page.events(since: mark) == [.notice("This file is read-only.")])
         #expect(try harness.bytes() == Data(tasksText.utf8))
         #expect(!harness.undoManager.canUndo)
+    }
+
+    @Test func aReadOnlyFileIsReadOnlyFromTheStart() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        #expect(!harness.session.isReadOnly)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: harness.file.path)
+        // A session made for the file now reads that when it loads.
+        let session = DocumentSession(
+            url: harness.file, loaded: try DocumentLoader.load(harness.file), page: harness.page,
+            settings: harness.settings, positions: harness.positions, highlights: harness.highlights,
+            undoManager: UndoManager(),
+            environment: DocumentSession.Environment(writeClipboard: { _ in }, open: { _, _ in }))
+        #expect(session.isReadOnly)
+    }
+
+    /// A tick refused because the file has become read-only says so in `isReadOnly`, and reports
+    /// the change.
+    @Test func aRefusedTickRefreshesReadOnly() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let changes = harness.changes
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: harness.file.path)
+
+        harness.click(0)
+        #expect(harness.session.isReadOnly)
+        #expect(harness.changes > changes)
+    }
+
+    /// Permissions changed while the file is open are noticed by the next reload.
+    @Test func aReloadRefreshesReadOnly() async throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: harness.file.path)
+        #expect(await harness.page.conditions.wait { harness.session.isReadOnly })
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: harness.file.path)
+        #expect(await harness.page.conditions.wait { !harness.session.isReadOnly })
+    }
+
+    /// A removed file is shown as removed, not as read-only.
+    @Test func aRemovedFileIsNotReadOnly() async throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: harness.file.path)
+        harness.click(0)
+        #expect(harness.session.isReadOnly)
+
+        try FileManager.default.removeItem(at: harness.file)
+        #expect(await harness.page.conditions.wait { harness.session.isFileMissing })
+        #expect(!harness.session.isReadOnly)
     }
 
     @Test func tickOnAMissingFileShowsANotice() throws {
@@ -929,7 +992,7 @@ private let tasksText = """
         let harness = try Harness("# Title\n")
         defer { harness.cleanUp() }
         var available = true
-        harness.resolveTheme = { available ? $0 : AppSettings.defaultThemeID }
+        harness.resolveTheme = { (available ? $0 : AppSettings.defaultThemeID, "") }
         harness.settings.themeID = "user:night.css"
         harness.open()
         #expect(harness.page.events.contains(.theme("user:night.css")))
@@ -947,6 +1010,26 @@ private let tasksText = """
         available = true
         harness.session.refreshTheme()
         #expect(harness.page.events[mark...] == [.theme("user:night.css")])
+    }
+
+    @Test func refreshThemeResendsWhenOnlyTheRevisionChanged() async throws {
+        let harness = try Harness("# Title\n")
+        defer { harness.cleanUp() }
+        var revision = "1000.0-34"
+        harness.resolveTheme = { ($0, revision) }
+        harness.settings.themeID = "user:night.css"
+        harness.open()
+        #expect(harness.page.events.contains(.theme("user:night.css", revision: "1000.0-34")))
+
+        // The theme's file is edited in another app: the same theme, a new revision.
+        let mark = harness.page.mark
+        revision = "1060.0-61"
+        harness.session.refreshTheme()
+        #expect(harness.page.events[mark...] == [.theme("user:night.css", revision: "1060.0-61")])
+        harness.session.refreshTheme()
+        #expect(harness.page.events.count == mark + 1, "nothing is sent while nothing changes")
+        let ids = harness.page.events.compactMap { if case .theme(let id, _) = $0 { id } else { nil } }
+        #expect(ids == ["user:night.css", "user:night.css"])
     }
 
     @Test func settingsOfAnotherInstanceAreIgnored() async throws {
@@ -1268,6 +1351,363 @@ private let tasksText = """
         #expect(harness.page.events(since: mark) == [.heading(1)])
     }
 
+    // MARK: Back and Forward
+
+    private static let threeSections = "# One\n\nText.\n\n# Two\n\nText.\n\n# Three\n\nText.\n"
+    private static let sixSections = (0..<6).map { "# Part \($0)\n\nText.\n" }.joined(separator: "\n")
+
+    /// The page reports where the reader has scrolled to.
+    private func report(_ harness: Harness, _ line: Int, heading: Int? = nil) {
+        harness.session.handle(.scroll(position: SavedPosition(line: line, offset: 0), heading: heading))
+    }
+
+    /// The page reports where a scroll of its own left it: where one of the app's moves landed, or
+    /// a placement after a patch or a theme settling.
+    private func land(_ harness: Harness, _ line: Int, heading: Int? = nil) {
+        harness.session.handle(.scroll(position: SavedPosition(line: line, offset: 0), heading: heading, byPage: true))
+    }
+
+    private func place(_ line: Int) -> RecordingPage.Event { .scroll(SavedPosition(line: line, offset: 0)) }
+
+    @Test func sidebarPickRecordsAJump() throws {
+        let harness = try Harness(Self.threeSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 2, heading: 0)
+        #expect(!harness.session.canGoBack)
+
+        harness.session.scrollToHeading(1)
+        land(harness, 4, heading: 1)
+        #expect(harness.session.canGoBack)
+        #expect(!harness.session.canGoForward)
+
+        harness.session.goBack()
+        #expect(harness.page.events.last == place(2))
+        #expect(!harness.session.canGoBack)
+        #expect(harness.session.canGoForward)
+        land(harness, 2, heading: 0)
+
+        harness.session.goForward()
+        #expect(harness.page.events.last == place(4))
+        #expect(harness.session.canGoBack)
+        #expect(!harness.session.canGoForward)
+    }
+
+    /// Anchor links, heading picks and commands, and Top and Bottom are all jumps; Back undoes them
+    /// one at a time, latest first.
+    @Test func everyKindOfJumpIsRecorded() throws {
+        let harness = try Harness(Self.threeSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 0)
+        harness.session.handleLink("#two")
+        land(harness, 4, heading: 1)
+        harness.session.scrollToEdge(bottom: true)
+        land(harness, 10, heading: 2)
+        harness.session.scrollToEdge(bottom: false)
+        land(harness, 0)
+        harness.session.scrollToHeading(2, as: .headingCommand)
+        land(harness, 8, heading: 2)
+        harness.session.scrollToHeading(0, as: .sidebarKeys)
+        land(harness, 1, heading: 0)
+
+        let mark = harness.page.mark
+        for line in [8, 0, 10, 4, 0] {
+            harness.session.goBack()
+            land(harness, line)
+        }
+        #expect(!harness.session.canGoBack)
+        #expect(harness.page.events(since: mark) == [place(8), place(0), place(10), place(4), place(0)])
+    }
+
+    @Test func topAndBottomGoToThePage() throws {
+        let harness = try Harness(Self.threeSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        harness.session.scrollToEdge(bottom: true)
+        harness.session.scrollToEdge(bottom: false)
+        #expect(harness.page.events(since: mark) == [.edge(bottom: true), .edge(bottom: false)])
+    }
+
+    /// Scrolling, a link that leaves the document (another Markdown file opens in its own window, a
+    /// web page in the browser) and a link to no heading are not jumps within it.
+    @Test func plainScrollingAndOtherLinksRecordNothing() throws {
+        let harness = try Harness(Self.threeSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 0)
+        report(harness, 4, heading: 1)
+        report(harness, 8, heading: 2)
+        harness.session.handleLink("other.md#part")
+        harness.session.handleLink("https://example.com/")
+        harness.session.handleLink("#nowhere")
+        #expect(!harness.session.canGoBack)
+        let mark = harness.page.mark
+        harness.session.goBack()
+        harness.session.goForward()
+        #expect(harness.page.events(since: mark).isEmpty)
+    }
+
+    /// Before the page has reported where it stands there is no place to come back to.
+    @Test func aJumpBeforeAnyReportRecordsNothing() throws {
+        let harness = try Harness(Self.threeSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        harness.session.scrollToHeading(1)
+        #expect(!harness.session.canGoBack)
+    }
+
+    /// A link from another document opens this one at a heading straight after its first render:
+    /// the restored place was never seen, so there is nothing to go back to. Once the document is
+    /// showing, such a link is a jump like any other.
+    @Test func anAnchorGivenBeforeTheFirstRenderIsNotAJump() throws {
+        let harness = try Harness(Self.threeSections, savedPosition: SavedPosition(line: 6, offset: 0))
+        defer { harness.cleanUp() }
+        harness.session.start()
+        harness.session.scrollToAnchor("three")
+        harness.session.handle(.ready)
+        #expect(harness.page.events.last == .heading(2))
+        #expect(!harness.session.canGoBack)
+
+        land(harness, 8, heading: 2)
+        harness.session.scrollToAnchor("one")
+        #expect(harness.session.canGoBack)
+    }
+
+    /// Back pressed twice before the page reports the first still steps back twice, and Forward
+    /// then retraces both steps.
+    @Test func backTwiceWithoutWaitingStepsBackTwice() throws {
+        let harness = try Harness(Self.threeSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 0)
+        harness.session.scrollToHeading(1)
+        land(harness, 4, heading: 1)
+        harness.session.scrollToHeading(2)
+        land(harness, 8, heading: 2)
+
+        let mark = harness.page.mark
+        harness.session.goBack()
+        harness.session.goBack()
+        harness.session.goForward()
+        harness.session.goForward()
+        #expect(harness.page.events(since: mark) == [place(4), place(0), place(4), place(8)])
+    }
+
+    // Without the page reporting between steps, each move starts from where the last one was going.
+
+    /// Command-Down, then Command-[ before the page has reported: Back returns to the start, and
+    /// Forward goes to the bottom.
+    @Test func aJumpThenBackThenForwardWithoutReportsReturnsToTheJumpsTarget() throws {
+        let harness = try Harness(Self.threeSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 4, heading: 1)
+        let mark = harness.page.mark
+        harness.session.scrollToEdge(bottom: true)
+        harness.session.goBack()
+        #expect(harness.session.canGoForward)
+        harness.session.goForward()
+        #expect(harness.page.events(since: mark) == [.edge(bottom: true), place(4), .edge(bottom: true)])
+        #expect(harness.session.canGoBack)
+        #expect(!harness.session.canGoForward)
+    }
+
+    @Test func twoPicksWithoutReportsThenBackLandsOnTheFirstThenTheStart() throws {
+        let harness = try Harness(Self.threeSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 0)
+        harness.session.scrollToHeading(1)
+        harness.session.scrollToHeading(2)
+        let mark = harness.page.mark
+        harness.session.goBack()
+        harness.session.goBack()
+        #expect(harness.page.events(since: mark) == [.heading(1), place(0)])
+        #expect(!harness.session.canGoBack)
+    }
+
+    @Test func aPickThenTopThenBackTwiceWithoutReports() throws {
+        let harness = try Harness(Self.threeSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 4, heading: 1)
+        harness.session.scrollToHeading(2)
+        harness.session.scrollToEdge(bottom: false)
+        let mark = harness.page.mark
+        harness.session.goBack()
+        harness.session.goBack()
+        #expect(harness.page.events(since: mark) == [.heading(2), place(4)])
+        #expect(!harness.session.canGoBack)
+        harness.session.goForward()
+        harness.session.goForward()
+        #expect(harness.page.events(since: mark).suffix(2) == [.heading(2), .edge(bottom: false)])
+    }
+
+    // Jumps that do not move, and runs of steps.
+
+    @Test func topAtTheTopLeavesNothingToGoBackTo() throws {
+        let harness = try Harness(Self.threeSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        // Straight after opening: the page's first report is of its own placement.
+        harness.session.handle(.scroll(position: SavedPosition(line: 0, offset: -16), heading: nil, byPage: true))
+        harness.session.scrollToEdge(bottom: false)
+        harness.session.handle(.scroll(position: SavedPosition(line: 0, offset: -16.4), heading: nil, byPage: true))
+        #expect(!harness.session.canGoBack)
+        let mark = harness.page.mark
+        harness.session.goBack()
+        #expect(harness.page.events(since: mark).isEmpty)
+    }
+
+    /// Arrowing through the sidebar, or Next Heading again and again, is one step back.
+    @Test func aRunOfStepsGoesBackInOneStep() throws {
+        for kind in [JumpHistory.Kind.sidebarKeys, .headingCommand] {
+            let harness = try Harness(Self.sixSections)
+            defer { harness.cleanUp() }
+            harness.open()
+            report(harness, 0)
+            for heading in 1...5 {
+                harness.session.scrollToHeading(heading, as: kind)
+                land(harness, heading * 4, heading: heading)
+                // The scroll event's own report of the same landing, which the page also made.
+                land(harness, heading * 4, heading: heading)
+            }
+            harness.session.goBack()
+            #expect(harness.page.events.last == place(0), "\(kind)")
+            #expect(!harness.session.canGoBack, "\(kind)")
+        }
+    }
+
+    /// The reader's own scrolling between two steps ends the run: two entries.
+    @Test func stepScrollStepIsTwoEntries() throws {
+        let harness = try Harness(Self.sixSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 0)
+        harness.session.scrollToHeading(1, as: .headingCommand)
+        land(harness, 4, heading: 1)
+        report(harness, 6, heading: 1)
+        harness.session.scrollToHeading(2, as: .headingCommand)
+        land(harness, 8, heading: 2)
+        let mark = harness.page.mark
+        harness.session.goBack()
+        land(harness, 6, heading: 1)
+        harness.session.goBack()
+        #expect(harness.page.events(since: mark) == [place(6), place(0)])
+    }
+
+    /// Click H2, then Next Heading and Previous Heading, each landing reported: the run brought the
+    /// reader back to H2, so Back skips H2 and goes to where the reader was before the click.
+    @Test func backSkipsTheHeadingARunReturnedTo() throws {
+        let harness = try Harness(Self.sixSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 1, heading: 0)
+        harness.session.scrollToHeading(2)
+        land(harness, 7, heading: 2)
+        harness.session.scrollToHeading(3, as: .headingCommand)
+        land(harness, 11, heading: 3)
+        harness.session.scrollToHeading(2, as: .headingCommand)
+        land(harness, 7, heading: 2)
+        #expect(harness.session.canGoBack)
+        let mark = harness.page.mark
+        harness.session.goBack()
+        #expect(harness.page.events(since: mark) == [place(1)])
+        #expect(!harness.session.canGoBack)
+    }
+
+    /// The restore at opening, and its pending anchor, report landing after a jump made at once:
+    /// neither takes the jump's place.
+    @Test func theOpeningScrollsDoNotDisturbAJumpMadeAtOnce() throws {
+        let harness = try Harness(Self.sixSections, savedPosition: SavedPosition(line: 9, offset: 0))
+        defer { harness.cleanUp() }
+        harness.session.start()
+        harness.session.scrollToAnchor("part-1")
+        harness.session.handle(.ready)
+        harness.session.scrollToHeading(4)
+        // The page's reports arrive now: the first render's patch, the restore, the anchor, the jump.
+        land(harness, 0)
+        land(harness, 9, heading: 2)
+        land(harness, 3, heading: 1)
+        #expect(harness.session.canGoBack)
+        land(harness, 15, heading: 4)
+        let mark = harness.page.mark
+        harness.session.goBack()
+        // Back to the heading the document was opened at (kept as that heading).
+        #expect(harness.page.events(since: mark) == [.heading(1)])
+    }
+
+    /// A placement the page makes itself between two steps (a patch landing, a theme settling)
+    /// is not the reader scrolling: the steps stay one entry.
+    @Test func aPagePlacementBetweenTwoStepsKeepsTheRun() throws {
+        let harness = try Harness(Self.sixSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 0)
+        harness.session.scrollToHeading(1, as: .headingCommand)
+        land(harness, 4, heading: 1)
+        land(harness, 5, heading: 1)
+        harness.session.scrollToHeading(2, as: .headingCommand)
+        land(harness, 8, heading: 2)
+        let mark = harness.page.mark
+        harness.session.goBack()
+        #expect(harness.page.events(since: mark) == [place(0)])
+        #expect(!harness.session.canGoBack)
+    }
+
+    /// The history belongs to the window while it is open: a stopped session has none, and the same
+    /// file opened again (with the same position store) starts with none, at its last place.
+    @Test func theHistoryIsNotSaved() throws {
+        let harness = try Harness(Self.threeSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 0)
+        harness.session.scrollToHeading(2)
+        land(harness, 8, heading: 2)
+        harness.session.stop()
+        #expect(!harness.session.canGoBack)
+
+        let page = RecordingPage()
+        let reopened = DocumentSession(
+            url: harness.file, loaded: try DocumentLoader.load(harness.file), page: page, settings: harness.settings,
+            positions: harness.positions, highlights: harness.highlights, undoManager: UndoManager(),
+            environment: DocumentSession.Environment(writeClipboard: { _ in }, open: { _, _ in }))
+        defer { reopened.stop() }
+        reopened.start()
+        reopened.handle(.ready)
+        #expect(page.events.contains(place(8)))
+        #expect(!reopened.canGoBack)
+        #expect(!reopened.canGoForward)
+    }
+
+    /// A rebuilt page's session takes the window's history over, with any run ended.
+    @Test func carriedJumpsGoBackFromTheNewSession() throws {
+        let harness = try Harness(Self.threeSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 0)
+        harness.session.scrollToHeading(2, as: .headingCommand)
+        land(harness, 8, heading: 2)
+        harness.session.stop()
+
+        let page = RecordingPage()
+        let rebuilt = DocumentSession(
+            url: harness.file, loaded: try DocumentLoader.load(harness.file), page: page, settings: harness.settings,
+            positions: harness.positions, highlights: harness.highlights, undoManager: UndoManager(),
+            environment: DocumentSession.Environment(writeClipboard: { _ in }, open: { _, _ in }))
+        defer { rebuilt.stop() }
+        rebuilt.carryJumps(from: harness.session)
+        rebuilt.start()
+        rebuilt.handle(.ready)
+        #expect(rebuilt.canGoBack)
+        rebuilt.scrollToHeading(1, as: .headingCommand)
+        rebuilt.handle(.scroll(position: SavedPosition(line: 4, offset: 0), heading: 1, byPage: true))
+        rebuilt.goBack()
+        #expect(page.events.last == place(8), "the carried run is over: the new step is its own entry")
+    }
+
     // MARK: Links and copying
 
     @Test func linkToARefusedSchemeIsNotOpened() throws {
@@ -1278,6 +1718,73 @@ private let tasksText = """
         harness.session.handleLink("x-apple.systempreferences:com.apple.preference.security")
         #expect(harness.page.events(since: mark) == [.notice("That kind of link is not opened: x-apple.systempreferences")])
         #expect(harness.opened.isEmpty)
+    }
+
+    /// A mail link opens with only the addressee and the header fields the core keeps
+    /// (`LinkTarget.mailAddress`): some mail apps attach the local file an `attach` field names.
+    /// One whose field names cannot be judged is refused; Copy Link follows the same rule.
+    @Test func mailLinksOpenAndCopyOnlyTheFieldsKept() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        harness.session.handleLink("mailto:a@b.example?subject=Hi&attach=/etc/passwd#x")
+        harness.session.handleLink("mailto:a@b.example?%ZZ=x")
+        harness.session.copyLink("mailto:a@b.example?ATTACH=x&body=B")
+        #expect(harness.opened == [.mail(URL(string: "mailto:a@b.example?subject=Hi")!)])
+        #expect(harness.clipboard == ["mailto:a@b.example?body=B"])
+        #expect(harness.page.events(since: mark) == [
+            .notice("That kind of link is not opened: mailto"), .notice("Copied."),
+        ])
+    }
+
+    /// A linked document that cannot be opened is reported by the page's notice in fixed words that
+    /// name no file: the name came from the document, which could make an alert say anything.
+    @Test func aLinkedDocumentThatCannotBeOpenedGivesAFixedNotice() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        harness.failOpens = true
+        let mark = harness.page.mark
+        harness.session.handleLink("%E2%80%AEtxt.exe%20missing.md")
+        #expect(harness.opened.count == 1)
+        #expect(harness.page.events(since: mark) == [.notice("That linked document could not be opened.")])
+    }
+
+    /// A web address without `//` and a host is refused by the link policy, so it is not opened.
+    @Test func badlyFormedWebLinksAreNotOpened() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        harness.session.handleLink("https:apple.com@evil.example/")
+        harness.session.copyLink("https:/x")
+        harness.session.handleLink("https://apple.com%e3%80%82evil.example/")
+        harness.session.copyLink("https://apple.com%e3%80%82evil.example/")
+        #expect(harness.opened.isEmpty)
+        #expect(harness.clipboard.isEmpty)
+        #expect(harness.page.events(since: mark) == [
+            .notice("That web address is badly formed, so it is not opened."),
+            .notice("That web address is badly formed, so it is not copied."),
+            .notice("That web address is badly formed, so it is not opened."),
+            .notice("That web address is badly formed, so it is not copied."),
+        ])
+    }
+
+    /// A destination over `LinkLimit.maximumLength` is neither followed nor copied.
+    @Test func aLinkTooLongIsNotFollowed() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        let long = "https://example.com/" + String(repeating: "a", count: LinkLimit.maximumLength)
+        harness.session.handleLink(long)
+        harness.session.copyLink(long)
+        #expect(harness.opened.isEmpty)
+        #expect(harness.clipboard.isEmpty)
+        #expect(harness.page.events(since: mark) == [
+            .notice("That link is too long, so it is not opened."), .notice("That link is too long, so it is not copied."),
+        ])
     }
 
     @Test func linkToAnAnchorScrolls() throws {
@@ -1312,6 +1819,33 @@ private let tasksText = """
         harness.session.handle(.copy("let a = 1\n"))
         #expect(harness.clipboard == ["let a = 1\n"])
         #expect(harness.page.events(since: mark) == [.notice("Copied.")])
+    }
+
+    /// Copy Link copies what following the link would open, under the same rules: a relative link
+    /// as the file it names, an anchor as this document at that heading, and nothing for a refused one.
+    @Test func copyLinkCopiesWhatTheLinkOpens() throws {
+        let harness = try Harness(tasksText)
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        harness.session.copyLink("https://example.com/a?b=c#d")
+        harness.session.copyLink("mailto:someone@example.com")
+        harness.session.copyLink("other notes.md#part two")
+        harness.session.copyLink("run-me.command")
+        harness.session.copyLink("#second-part")
+        harness.session.copyLink("javascript:alert(1)")
+        harness.session.copyLink("")
+        let folder = harness.folder.standardizedFileURL
+        #expect(harness.clipboard == [
+            "https://example.com/a?b=c#d",
+            "mailto:someone@example.com",
+            folder.appending(path: "other notes.md").absoluteString + "#part%20two",
+            folder.appending(path: "run-me.command").absoluteString,
+            harness.file.absoluteString + "#second-part",
+        ])
+        #expect(harness.page.events(since: mark) == Array(repeating: .notice("Copied."), count: 5)
+            + [.notice("That kind of link is not copied: javascript")])
+        #expect(harness.opened.isEmpty)
     }
 
     // MARK: Moving and stopping

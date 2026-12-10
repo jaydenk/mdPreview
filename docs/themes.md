@@ -21,7 +21,8 @@ A file is used when it:
 - sets at least one `--mdp-` variable.
 
 Any other `.css` file is left out of the theme menu and Settings. If the theme you chose stops loading (deleted,
-broken, too large), mdPreview shows the System theme instead and tells you.
+broken, too large), mdPreview shows the System theme instead and tells you. If you edit the theme you
+chose, the page shows the edit when you next switch to mdPreview's window.
 
 A variable your theme does not set keeps its built-in value, which is the System theme's light
 colour. That suits a light theme that changes a few things. A dark theme has to set every colour
@@ -42,7 +43,7 @@ A theme may start with a comment holding two optional keys:
  */
 ```
 
-- `@name` is the name shown in menus. Without it, the file name without `.css` is used.
+- `@name` is the name shown in menus. Without it, the file name without `.css` is used. Either way, control, bidirectional and other invisible formatting characters are taken out, and line or paragraph separators become spaces, so a name cannot read differently in a menu from what it is.
 - `@appearance` is `light`, `dark` or `auto`. It sets the window's own appearance, so the title
   bar matches the page. Without it, a theme containing `prefers-color-scheme` counts as `auto`,
   and any other as `light`.
@@ -57,6 +58,32 @@ checkboxes and scroll bars match. A light-only or dark-only theme sets `color-sc
 `color-scheme: dark;`.
 
 Printing always uses a light palette, whatever the theme.
+
+## Increase Contrast
+
+When the Mac's Increase Contrast setting is on (System Settings › Accessibility › Display), the
+page matches `@media (prefers-contrast: more)`. The System theme uses it to take the High Contrast
+theme's text colours (`--mdp-color-text`, `--mdp-color-text-secondary`, `--mdp-color-heading`,
+`--mdp-color-notice-text`, `--mdp-code-text`) and its border colour (`--mdp-color-border`, which
+also draws rules), light and dark. The High Contrast theme is the same either way.
+
+Your own theme is unaffected unless it opts in the same way. Put the contrast blocks after the dark
+block, so they win over it:
+
+```css
+@media (prefers-contrast: more) {
+    :root {
+        --mdp-color-text: #000000;
+        --mdp-color-border: #595959;
+    }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+    :root {
+        --mdp-color-text: #ffffff;
+        --mdp-color-border: #a6a6a6;
+    }
+}
+```
 
 ## The variables
 
@@ -108,6 +135,11 @@ Code colours (highlighting groups related kinds onto each):
 | `--mdp-code-meta` | Preprocessor lines, annotations such as `@MainActor`, list bullets. |
 | `--mdp-code-addition` | Added lines in a diff (also tints their background). |
 | `--mdp-code-deletion` | Removed lines in a diff (also tints their background). |
+
+The words of the notice and of the remote images bar are drawn as generated content
+(`content: attr(data-text)` on `#mdp-notice::before`, `#mdp-remote-images span::before` and
+`#mdp-remote-images button::before`), so that Find does not land on them. A theme that sets `content` on any of
+those replaces the words; style them with the variables above instead.
 
 ## An example
 

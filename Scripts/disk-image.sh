@@ -6,19 +6,29 @@
 # by its file's path, is not, and is the one hdiutil verb used here.
 
 # whole_disk: reads an attach result as a plist on standard input (diskutil image attach --plist, or one entry of
-# hdiutil info -plist) and prints its whole-disk device as /dev/diskN: the first of its system entities with no slice
-# number. (An APFS image also brings a synthesised container disk; ejecting the image's own disk removes both.)
+# hdiutil info -plist) and prints its whole-disk device as /dev/diskN: the dev-entry of the system entity whose
+# content-hint is GUID_partition_scheme, the disk holding the image's partition map, wherever it is in the list. An
+# APFS image also brings a synthesised container disk, another whole disk with no slice number, and nothing promises
+# which comes first; ejecting the partition map's disk removes both. The images these scripts make (diskutil image
+# create from) have a GUID partition map. An attachment without one (an image with no partition map has a single
+# whole disk) gets the first whole disk listed, so that every attachment is still seen, and so released; this also
+# decides whether image_devices counts an image as attached at all.
 whole_disk() {
-  local plist dev k=0
+  local plist entity dev first="" k=0
   plist=$(cat)
-  while dev=$(plutil -extract "system-entities.$k.dev-entry" raw -o - - <<<"$plist" 2>/dev/null); do
+  while entity=$(plutil -extract "system-entities.$k" xml1 -o - - <<<"$plist" 2>/dev/null); do
+    dev=$(plutil -extract dev-entry raw -o - - <<<"$entity" 2>/dev/null || true)
     if [[ "$dev" =~ ^(/dev/)?disk[0-9]+$ ]]; then
-      echo "/dev/${dev#/dev/}"
-      return 0
+      if [[ "$(plutil -extract content-hint raw -o - - <<<"$entity" 2>/dev/null || true)" == GUID_partition_scheme ]]; then
+        echo "/dev/${dev#/dev/}"
+        return 0
+      fi
+      [[ -n "$first" ]] || first="/dev/${dev#/dev/}"
     fi
     k=$((k + 1))
   done
-  return 1
+  [[ -n "$first" ]] || return 1
+  echo "$first"
 }
 
 # image_real_path <file>: the file's path with its folders' links resolved (/var is /private/var), or the path as given

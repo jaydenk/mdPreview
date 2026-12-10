@@ -17,10 +17,15 @@ import os
         /// Makes a watcher whose events arrive on the main queue.
         var makeWatcher: (URL, @escaping @Sendable (FileWatcher.Event) -> Void) -> FileWatcher
         var writeClipboard: (String) -> Void
-        var open: (LinkTarget) -> Void
+        /// Acts on a link; calls the closure, on the main actor, if a linked document cannot be opened.
+        var open: (LinkTarget, _ failed: @escaping () -> Void) -> Void
         /// Whether a file lies inside the app's own bundle (the bundled notices). Such a file is
         /// shown with its boxes disabled and never written, so nothing inside a signed bundle changes.
         var isInsideAppBundle: (URL) -> Bool
+        /// Whether the reader has asked for less motion (System Settings › Accessibility › Display ›
+        /// Reduce Motion). Off unless given, so nothing (a test least of all) reads the real setting
+        /// without saying so; the app's live environment reads it.
+        var reducesMotion: () -> Bool
 
         /// The clipboard and opening links have no defaults, so nothing (a test least of all)
         /// reaches the real ones without saying so.
@@ -33,8 +38,9 @@ import os
                 FileWatcher(url: url, queue: .main, onEvent: onEvent)
             },
             writeClipboard: @escaping (String) -> Void,
-            open: @escaping (LinkTarget) -> Void,
-            isInsideAppBundle: @escaping (URL) -> Bool = Environment.isInsideAppBundle
+            open: @escaping (LinkTarget, _ failed: @escaping () -> Void) -> Void,
+            isInsideAppBundle: @escaping (URL) -> Bool = Environment.isInsideAppBundle,
+            reducesMotion: @escaping () -> Bool = { false }
         ) {
             self.load = load
             self.toggle = toggle
@@ -42,6 +48,7 @@ import os
             self.writeClipboard = writeClipboard
             self.open = open
             self.isInsideAppBundle = isInsideAppBundle
+            self.reducesMotion = reducesMotion
         }
 
         /// Whether `url`, symbolic links resolved, is inside `Bundle.main`'s bundle.
@@ -62,6 +69,13 @@ import os
         static let copied = "Copied."
         static let notUTF8 = "This file is not valid UTF-8, so ticking is turned off."
         static func refusedLink(_ scheme: String) -> String { "That kind of link is not opened: \(scheme)" }
+        static func refusedLinkCopy(_ scheme: String) -> String { "That kind of link is not copied: \(scheme)" }
+        static let badWebLink = "That web address is badly formed, so it is not opened."
+        static let badWebLinkCopy = "That web address is badly formed, so it is not copied."
+        static let longLink = "That link is too long, so it is not opened."
+        static let longLinkCopy = "That link is too long, so it is not copied."
+        /// Fixed words: the file's name came from the document, so it is not repeated.
+        static let linkedDocumentNotOpened = "That linked document could not be opened."
     }
 
     private static let log = Logger(subsystem: "mdpreview.app", category: "session")
@@ -77,19 +91,24 @@ import os
     }
     public private(set) var currentHeading: Int?
     public private(set) var isFileMissing = false
+    /// The file is there but cannot be written (its permissions, or a read-only volume). Read when
+    /// the session is made, on each reload and after a refused tick; false while the file is missing.
+    public private(set) var isReadOnly: Bool
     /// The reader allows remote images everywhere, or has allowed them for this document.
     public var allowsRemoteImages: Bool { settings.alwaysLoadRemoteImages || remoteImagesAllowedHere }
     /// How many chunks the page currently shows.
     var shownChunkCount: Int { shown.count }
-    /// Called when the document, its progress, the current heading or the missing state changed.
+    /// Called when the document, its progress, the current heading, the missing state or the
+    /// read-only state changed.
     public var onChange: (() -> Void)?
 
     /// Weak: the page's owner owns the session too.
     private weak var page: (any PageSink)?
     private let settings: AppSettings
     private let positions: PositionStore
-    /// The theme a chosen theme is shown as: itself, or the default while its file cannot be loaded.
-    private let resolveTheme: (String) -> String
+    /// The theme a chosen theme is shown as (itself, or the default while its file cannot be loaded)
+    /// and the revision of its stylesheet, which changes when the file is edited.
+    private let resolveTheme: (String) -> (id: String, revision: String)
     private let highlights: HighlightCache
     private let undoManager: UndoManager
     private let environment: Environment
@@ -106,10 +125,12 @@ import os
     private(set) var isStopped = false
 
     // What the page shows. Meaningful once `hasRendered`.
-    private var hasRendered = false
+    private(set) var hasRendered = false
     private var shown: [Chunk] = []
     private var shownBlockedImages = 0
-    private(set) var shownThemeID = ""
+    /// The theme the page was last given, and the revision of its stylesheet.
+    private var shownTheme = (id: "", revision: "")
+    var shownThemeID: String { shownTheme.id }
     private var shownAlwaysLoad = false
     /// The revision of the last patch sent. The page echoes it with each click, so a click made
     /// on content that has since been replaced (whose task indexes may now mean other tasks) can
@@ -148,6 +169,14 @@ import os
     private var lastSavedPosition: SavedPosition?
     private var lastSaveTime: ContinuousClock.Instant?
     private var pendingSave: Task<Void, Never>?
+    /// The places this document's jumps started from (`JumpHistory`), for Back and Forward. The
+    /// window carries it to the session of a page rebuilt after its web content process ended; it is
+    /// never saved.
+    private(set) var jumps = JumpHistory()
+    /// Where the reader is, for Back and Forward: the place the page last reported, or the heading or
+    /// edge the latest move is going to, until the page reports landing there. Nil until the page has
+    /// reported (or the restore has said) where it stands.
+    private var here: JumpHistory.Place?
 
     /// What an undo (or redo) looks for: the task's line as the tick left it, its index, and how
     /// many outside changes had been adopted when it was made.
@@ -169,7 +198,7 @@ import os
     /// that arrived while more is still coming; tests change them.
     init(url: URL, loaded: LoadedDocument, page: any PageSink, settings: AppSettings,
          positions: PositionStore, highlights: HighlightCache, undoManager: UndoManager, environment: Environment,
-         resolveTheme: @escaping (String) -> String = { $0 },
+         resolveTheme: @escaping (String) -> (id: String, revision: String) = { ($0, "") },
          positionSaveInterval: Duration = .seconds(1), highlightRefreshInterval: Duration = .milliseconds(150))
     {
         self.url = url
@@ -183,6 +212,7 @@ import os
         self.resolveTheme = resolveTheme
         self.positionSaveInterval = positionSaveInterval
         self.highlightRefreshInterval = highlightRefreshInterval
+        isReadOnly = Self.isReadOnly(url)
     }
 
     // MARK: - Lifecycle
@@ -255,25 +285,98 @@ import os
         case .copy(let text):
             environment.writeClipboard(text)
             notify(Notice.copied)
-        case .scroll(let position, let heading):
-            scrolled(to: position, heading: heading)
+        case .scroll(let position, let heading, let byPage):
+            scrolled(to: position, heading: heading, byPage: byPage)
         case .loadRemoteImages:
             remoteImagesAllowedHere = true
             refreshPage()
+        case .hover:
+            // The window shows the link's destination (`LinkStatus`); the document is not involved.
+            break
         }
     }
 
     public func handleLink(_ href: String) {
         guard !isStopped else { return }
-        switch LinkTarget.classify(href, relativeTo: url) {
+        guard !LinkLimit.isTooLong(href) else {
+            notify(Notice.longLink)
+            return
+        }
+        switch Self.followable(href, document: url) {
         case .anchor(let anchor):
             if let index = headingIndex(forAnchor: anchor) { scrollToHeading(index) }
         case .refused(let scheme):
             // An empty link has no scheme to name and nothing to open.
-            if !scheme.isEmpty { notify(Notice.refusedLink(scheme)) }
+            if Self.isWebScheme(scheme) {
+                notify(Notice.badWebLink)
+            } else if !scheme.isEmpty {
+                notify(Notice.refusedLink(scheme))
+            }
         case let target:
-            environment.open(target)
+            environment.open(target) { [weak self] in
+                MainActor.assumeIsolated { self?.notify(Notice.linkedDocumentNotOpened) }
+            }
         }
+    }
+
+    /// What following `href` in the document at `document` does, as the app acts on it: classified
+    /// by `LinkTarget.classify`, and a mail link keeps only the fields `LinkTarget.mailAddress`
+    /// allows, judged from the address as written (as `classify` cleans it), and is refused when
+    /// that cannot be judged. Following, Copy Link and the link status all use this.
+    nonisolated static func followable(_ href: String, document: URL) -> LinkTarget {
+        let target = LinkTarget.classify(href, relativeTo: document)
+        guard case .mail = target else { return target }
+        var scalars = String.UnicodeScalarView()
+        scalars.append(contentsOf: href.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F })
+        let written = String(scalars).trimmingCharacters(in: CharacterSet(charactersIn: " "))
+        guard let kept = LinkTarget.mailAddress(written), let url = URL(string: kept) else {
+            return .refused("mailto")
+        }
+        return .mail(url)
+    }
+
+    /// `http` and `https` are refused only when badly formed (`LinkTarget.classify`).
+    nonisolated static func isWebScheme(_ scheme: String) -> Bool { scheme == "http" || scheme == "https" }
+
+    /// Copy Link: copies what following `href` would open, under the same rules. A web or mail
+    /// link is copied as its address, a local file (relative ones resolved against the document's
+    /// folder) as its `file:` URL, and an anchor as this document at that heading. A refused link
+    /// copies nothing.
+    public func copyLink(_ href: String) {
+        guard !isStopped else { return }
+        guard !LinkLimit.isTooLong(href) else {
+            notify(Notice.longLinkCopy)
+            return
+        }
+        let text: String
+        switch Self.followable(href, document: url) {
+        case .web(let link), .mail(let link):
+            text = link.absoluteString
+        case .markdownFile(let file, let anchor):
+            text = Self.address(of: file, anchor: anchor)
+        case .otherFile(let file):
+            text = file.absoluteString
+        case .anchor(let anchor):
+            text = Self.address(of: url, anchor: anchor)
+        case .refused(let scheme):
+            if Self.isWebScheme(scheme) {
+                notify(Notice.badWebLinkCopy)
+            } else if !scheme.isEmpty {
+                notify(Notice.refusedLinkCopy(scheme))
+            }
+            return
+        }
+        environment.writeClipboard(text)
+        notify(Notice.copied)
+    }
+
+    /// `file`'s URL, with `anchor` as its fragment when there is one.
+    private static func address(of file: URL, anchor: String?) -> String {
+        guard let anchor, var parts = URLComponents(url: file, resolvingAgainstBaseURL: true) else {
+            return file.absoluteString
+        }
+        parts.fragment = anchor
+        return parts.url?.absoluteString ?? file.absoluteString
     }
 
     /// Scrolls to the heading whose anchor is `anchor`: now if the page has rendered, otherwise
@@ -297,9 +400,97 @@ import os
     /// How many remote images the page shows as blocked.
     public var blockedRemoteImages: Int { hasRendered ? shownBlockedImages : 0 }
 
-    public func scrollToHeading(_ index: Int) {
+    /// Goes to a heading: a jump, which Back undoes. `kind` is `.leap` for a click in the sidebar or
+    /// a link to an anchor; a keyboard move in the sidebar or a heading command is a step, and a run
+    /// of steps of one kind is one jump (`JumpHistory`).
+    func scrollToHeading(_ index: Int, as kind: JumpHistory.Kind = .leap) {
         guard !isStopped, hasRendered, document.headings.indices.contains(index) else { return }
-        page?.scrollToHeading(index)
+        jump(to: .heading(index), kind: kind)
+    }
+
+    /// Go ▸ Top and Bottom: a jump to the start or the end of the document.
+    public func scrollToEdge(bottom: Bool) {
+        guard !isStopped, hasRendered else { return }
+        jump(to: .edge(bottom: bottom), kind: .leap)
+    }
+
+    // MARK: - Back and Forward
+
+    /// Whether Back goes somewhere other than where the reader is.
+    public var canGoBack: Bool {
+        guard canMoveThroughJumps, let here else { return false }
+        return jumps.canGoBack(from: here)
+    }
+
+    /// Whether Forward goes somewhere other than where the reader is.
+    public var canGoForward: Bool {
+        guard canMoveThroughJumps, let here else { return false }
+        return jumps.canGoForward(from: here)
+    }
+
+    /// Back and Forward start from where the reader is, which is known once a jump has been
+    /// recorded, unless the page was rebuilt and has not rendered yet.
+    private var canMoveThroughJumps: Bool { !isStopped && hasRendered && here != nil }
+
+    /// A page rebuilt after its web content process ended shows the same document in the same window:
+    /// its session takes over the retired one's history, with any run of steps ended.
+    func carryJumps(from retired: DocumentSession) {
+        jumps = retired.jumps
+        jumps.breakRun()
+    }
+
+    /// Returns to where the last jump started.
+    public func goBack() {
+        guard canMoveThroughJumps, let here, let place = jumps.back(from: here) else { return }
+        move(to: place)
+    }
+
+    /// Goes again to where Back was last pressed.
+    public func goForward() {
+        guard canMoveThroughJumps, let here, let place = jumps.forward(from: here) else { return }
+        move(to: place)
+    }
+
+    /// Records a jump of `kind` from where the reader is (if that is known yet) and makes it.
+    private func jump(to target: JumpHistory.Place, kind: JumpHistory.Kind) {
+        if let here { jumps.record(from: here, kind: kind) }
+        move(to: target)
+    }
+
+    /// Asks the page to go to `place`, which is where the reader is from now on for Back and Forward,
+    /// so a command given before the page reports landing goes on from there.
+    private func move(to place: JumpHistory.Place) {
+        switch place {
+        case .position(let position): page?.scroll(to: position)
+        case .heading(let index): page?.scrollToHeading(index)
+        case .edge(let bottom): page?.scrollToEdge(bottom: bottom)
+        }
+        here = place
+    }
+
+    /// A report of where the page stands, made by the reader's scrolling or by the page's own
+    /// (`byPage`: one of the app's moves, a restore, a placement after a patch or a theme settling).
+    /// Only the reader's ends a run of steps. Either says where the reader is now, with one exception:
+    /// while a move is going to a heading, a report from the page that is not at that heading is an
+    /// earlier move's landing or a placement, and the heading stays where the reader is going. A
+    /// report from the page landing at the heading or edge being gone to turns that target, wherever
+    /// the history keeps it, into the position, so it compares with positions.
+    private func noteReport(_ position: SavedPosition, heading: Int?, byPage: Bool) {
+        guard byPage else {
+            jumps.breakRun()
+            here = .position(position)
+            return
+        }
+        switch here {
+        case .heading(let index):
+            guard heading == index else { return }
+            jumps.resolve(.heading(index), to: position)
+        case .edge(let bottom):
+            jumps.resolve(.edge(bottom: bottom), to: position)
+        case .position, nil:
+            break
+        }
+        here = .position(position)
     }
 
     /// The heading whose anchor is `anchor`, compared exactly, then ignoring case.
@@ -334,14 +525,15 @@ import os
         hasRendered = true
         // The theme first: the page keeps a position restored while the theme's stylesheet loads
         // and places it again once the stylesheet has loaded, so it holds in the theme's metrics.
-        shownThemeID = resolveTheme(settings.themeID)
-        page.setTheme(id: shownThemeID)
+        shownTheme = resolveTheme(settings.themeID)
+        page.setTheme(id: shownTheme.id, revision: shownTheme.revision)
         if let position = latestPosition ?? positions.position(for: url) {
             page.scroll(to: position)
             // The restored position counts as saved just now, so the page's first reports cannot
             // replace it before the reader has moved.
             reportsBeforeRestore = 1
             latestPosition = position
+            here = .position(position)
             lastSavedPosition = position
             lastSaveTime = .now
         }
@@ -357,7 +549,12 @@ import os
         requestHighlights(rendered.wantedHighlights)
         if let anchor = pendingAnchor {
             pendingAnchor = nil
-            scrollToAnchor(anchor)
+            // Not a jump: the place restored just before was never seen, so there is nothing to go
+            // back to. The reader is at the heading from now on.
+            if let index = headingIndex(forAnchor: anchor) {
+                here = .heading(index)
+                page.scrollToHeading(index)
+            }
         }
     }
 
@@ -497,7 +694,26 @@ import os
         identity = loaded.identity
         // What is shown now is what the watcher should compare with.
         watcher?.markSeen(loaded.identity)
+        // A change of permissions alone also changes the identity, so it arrives as a reload.
+        refreshReadOnly()
         return loaded
+    }
+
+    /// Reads whether the file is read-only now, and reports a change.
+    private func refreshReadOnly() {
+        let now = Self.isReadOnly(url)
+        guard now != isReadOnly else { return }
+        isReadOnly = now
+        onChange?()
+    }
+
+    /// Whether the file at `url` exists but this process may not write it: `faccessat(2)` with the
+    /// effective IDs refuses with EACCES (permissions or an access control list), EROFS (a
+    /// read-only volume) or EPERM. Any other refusal (missing, say) is not read-only.
+    static func isReadOnly(_ url: URL) -> Bool {
+        guard faccessat(AT_FDCWD, url.path, W_OK, AT_EACCESS) != 0 else { return false }
+        let code = errno
+        return code == EACCES || code == EROFS || code == EPERM
     }
 
     /// Shows `newDocument`, which was just read from the file. `isOutsideChange` is false only
@@ -520,6 +736,7 @@ import os
     private func fileWentMissing() {
         guard !isFileMissing else { return }
         isFileMissing = true
+        isReadOnly = false
         refreshPage()
         notify(Notice.removed)
         onChange?()
@@ -527,16 +744,16 @@ import os
 
     // MARK: - Settings
 
-    /// Gives the page the theme the chosen one resolves to now, if that is not what it shows. The
-    /// page is told which stylesheet to show, never left to ask for the choice again: a stylesheet
-    /// it has already loaded is not fetched a second time, so a theme whose file went (or came
-    /// back) would otherwise stay as it was.
+    /// Gives the page the theme the chosen one resolves to now, if that is not what it shows, or
+    /// its stylesheet has been edited since. The page is told which stylesheet to show, never left
+    /// to ask for the choice again: a stylesheet it has already loaded is not fetched a second
+    /// time, so a theme whose file went, came back or was edited would otherwise stay as it was.
     public func refreshTheme() {
         guard !isStopped, hasRendered else { return }
-        let id = resolveTheme(settings.themeID)
-        guard id != shownThemeID else { return }
-        shownThemeID = id
-        page?.setTheme(id: id)
+        let theme = resolveTheme(settings.themeID)
+        guard theme != shownTheme else { return }
+        shownTheme = theme
+        page?.setTheme(id: theme.id, revision: theme.revision)
     }
 
     private func settingsChanged() {
@@ -630,6 +847,8 @@ import os
     }
 
     private func tickFailed(_ error: ToggleError) {
+        // A refusal is news about the file: its permissions may have changed since it was read.
+        refreshReadOnly()
         switch error {
         case .fileChanged:
             // A failed reload has said why already.
@@ -682,7 +901,7 @@ import os
 
     // MARK: - Scrolling and positions
 
-    private func scrolled(to position: SavedPosition, heading: Int?) {
+    private func scrolled(to position: SavedPosition, heading: Int?, byPage: Bool) {
         if heading != currentHeading {
             currentHeading = heading
             onChange?()
@@ -693,6 +912,7 @@ import os
             return
         }
         latestPosition = position
+        noteReport(position, heading: heading, byPage: byPage)
         if let last = lastSaveTime, ContinuousClock.now - last < positionSaveInterval {
             scheduleSave(at: last + positionSaveInterval)
         } else {

@@ -237,7 +237,8 @@ final class ResourceServer: Sendable {
     private static let host = "doc"
 
     private let documentFolder: @Sendable () -> URL?
-    private let themeCSS: @Sendable (String) -> Data?
+    /// Async so a test can hold a stylesheet back; the app's own reads the theme file straight away.
+    private let themeCSS: @Sendable (String) async -> Data?
     private let allowRemoteImages: @Sendable () -> Bool
     private let fetch: @Sendable (URL) async throws -> (Data, URLResponse)
     private let localLimit: Int
@@ -246,7 +247,7 @@ final class ResourceServer: Sendable {
     /// The limits are parameters only so tests need not write tens of megabytes.
     init(
         documentFolder: @escaping @Sendable () -> URL?,
-        themeCSS: @escaping @Sendable (String) -> Data?,
+        themeCSS: @escaping @Sendable (String) async -> Data?,
         allowRemoteImages: @escaping @Sendable () -> Bool,
         fetch: @escaping @Sendable (URL) async throws -> (Data, URLResponse),
         maximumLocalImageBytes: Int = ResourceServer.maximumLocalImageBytes,
@@ -278,7 +279,8 @@ final class ResourceServer: Sendable {
         case "/page.js":
             return bundled("page", "js", "text/javascript")
         case "/theme.css":
-            guard let id = query("id"), let css = themeCSS(id) else { return Self.make(404) }
+            // `rev` is ignored: it only gives an edited theme a new address, so the page fetches it again.
+            guard let id = query("id"), let css = await themeCSS(id) else { return Self.make(404) }
             return Self.make(200, mimeType: "text/css", body: css)
         case "/image/local":
             guard let path = query("p") else { return Self.make(404) }

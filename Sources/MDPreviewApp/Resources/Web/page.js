@@ -19,10 +19,24 @@
     const remoteBar = document.getElementById('mdp-remote-images');
     const handler = window.webkit.messageHandlers.mdp;
 
+    /**
+     * Shows `text` in one of the app's own bars as generated content (`content: attr(data-text)`
+     * in base.css) rather than as text in the page: WebKit's find does not search generated
+     * content, so Find (and the app's count of matches) never lands on the app's own words.
+     * VoiceOver still reads it.
+     */
+    const showBarText = (element, text) => {
+        if (text) element.setAttribute('data-text', text);
+        else element.removeAttribute('data-text');
+    };
+
+    // Neither the bar's words nor the notice is a live region: the app announces each change
+    // itself (DocumentPage.showNotice, setRemoteImageNotice), so VoiceOver hears it once.
     const remoteText = document.createElement('span');
     const remoteButton = document.createElement('button');
     remoteButton.type = 'button';
-    remoteButton.textContent = 'Load Remote Images';
+    showBarText(remoteButton, 'Load Remote Images');
+    remoteButton.setAttribute('aria-label', 'Load Remote Images');
     remoteBar.append(remoteText, remoteButton);
 
     const post = (message) => handler.postMessage(message);
@@ -152,10 +166,18 @@
         return best;
     };
 
+    /**
+     * The scroll position the page last put itself at. A scroll event finding the page anywhere else
+     * comes from a scroll the page did not make: the reader's (or the app's, on the reader's behalf).
+     */
+    let placedY = 0;
+    const notePlaced = () => { placedY = window.scrollY; };
+
     /** Scrolls so `element`'s top sits `offset` points above the top of the view. */
     const placeAt = (element, offset) => {
         const delta = element.getBoundingClientRect().top + offset;
         if (delta !== 0) window.scrollTo({ left: window.scrollX, top: window.scrollY + delta, behavior: 'instant' });
+        notePlaced();
     };
 
     // ---------- The place to keep while the theme loads ----------
@@ -163,10 +185,15 @@
     // The theme stylesheet loads asynchronously. Until it has, the page is laid out with base.css's
     // fallbacks, and it reflows when the sheet arrives (or, if it fails, when the previous theme's
     // sheet is dropped). So whatever place the page means to show while a theme is loading is
-    // remembered, kept in step with patches, and placed again once the link's load or error fires.
+    // remembered, kept in step with patches and with the reader's own scrolling, and placed again
+    // once the link's load or error fires, or after `mdp.themeWaitLimit` (two seconds) if neither
+    // does: a sheet that never arrives must not hold the place for ever, pulling the page back to it
+    // on every patch.
     // A place is `{ element, line, offset }` (element may be null) or `{ heading, index }`.
+    let themeWaitLimit = 2000;
     let themeLoading = false;
     let intended = null;
+    let themeTimer = null;
 
     /** Places `place` now. */
     const placeIntended = (place) => {
@@ -174,10 +201,34 @@
             const heading = place.heading.isConnected
                 ? place.heading : findInChunks(firstHeadings, 'data-h', place.index);
             if (heading) heading.scrollIntoView({ block: 'start', behavior: 'instant' });
+            notePlaced();
             return;
         }
         const element = place.element && place.element.isConnected ? place.element : elementForLine(place.line);
         if (element) placeAt(element, place.offset);
+    };
+
+    /**
+     * While a theme loads, takes a scroll the page did not make as the reader's new place to keep.
+     * One exception: when the page gets shorter (base.css's fallbacks can make it so), the scroll
+     * position is clamped to the new bottom. That moves it up to exactly the bottom, which a reader
+     * scrolling up from where the page was placed cannot do, so it is not taken for the reader.
+     * Called from the scroll event and before a patch is placed, since a patch can land between a
+     * reader's scroll and its event.
+     *
+     * Returns whether the scroll is the reader's: not when the page stands where it last put itself
+     * (`placedY`), nor, while a theme loads, for that clamp. The scroll event reports by this same
+     * judgement, so what is kept and what is reported agree.
+     */
+    const adoptReadersScroll = () => {
+        const y = window.scrollY;
+        if (Math.abs(y - placedY) < 1) return false;
+        if (!themeLoading) return true;
+        const bottom = document.documentElement.scrollHeight - window.innerHeight;
+        const readers = !(y < placedY && y >= bottom - 1);
+        if (readers) intended = anchorAtTop();
+        placedY = y;
+        return readers;
     };
 
     /** Remembers `place` as the one to show once the theme has loaded, if one is loading. */
@@ -188,14 +239,22 @@
     const themeSettled = () => {
         if (!themeLoading) return;
         themeLoading = false;
+        clearTimeout(themeTimer);
+        themeTimer = null;
         const place = intended;
         intended = null;
         if (place) placeIntended(place);
         // Placing may not scroll at all, and a page off screen gets no scroll events: report here.
         reportScroll();
     };
-    themeLink.addEventListener('load', themeSettled);
-    themeLink.addEventListener('error', themeSettled);
+
+    // A sheet that arrives (or fails) after the page stopped waiting still reflows the page without
+    // scrolling it, so the place at the top has changed: report it either way.
+    const themeArrived = () => {
+        if (themeLoading) themeSettled(); else reportScroll();
+    };
+    themeLink.addEventListener('load', themeArrived);
+    themeLink.addEventListener('error', themeArrived);
 
     let headingElements = [];
 
@@ -215,20 +274,31 @@
         return low === 0 ? null : headingOf(headingElements[low - 1]);
     };
 
-    const reportScroll = () => {
+    /**
+     * `byPage` says whether the page made the scroll it reports (one of the app's moves, a restore, a
+     * placement after a patch or a theme settling) rather than the reader. Every report but the scroll
+     * event's comes from the page's own work; the scroll event's is judged by `adoptReadersScroll`.
+     */
+    const reportScroll = (byPage = true) => {
         const anchor = anchorAtTop();
         post({
             type: 'scroll',
             line: anchor ? anchor.line : 0,
             offset: anchor ? anchor.offset : 0,
             heading: headingAtTop(),
+            byPage,
         });
     };
 
     // Scroll events are dispatched at most once per rendering update, so a report per event is at
     // most one per frame; no frame callback is needed, which also keeps reports flowing while the
-    // page is not on screen and frames are not produced.
-    window.addEventListener('scroll', reportScroll, { passive: true });
+    // page is not on screen and frames are not produced. A scroll the page did not make while a
+    // theme loads is the reader moving on: that becomes the place to show once it has loaded.
+    window.addEventListener('scroll', () => {
+        const byPage = !adoptReadersScroll();
+        forgetPointer();
+        reportScroll(byPage);
+    }, { passive: true });
 
     // ---------- Stops and focus ----------
 
@@ -356,7 +426,70 @@
         if (target) sendLink(event, target);
     });
 
+    // A secondary click (or any other way of opening the context menu) reports the raw href of the
+    // link under it, or null when it is not on a link in the document. The app aims the menu's Open
+    // Link and Copy Link at that href; WebKit's own would use the one resolved against the shell.
+    document.addEventListener('contextmenu', (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        const link = target ? target.closest('a[href]') : null;
+        post({ type: 'contextLink', href: link && docElement.contains(link) ? link.getAttribute('href') : null });
+    }, true);
+
     remoteButton.addEventListener('click', () => post({ type: 'loadRemoteImages' }));
+
+    // ---------- The link status ----------
+
+    /**
+     * The link whose destination the app shows: the one under the pointer, or with the pointer on
+     * none, the one with keyboard focus (Option-Tab). Each change is reported with the link's raw
+     * href (or null for none), as a click is, so the app words it under its own link rules; WebKit's
+     * resolved address would name the shell. `mouseover`, `mouseout`, `focusin` and `focusout` fire
+     * only when the pointer crosses an element's edge or focus moves, so a still pointer, or one
+     * moving within a link, costs nothing, and only a change is sent.
+     */
+    let pointerLink = null;
+    let focusLink = null;
+    let shownLink = null;
+
+    const linkAt = (node) => {
+        const link = node instanceof Element ? node.closest('a[href]') : null;
+        return link && docElement.contains(link) ? link : null;
+    };
+
+    const reportLink = () => {
+        const link = pointerLink || focusLink;
+        if (link === shownLink) return;
+        shownLink = link;
+        post({ type: 'hover', href: link ? link.getAttribute('href') : null });
+    };
+
+    const pointAt = (link) => {
+        pointerLink = link;
+        reportLink();
+    };
+
+    /** Scrolling takes the pointer's status away until the pointer next enters a link; a focused
+     *  link's stays (moving focus to a link scrolls it into view). */
+    const forgetPointer = () => pointAt(null);
+
+    /** New content: nothing is shown until a link is pointed at or focused again. */
+    const forgetLinks = () => {
+        focusLink = null;
+        pointAt(null);
+    };
+
+    docElement.addEventListener('mouseover', (event) => pointAt(linkAt(event.target)));
+    // Leaving for somewhere outside the document (the app's bar, the page's margin, outside the
+    // view) brings no `mouseover` from the document, so leaving is reported here.
+    docElement.addEventListener('mouseout', (event) => pointAt(linkAt(event.relatedTarget)));
+    docElement.addEventListener('focusin', (event) => {
+        focusLink = linkAt(event.target);
+        reportLink();
+    });
+    docElement.addEventListener('focusout', (event) => {
+        focusLink = linkAt(event.relatedTarget);
+        reportLink();
+    });
 
     // ---------- The app's functions ----------
 
@@ -383,6 +516,7 @@
 
         // While a theme loads, the place meant to be shown is kept rather than the place at the top
         // of a layout that is about to change. (A heading scrolled to is placed again as itself.)
+        adoptReadersScroll();
         const keepsIntended = intended !== null && intended.heading === undefined;
         const anchor = keepsIntended ? intended : anchorAtTop();
         const focused = stopIdentity(document.activeElement);
@@ -405,7 +539,9 @@
         firstTasks = patch.firstTasks.slice();
         firstHeadings = patch.firstHeadings.slice();
         headingElements = Array.from(docElement.querySelectorAll('[data-h]'));
+        forgetLinks();
 
+        notePlaced();
         if (anchor) {
             // An element in a kept chunk is the same element, whatever its line is now; one in a
             // removed chunk is replaced by what now stands at its line, since the chunks before the
@@ -440,27 +576,51 @@
         reportScroll();
     };
 
+    /**
+     * Goes to a heading (a sidebar pick, a heading command or a link to an anchor). Always a jump,
+     * never a smooth scroll: the report sent straight after it must already name the heading, or
+     * the app's current heading (which Next and Previous Heading start from) would be stale.
+     */
     const scrollToHeading = (index) => {
         if (!Number.isSafeInteger(index)) return;
         const heading = findInChunks(firstHeadings, 'data-h', index);
         if (heading) {
             heading.scrollIntoView({ block: 'start', behavior: 'instant' });
+            notePlaced();
             rememberWhileThemeLoads({ heading, index });
         }
         reportScroll();
     };
 
     /**
-     * Swaps the theme stylesheet. The place at the top now is kept until the new sheet has loaded
-     * or failed; a switch made while another is still loading keeps the place already kept.
+     * Go ▸ Top and Bottom: a jump to the start or the end of the document. The place at the top
+     * afterwards is the one to keep while a theme loads, as for any of the app's scrolls.
      */
-    const setTheme = (id) => {
-        const href = 'theme.css?id=' + encodeURIComponent(String(id));
+    const scrollToEdge = (bottom) => {
+        const top = bottom ? document.documentElement.scrollHeight : 0;
+        window.scrollTo({ left: 0, top, behavior: 'instant' });
+        notePlaced();
+        rememberWhileThemeLoads(anchorAtTop());
+        reportScroll();
+    };
+
+    /**
+     * Swaps the theme stylesheet. `revision` changes when a user theme's file is edited, so the
+     * edited sheet has a new address and is fetched again. The place at the top now is kept until
+     * the new sheet has loaded or failed, or for two seconds; a switch made while another is still
+     * loading keeps the place already kept, and waits two seconds from now.
+     */
+    const setTheme = (id, revision) => {
+        const href = 'theme.css?id=' + encodeURIComponent(String(id))
+            + '&rev=' + encodeURIComponent(revision === undefined ? '' : String(revision));
         if (themeLink.getAttribute('href') === href) return;
         if (!themeLoading) {
             themeLoading = true;
             intended = anchorAtTop();
+            notePlaced();
         }
+        clearTimeout(themeTimer);
+        themeTimer = setTimeout(themeSettled, api.themeWaitLimit);
         themeLink.setAttribute('href', href);
     };
 
@@ -471,24 +631,45 @@
         setChecked,
         scrollTo,
         scrollToHeading,
+        scrollToEdge,
         setTheme,
+        /**
+         * The app hid the link status for a reason of its own (the window stopped being key, a menu
+         * opened): forget what was reported, without reporting, so the same link is reported again
+         * when it is next pointed at or focused.
+         */
+        forgetLinkStatus() {
+            pointerLink = null;
+            focusLink = null;
+            shownLink = null;
+        },
         /** How long a notice shows, in milliseconds. */
         noticeDuration: 4000,
+        /**
+         * How long, in milliseconds, a theme switch holds the place while its stylesheet has neither
+         * loaded nor failed. Read when a switch starts; a test may change it.
+         */
+        get themeWaitLimit() { return themeWaitLimit; },
+        set themeWaitLimit(value) {
+            if (Number.isFinite(value) && value >= 0) themeWaitLimit = value;
+        },
         /** Shows `text` for `duration` milliseconds (the standard duration unless a test says otherwise). */
         notice(text, duration) {
-            noticeElement.textContent = String(text);
+            showBarText(noticeElement, String(text));
             noticeElement.hidden = false;
             clearTimeout(noticeTimer);
             noticeTimer = setTimeout(() => {
                 noticeElement.hidden = true;
-                noticeElement.textContent = '';
+                showBarText(noticeElement, '');
             }, Number.isFinite(duration) ? duration : api.noticeDuration);
         },
         setRemoteImageNotice(count) {
             const n = Number.isSafeInteger(count) ? count : 0;
-            remoteText.textContent = 'This document has ' + n
-                + ' remote image(s). Loading them tells their hosts you opened it.';
             remoteBar.hidden = n <= 0;
+            showBarText(remoteText, n === 1
+                ? 'This document has 1 remote image. Loading it tells its host you opened the document.'
+                : 'This document has ' + n
+                    + ' remote images. Loading them tells their hosts you opened the document.');
         },
     };
     Object.freeze(api);

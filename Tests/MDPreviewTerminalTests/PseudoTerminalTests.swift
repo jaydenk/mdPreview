@@ -4,7 +4,7 @@ import Testing
 
 /// Checks on the test helper itself: it must not touch the developer's own files, and it must
 /// never hang a test.
-@Suite("PseudoTerminal")
+@Suite("PseudoTerminal", .childProcesses)
 struct PseudoTerminalTests {
     private let timeout = Duration.seconds(10)
 
@@ -74,10 +74,19 @@ struct PseudoTerminalTests {
         #expect(ContinuousClock.now - started < .seconds(5))
     }
 
+    /// The first check needs the pty untouched. It used to be made straight after starting
+    /// `mdpreview`, racing it: on CI's parallel run (2026-12-08) the child had already set raw mode
+    /// by then and the check failed. (`READY` cannot come before raw mode: `--terminal-check` draws
+    /// only after `Terminal.takeTerminal`'s `tcsetattr` has returned.) Now a shell holds the child
+    /// in `head`, which reads a line in the pty's own canonical mode, and starts `mdpreview` only
+    /// once the test has made the check and sent that line.
     @Test("Settings differences are reported field by field")
     func settingsDifferences() async throws {
-        let pty = try PseudoTerminal(arguments: ["--terminal-check"], columns: 80, rows: 24)
+        let pty = try PseudoTerminal(
+            arguments: ["--terminal-check"], columns: 80, rows: 24,
+            parent: ["/bin/sh", "-c", #"head -n 1 >/dev/null && exec "$@""#, "sh"])
         #expect(pty.settingsDifferencesFromInitial.isEmpty)
+        try pty.send("start\r")
         _ = try await pty.waitForOutput(containing: "READY 80x24", timeout: timeout)
         let whileRaw = pty.settingsDifferencesFromInitial
         #expect(whileRaw.contains("c_lflag"))

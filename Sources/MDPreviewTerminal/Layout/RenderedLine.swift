@@ -1,3 +1,4 @@
+import Foundation
 import MDPreviewCore
 
 /// One laid-out line of the document and what the viewer needs to know about it.
@@ -23,6 +24,21 @@ struct RenderedLine: Sendable, Equatable {
 struct LayoutOptions: Sendable, Equatable {
     /// Cells available for content, after the gutter.
     var width: Int
+    /// Draws struck-through text between `~~` marks as well as in its style, for output that
+    /// writes no attributes (printed output without colour), where the style alone would be lost.
+    var marksStrikethrough = false
+    /// The file the document came from; nil for standard input. Relative links and images
+    /// resolve against its folder (see `LinkResolver`), for numbering in printed output.
+    var documentURL: URL?
+    /// Where relative links resolve when there is no `documentURL`: the working directory, which
+    /// the viewer and the printer capture once when they start. With neither, local links are
+    /// not numbered.
+    var workingDirectory: URL?
+    /// When set, each link and image whose `LinkResolver.listedText` is a key is followed by its
+    /// number, as `text[1]`, before wrapping: for output that writes no hyperlinks, where the
+    /// destination would otherwise be lost. Numbers come from `LinkResolver.destinations(in:…)`
+    /// and `LinkResolver.numbers(for:)`.
+    var linkNumbers: [String: Int]?
     static let gutterWidth = 2
     static let maximumContentWidth = 100
 }
@@ -34,6 +50,15 @@ struct CodeBlock: Sendable, Equatable {
     var text: String
 }
 
+/// A link of the document as laid out, for focusing and following it from the keyboard.
+struct LaidOutLink: Sendable, Equatable {
+    /// The destination as written in the document, not resolved or cleaned. Never written to the
+    /// terminal: following it goes through `LinkResolver`.
+    var destination: String
+    /// The first rendered line holding the link's text; nil when its text drew nothing.
+    var line: Int?
+}
+
 /// A document laid out for one width.
 struct LaidOutDocument: Sendable, Equatable {
     var lines: [RenderedLine]
@@ -41,6 +66,9 @@ struct LaidOutDocument: Sendable, Equatable {
     var codeBlocks: [CodeBlock]
     /// Cells the widest sideways-scrolling table exceeds the width by.
     var widestTableOverflow: Int
+    /// Every link, in document order; `Style.linkOrdinal` on the spans of its text indexes this.
+    /// Images are not links, but an image inside a link's text is part of that link.
+    var links: [LaidOutLink] = []
 
     /// The line carrying `stop`, or nil when no line does (such as a task nested deeper than
     /// the core's nesting cap, which has no block).

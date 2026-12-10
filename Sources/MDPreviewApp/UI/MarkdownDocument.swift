@@ -52,6 +52,16 @@ public final class MarkdownDocument: MDPDocumentBase {
         super.init()
     }
 
+    /// The name the window title, its tab, the Window menu and AppKit's own alerts show: the file's
+    /// name with its control and bidirectional characters taken out (`ControlCharacters.neutralised`),
+    /// since the file may have been named to look like something else. Setting it is unchanged
+    /// (`NSDocument.h`: `displayName` is `copy, null_resettable`; nothing here sets it). Non-isolated,
+    /// as `MDPDocumentBase` declares it: AppKit reads it on the thread it reads the document on.
+    nonisolated override public var displayName: String! {
+        get { super.displayName.map(ControlCharacters.neutralised) }
+        set { super.displayName = newValue }
+    }
+
     private var windowController: DocumentWindowController? {
         windowControllers.lazy.compactMap { $0 as? DocumentWindowController }.first
     }
@@ -82,9 +92,23 @@ public final class MarkdownDocument: MDPDocumentBase {
         // The alert for a file that cannot be opened is AppKit's: "The document "x" could not be
         // opened." followed by the error's failure reason, which for a Cocoa error without one is
         // AppKit's own text for the code ("The item is too large."). So the message goes in both.
-        var userInfo: [String: Any] = [NSLocalizedDescriptionKey: message, NSLocalizedFailureReasonErrorKey: message]
+        // The recovery suggestion says what to try instead.
+        var userInfo: [String: Any] = [
+            NSLocalizedDescriptionKey: message, NSLocalizedFailureReasonErrorKey: message,
+            NSLocalizedRecoverySuggestionErrorKey: recoverySuggestion(for: error),
+        ]
         if let url { userInfo[NSURLErrorKey] = url }
         return NSError(domain: NSCocoaErrorDomain, code: code.rawValue, userInfo: userInfo)
+    }
+
+    /// A way out of an open error, shown under the message in AppKit's alert.
+    nonisolated static func recoverySuggestion(for error: LoadError) -> String {
+        switch error {
+        case .tooLarge: "Open it in a text editor instead, or split it into smaller files."
+        case .missing: "It may have been moved or renamed. Choose File ▸ Open… to find it."
+        case .unreadable: "Check that you can read it: select it in Finder and choose File ▸ Get Info."
+        case .notAFile: "Choose a Markdown file instead."
+        }
     }
 
     // MARK: - Windows
@@ -96,7 +120,11 @@ public final class MarkdownDocument: MDPDocumentBase {
             Self.log.fault("A document window was asked for without the app's services or a loaded file")
             return
         }
-        addWindowController(DocumentWindowController(url: url, loaded: loadedDocument, services: services))
+        addWindowController(DocumentWindowController(
+            url: url, loaded: loadedDocument, services: services,
+            findPasteboard: DocumentWindowController.liveFindPasteboard, announce: DocumentPage.liveAnnounce,
+            beep: { NSSound.beep() }, opener: .live))
+        presentShareError = { [weak self] error in self?.presentOnWindow(error) }
     }
 
     /// `NSDocument` sets this when the file is moved or renamed while open (possibly off the main
@@ -117,6 +145,61 @@ public final class MarkdownDocument: MDPDocumentBase {
             controller.stop()
         }
         super.close()
+    }
+
+    // MARK: - Sharing
+
+    /// File ▸ Share is offered for a document with a file. AppKit's default follows
+    /// `autosavesInPlace`, which is false here (`allowsDocumentSharing`, `NSDocument.h`).
+    override public var allowsDocumentSharing: Bool { fileURL != nil }
+
+    /// The relay for the share in progress; the service holds its delegate weakly.
+    private var shareRelay: ShareRelay?
+
+    /// Shows why a share failed, as AppKit's own sharing does. In the app it is the document's
+    /// usual error presentation (`presentOnWindow(_:)`), set when its window is made; until then,
+    /// and in tests, which replace it with a recorder, it shows nothing, so no alert ever appears
+    /// from a test.
+    var presentShareError: @MainActor (any Error) -> Void = { _ in }
+
+    /// Shares the document's file (its file URL, the only item) with `sharingService`, which is what
+    /// AppKit's own version does, but without its first step of saving the document (autosaving or
+    /// a save panel): mdPreview never saves, and the file on disk is the document. It is never the
+    /// rendered page or an internal address. A delegate the service already had still hears how
+    /// the share went, and is given back afterwards.
+    override public func share(with sharingService: NSSharingService,
+                               completionHandler: ((Bool) -> Void)? = nil)
+    {
+        guard let url = fileURL, sharingService.canPerform(withItems: [url]) else {
+            completionHandler?(false)
+            return
+        }
+        let previous = sharingService.delegate
+        let relay = ShareRelay(forwardingTo: previous)
+        relay.onFinish = { [weak self, weak sharingService] error in
+            sharingService?.delegate = previous
+            self?.shareRelay = nil
+            if let error, !Self.isCancellation(error) { self?.presentShareError(error) }
+            completionHandler?(error == nil)
+        }
+        shareRelay = relay
+        sharingService.delegate = relay
+        sharingService.perform(withItems: [url])
+    }
+
+    /// Whether `error` only says the reader cancelled, which is never shown.
+    private static func isCancellation(_ error: any Error) -> Bool {
+        let error = error as NSError
+        return error.domain == NSCocoaErrorDomain && error.code == CocoaError.userCancelled.rawValue
+    }
+
+    /// The live way to show a share error: as a sheet on the document's window, else app-modal.
+    private func presentOnWindow(_ error: any Error) {
+        if let window = windowForSheet {
+            presentError(error, modalFor: window, delegate: nil, didPresent: nil, contextInfo: nil)
+        } else {
+            _ = presentError(error)
+        }
     }
 
     // MARK: - Never edited
@@ -193,3 +276,38 @@ public final class MarkdownDocument: MDPDocumentBase {
     override public func unlock(completionHandler: (((any Error)?) -> Void)? = nil) { completionHandler?(Self.refusal) }
 }
 
+/// Hears how a share went, tells the document, and passes every delegate message on to the
+/// delegate the sharing service had before (as `NSDocument.h` says AppKit's own sharing does).
+@MainActor private final class ShareRelay: NSObject, NSSharingServiceDelegate {
+    /// Set once, in `init`; read by the runtime's `responds(to:)` and `forwardingTarget(for:)`,
+    /// which are not main-actor isolated, so it is not isolated either.
+    nonisolated(unsafe) private weak var forwardee: (any NSSharingServiceDelegate)?
+    /// Called once with nil when the share succeeded, or the error it failed with.
+    var onFinish: (((any Error)?) -> Void)?
+
+    init(forwardingTo forwardee: (any NSSharingServiceDelegate)?) {
+        self.forwardee = forwardee
+    }
+
+    override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || (forwardee?.responds(to: selector) ?? false)
+    }
+
+    override func forwardingTarget(for selector: Selector!) -> Any? { forwardee }
+
+    func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) {
+        forwardee?.sharingService?(sharingService, didShareItems: items)
+        finish(nil)
+    }
+
+    func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: any Error) {
+        forwardee?.sharingService?(sharingService, didFailToShareItems: items, error: error)
+        finish(error)
+    }
+
+    private func finish(_ error: (any Error)?) {
+        let onFinish = onFinish
+        self.onFinish = nil
+        onFinish?(error)
+    }
+}

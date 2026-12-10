@@ -41,6 +41,39 @@ final class HarnessNetwork: Sendable {
     }
 }
 
+/// Holds back the answer to every theme stylesheet whose id starts "held" until the test (or the
+/// harness's `close`) releases them, so a test can act while a theme is still loading, or see what
+/// a load that never settles does.
+final class ThemeGate: Sendable {
+    private let state = Mutex<(isOpen: Bool, waiting: [CheckedContinuation<Void, Never>])>((false, []))
+
+    /// Returns once the gate is open.
+    func wait() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let isOpen = state.withLock { state in
+                if !state.isOpen { state.waiting.append(continuation) }
+                return state.isOpen
+            }
+            if isOpen { continuation.resume() }
+        }
+    }
+
+    /// Answers every held stylesheet, and any asked for from now on.
+    func open() {
+        let waiting = state.withLock { state in
+            state.isOpen = true
+            defer { state.waiting = [] }
+            return state.waiting
+        }
+        for continuation in waiting { continuation.resume() }
+    }
+}
+
+/// Records the announcements a page or window asks for, in place of the real accessibility system.
+@MainActor final class AnnouncementLog {
+    var items: [String] = []
+}
+
 /// A `DocumentPage` in an off-screen 800 × 600 window, over a `ResourceServer` with a temporary
 /// document folder and a recording `fetch`.
 @MainActor
@@ -51,6 +84,9 @@ final class WebHarness {
     let window: NSWindow
     let folder: URL
     let network = HarnessNetwork()
+    let heldThemes = ThemeGate()
+    /// What the page would have VoiceOver announce; nothing reaches the real accessibility system.
+    let announced = AnnouncementLog()
 
     private(set) var messages: [PageMessage] = []
     private(set) var links: [String] = []
@@ -59,7 +95,8 @@ final class WebHarness {
     private var waiters: [UUID: (from: Int, match: (PageMessage) -> Bool, resume: (PageMessage?) -> Void)] = [:]
 
     /// Loads the shell and waits for `ready`. `load: false` leaves that to the test.
-    static func make(load: Bool = true) async throws -> WebHarness {
+    static func make(load: Bool = true, sourceLocation: SourceLocation = #_sourceLocation) async throws -> WebHarness {
+        requirePageSlot(sourceLocation: sourceLocation)
         let harness = WebHarness()
         if load {
             harness.page.load()
@@ -74,35 +111,42 @@ final class WebHarness {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let folder = folder
         let network = network
+        let heldThemes = heldThemes
         let server = ResourceServer(
             documentFolder: { folder },
-            themeCSS: { id in WebHarness.themeCSS(id) },
+            themeCSS: { id in
+                if id.hasPrefix("held") { await heldThemes.wait() }
+                return WebHarness.themeCSS(id)
+            },
             allowRemoteImages: { network.allowRemote.withLock { $0 } },
             fetch: { try await network.fetch($0) })
-        page = DocumentPage(server: server)
+        let announced = announced
+        page = DocumentPage(server: server, announce: { announced.items.append($0) })
         window = NSWindow(
             contentRect: NSRect(x: -20_000, y: -20_000, width: 800, height: 600), styleMask: [.titled],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = page.webView
-        window.orderFrontRegardless()
+        orderInOffScreen(window)
         page.onMessage = { [weak self] in self?.record($0) }
         page.onLink = { [weak self] in self?.recordLink($0) }
     }
 
     /// The harness's themes: "missing" has no stylesheet (404, so the page keeps base.css's
-    /// fallbacks); an id starting "roomy" has much larger type, so the page reflows when it
-    /// arrives; any other id only names itself in a custom property.
+    /// fallbacks); an id starting "roomy" or "held" has much larger type, so the page reflows when
+    /// it arrives (a "held" one only once `heldThemes` is opened); any other id only names itself in
+    /// a custom property.
     nonisolated static func themeCSS(_ id: String) -> Data? {
         if id == "missing" { return nil }
-        if id.hasPrefix("roomy") {
+        if id.hasPrefix("roomy") || id.hasPrefix("held") {
             return Data(":root { --mdp-test-theme: \"\(id)\"; --mdp-font-size: 26px; --mdp-line-height: 2.2; }".utf8)
         }
         return Data(":root { --mdp-test-theme: \"\(id)\"; }".utf8)
     }
 
-    /// Takes the web view out of its window and deletes the document folder.
+    /// Releases any held stylesheet, takes the web view out of its window and deletes the document folder.
     func close() {
+        heldThemes.open()
         window.orderOut(nil)
         window.contentView = nil
         try? FileManager.default.removeItem(at: folder)

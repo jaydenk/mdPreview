@@ -1,6 +1,7 @@
 import AppKit
 import MDPreviewCore
 import Synchronization
+import UniformTypeIdentifiers
 import WebKit
 import os
 
@@ -21,8 +22,8 @@ final class PageInputs: Sendable {
 ///
 /// It owns the window's undo manager, which the session registers ticks with; it is not the
 /// document's, so a tick never touches the document's change count.
-@MainActor final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate,
-    NSSearchFieldDelegate, NSMenuItemValidation
+@MainActor final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSSearchFieldDelegate,
+    NSMenuItemValidation, NSToolbarItemValidation
 {
     static let frameAutosaveName = "MarkdownDocument"
     static let sidebarAutosaveName = "MarkdownDocument.sidebar"
@@ -32,6 +33,7 @@ final class PageInputs: Sendable {
     static let toolbarIdentifier = "mdPreview.document"
     static let progressItem = NSToolbarItem.Identifier("mdPreview.progress")
     static let searchItem = NSToolbarItem.Identifier("mdPreview.search")
+    static let findStatusItem = NSToolbarItem.Identifier("mdPreview.findStatus")
     static let defaultContentSize = NSSize(width: 900, height: 700)
     static let minimumContentSize = NSSize(width: 480, height: 320)
     static let themeFallbackNotice = "That theme could not be loaded, so the default is in use."
@@ -45,7 +47,7 @@ final class PageInputs: Sendable {
     private(set) var session: DocumentSession
     private(set) var page: DocumentPage
     /// The text the toolbar's progress item shows; empty when the document has no tasks.
-    var progressText: String { progressLabel.stringValue }
+    var progressText: String { documentToolbar.progress?.text ?? "" }
 
     fileprivate let services: AppServices
     private let environment: DocumentSession.Environment
@@ -57,43 +59,97 @@ final class PageInputs: Sendable {
     var findInPage: @MainActor (DocumentPage, String, Bool) async -> Bool = { page, text, backwards in
         await page.find(text, backwards: backwards)
     }
+    /// Counts the matches in the page for the count beside the Find field (nil when that is not
+    /// known); tests replace it.
+    var countInPage: @MainActor (DocumentPage, String) async -> Int? = { page, text in
+        await page.countMatches(text)
+    }
+    /// How long typing must pause before the count is taken.
+    static let countDelay: Duration = .milliseconds(200)
+    /// Waits `countDelay` before a count; tests replace it, so they need no real time.
+    var waitBeforeCount: @MainActor (Duration) async -> Void = { delay in try? await Task.sleep(for: delay) }
+    /// The find pasteboard every app shares (`liveFindPasteboard`); a named one of their own in tests.
+    let findPasteboard: NSPasteboard
+    /// Asks VoiceOver to speak the page's notices (`DocumentPage.liveAnnounce`; a recorder in tests).
+    private let announce: @MainActor (String) -> Void
+    /// Plays the system alert sound for a search or jump that found nothing (`NSSound.beep`; a
+    /// recorder in tests, so no test can beep).
+    let beep: @MainActor () -> Void
+    /// Opens other documents (`DocumentOpener.live`; a recorder in tests).
+    private let opener: DocumentOpener
+    // Search state, used by `DocumentWindowController+Find.swift` (internal only so that file can
+    // reach it: an extension cannot hold stored properties).
+    /// The find pasteboard's `changeCount` when this window last took its search or wrote one, so
+    /// the same search is not put back over what the reader has typed since.
+    var seenFindPasteboardChange: Int?
+    /// The count waiting or running for the field's search; cancelled by the next one.
+    var countTask: Task<Void, Never>?
+    /// The search the status beside the field is about.
+    var statusQuery = ""
+    /// The find pasteboard's search as of its `changeCount`, so validating a menu does not copy the
+    /// pasteboard's whole string each time.
+    var findPasteboardSearchCache: (change: Int, search: String?)?
     /// How many times this window has shown the theme fallback notice.
     private(set) var themeFallbackNotices = 0
     /// The chosen theme that could not be loaded and has been reported, while that lasts.
     private var reportedThemeFallback: String?
-    fileprivate var printCompletion: ((Bool) -> Void)?
+    /// Called when the print operation running for this window ends; nil while none runs. Used by
+    /// `DocumentWindowController+Printing.swift`, hence internal.
+    var printCompletion: ((Bool) -> Void)?
     fileprivate let ticksUndoManager = UndoManager()
 
     fileprivate let splitViewController = NSSplitViewController()
     let sidebar = SidebarViewController()
     private let content = PageContainerViewController()
-    private let progressLabel = NSTextField(labelWithString: "")
-    private var searchToolbarItem: NSSearchToolbarItem?
+    /// The toolbar and the views of its items (`DocumentToolbar.swift`).
+    let documentToolbar: DocumentToolbar
     private var settingsObserver: (any NSObjectProtocol)?
     private var rebuilds: [ContinuousClock.Instant] = []
     /// Whether the reader allowed remote images for this document only (not everywhere, as the
     /// setting does), kept from a page that ended for the page that replaces it.
     private var remoteImagesAllowedHere = false
-    private var isStopped = false
+    private(set) var isStopped = false
+    /// This is the document window that takes the saved frame and saves its own (when autosaving
+    /// is on): decided once, when it is made, and given up when it stops.
+    private(set) var holdsFrameAutosave = false
 
     /// `autosaves` is false only in tests, which must not write the window frame or the sidebar
-    /// width to any defaults.
+    /// width to any defaults. `otherWindows` gives the document windows on screen, front to back,
+    /// which the new window cascades from; `documentWindows` gives every open document window,
+    /// whatever its state, which decides whether it takes the saved frame.
+    ///
+    /// `findPasteboard` is `liveFindPasteboard` in the app, `announce` is `DocumentPage.liveAnnounce`,
+    /// `beep` is `NSSound.beep` and `opener` is `DocumentOpener.live`; none has a default, so nothing
+    /// (a test least of all) reaches the find pasteboard every app shares, the accessibility system,
+    /// the speakers, an Open panel or the document controller without saying so.
     init(url: URL, loaded: LoadedDocument, services: AppServices,
          environment: DocumentSession.Environment = DocumentWindowController.liveEnvironment,
-         autosaves: Bool = true)
+         findPasteboard: NSPasteboard,
+         announce: @escaping @MainActor (String) -> Void,
+         beep: @escaping @MainActor () -> Void,
+         opener: DocumentOpener,
+         autosaves: Bool = true,
+         otherWindows: @MainActor () -> [NSWindow] = AppDelegate.visibleDocumentWindows,
+         documentWindows: @MainActor () -> [DocumentWindowController] = AppDelegate.openDocumentWindows)
     {
         self.services = services
         self.environment = environment
+        self.findPasteboard = findPasteboard
+        self.announce = announce
+        self.beep = beep
+        self.opener = opener
         let inputs = PageInputs(documentFolder: url.deletingLastPathComponent())
         self.inputs = inputs
         let server = Self.makeServer(inputs: inputs, themes: services.themes)
         self.server = server
-        let page = Self.makePage(server: server)
+        let page = Self.makePage(server: server, announce: announce)
         self.page = page
         self.session = DocumentSession(
             url: url, loaded: loaded, page: page, settings: services.settings, positions: services.positions,
             highlights: services.highlights, undoManager: ticksUndoManager, environment: environment,
             resolveTheme: Self.themeResolver(services.themes))
+
+        documentToolbar = DocumentToolbar(autosaves: autosaves)
 
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: Self.defaultContentSize),
@@ -101,7 +157,10 @@ final class PageInputs: Sendable {
             backing: .buffered, defer: true)
         window.contentMinSize = Self.minimumContentSize
         window.tabbingIdentifier = Self.tabbingIdentifier
-        window.isRestorable = true
+        // A document inside the app's bundle (the Help, the notices) is not reopened at the next
+        // launch: by then the app may have been moved or updated, and the restored window could show
+        // the old app's copy. Choosing it again opens the current one.
+        window.isRestorable = !environment.isInsideAppBundle(url)
         window.toolbarStyle = .unified
         window.titleVisibility = .visible
         super.init(window: window)
@@ -110,15 +169,17 @@ final class PageInputs: Sendable {
         buildSplitView(autosaves: autosaves)
         window.contentViewController = splitViewController
         window.setContentSize(Self.defaultContentSize)
-        window.toolbar = makeToolbar()
+        documentToolbar.searchDelegate = self
+        documentToolbar.shareItems = { [weak self] in
+            guard let document = self?.document as? NSDocument, document.fileURL != nil else { return [] }
+            return [document]
+        }
+        window.toolbar = documentToolbar.toolbar
         if !(autosaves && Self.hasSavedSidebarWidth) {
             window.layoutIfNeeded()
             splitViewController.splitView.setPosition(Self.initialSidebarWidth, ofDividerAt: 0)
         }
-        // Centred for a first launch; then, once the window has its content, a saved frame (if
-        // any) replaces that.
-        window.center()
-        if autosaves { windowFrameAutosaveName = Self.frameAutosaveName }
+        place(window, autosaves: autosaves, otherWindows: otherWindows(), documentWindows: documentWindows())
 
         sidebar.onSelectHeading = { [weak self] index, byClick in self?.headingPicked(index, byClick: byClick) }
         settingsObserver = NotificationCenter.default.addObserver(
@@ -133,7 +194,8 @@ final class PageInputs: Sendable {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// Writes to the real clipboard and opens links through `LinkOpener`.
+    /// Writes to the real clipboard, opens links through `LinkOpener` and follows the system's
+    /// Reduce Motion setting (`NSWorkspace.accessibilityDisplayShouldReduceMotion`, `NSAccessibility.h`).
     static var liveEnvironment: DocumentSession.Environment {
         let opener = LinkOpener.live
         return DocumentSession.Environment(
@@ -142,16 +204,24 @@ final class PageInputs: Sendable {
                 pasteboard.clearContents()
                 pasteboard.setString(text, forType: .string)
             },
-            open: { target in opener.open(target) })
+            open: { target, failed in opener.open(target, failed: failed) },
+            reducesMotion: { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion })
     }
+
+    /// The find pasteboard shared by every app (`NSPasteboardNameFind`, `NSPasteboard.h`).
+    static var liveFindPasteboard: NSPasteboard { NSPasteboard(name: .find) }
 
     override var undoManager: UndoManager? { ticksUndoManager }
 
     // MARK: - Page and session
 
-    /// The theme a choice is shown as: the default while the chosen one cannot be loaded.
-    private static func themeResolver(_ themes: ThemeCatalog) -> (String) -> String {
-        { themes.resolve(id: $0).theme.id }
+    /// The theme a choice is shown as (the default while the chosen one cannot be loaded), with the
+    /// revision of its stylesheet, which changes when its file is edited.
+    private static func themeResolver(_ themes: ThemeCatalog) -> (String) -> (id: String, revision: String) {
+        { id in
+            let theme = themes.resolve(id: id).theme
+            return (theme.id, themes.revision(of: theme))
+        }
     }
 
     private static func makeServer(inputs: PageInputs, themes: ThemeCatalog) -> ResourceServer {
@@ -165,8 +235,8 @@ final class PageInputs: Sendable {
             fetch: { try await fetcher.fetch($0) })
     }
 
-    private static func makePage(server: ResourceServer) -> DocumentPage {
-        let page = DocumentPage(server: server)
+    private static func makePage(server: ResourceServer, announce: @escaping @MainActor (String) -> Void) -> DocumentPage {
+        let page = DocumentPage(server: server, announce: announce)
         // Shown once it has drawn its first content, so no empty white page flashes in dark mode.
         page.webView.alphaValue = 0
         return page
@@ -176,6 +246,10 @@ final class PageInputs: Sendable {
     private func attach(page: DocumentPage, session: DocumentSession) {
         page.onMessage = { [weak self, weak page] message in
             guard let self, let page, page === self.page else { return }
+            if case .hover(let href) = message {
+                self.showLinkStatus(for: href)
+                return
+            }
             self.session.handle(message)
             // A tick, a scroll or a remote-image allowance may have changed what the server allows.
             self.syncInputs()
@@ -185,15 +259,34 @@ final class PageInputs: Sendable {
             guard let self, let page, page === self.page else { return }
             self.session.handleLink(href)
         }
+        page.onCopyLink = { [weak self, weak page] href in
+            guard let self, let page, page === self.page else { return }
+            self.session.copyLink(href)
+        }
         page.onTerminate = { [weak self, weak page] in
             guard let self, let page, page === self.page else { return }
             self.pageEnded()
+        }
+        page.onDropFiles = { [weak self, weak page] files in
+            guard let self, let page, page === self.page else { return }
+            self.openDropped(files)
+        }
+        // New content (the first render, a reload from disk, a rebuilt page's render) changes
+        // what the search matches.
+        page.onApply = { [weak self, weak page] in
+            guard let self, let page, page === self.page else { return }
+            self.linkStatus.hide()
+            self.updateMatchCount()
         }
         session.onChange = { [weak self, weak session] in
             guard let self, let session, session === self.session else { return }
             self.refresh()
         }
         page.webView.pageZoom = services.settings.zoom
+        linkStatus.onHide = { [weak self, weak page] in
+            guard let self, let page, page === self.page else { return }
+            page.forgetLinkStatus()
+        }
         content.show(page.webView)
         window?.initialFirstResponder = page.webView
         syncInputs()
@@ -214,12 +307,23 @@ final class PageInputs: Sendable {
                 self.services.onFirstDraw = nil
                 report(self)
             }
+            let duration = self.revealDuration
+            guard duration > 0 else {
+                page.webView.alphaValue = 1
+                return
+            }
             NSAnimationContext.runAnimationGroup({ context in
-                context.duration = 0.12
+                context.duration = duration
                 page.webView.animator().alphaValue = 1
             }, completionHandler: nil)
         }
     }
+
+    /// How long the page takes to fade in once drawn: no fade at all with Reduce Motion on.
+    static func revealDuration(reduceMotion: Bool) -> TimeInterval { reduceMotion ? 0 : 0.12 }
+
+    /// The fade for this window, from the setting as it is now.
+    var revealDuration: TimeInterval { Self.revealDuration(reduceMotion: environment.reducesMotion()) }
 
     /// The web content process ended, leaving the page blank: retire the page and its session (which
     /// saves the position as it stops) and build new ones for the same file, which restore it. After
@@ -240,12 +344,17 @@ final class PageInputs: Sendable {
     }
 
     private func retirePage() {
+        stopCounting()
+        linkStatus.hide()
         remoteImagesAllowedHere = session.allowsRemoteImages && !services.settings.alwaysLoadRemoteImages
         session.onChange = nil
         session.stop()
         page.onMessage = nil
         page.onLink = nil
+        page.onCopyLink = nil
         page.onTerminate = nil
+        page.onApply = nil
+        page.onDropFiles = nil
     }
 
     /// Builds a page and session for the file the retired session last showed.
@@ -260,13 +369,15 @@ final class PageInputs: Sendable {
             // notices any difference from the file and says what happened.
             loaded = session.current
         }
-        let newPage = Self.makePage(server: server)
+        let newPage = Self.makePage(server: server, announce: announce)
         let newSession = DocumentSession(
             url: url, loaded: loaded, page: newPage, settings: services.settings, positions: services.positions,
             highlights: services.highlights, undoManager: ticksUndoManager, environment: environment,
             resolveTheme: Self.themeResolver(services.themes))
         // Before the page is ready this only sets the allowance; the first render uses it.
         if remoteImagesAllowedHere { newSession.handle(.loadRemoteImages) }
+        // The same document in the same window: Back and Forward go where they went before.
+        newSession.carryJumps(from: session)
         page = newPage
         session = newSession
         attach(page: newPage, session: newSession)
@@ -290,10 +401,16 @@ final class PageInputs: Sendable {
     func stop() {
         guard !isStopped else { return }
         isStopped = true
+        holdsFrameAutosave = false
+        stopCounting()
+        linkStatus.hide()
         session.stop()
         page.onMessage = nil
         page.onLink = nil
+        page.onCopyLink = nil
         page.onTerminate = nil
+        page.onApply = nil
+        page.onDropFiles = nil
         if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
         settingsObserver = nil
     }
@@ -312,14 +429,12 @@ final class PageInputs: Sendable {
 
     private func refresh() {
         sidebar.update(rows: SidebarModel.rows(for: session.document), selectedHeading: session.currentHeading)
-        let progress = SidebarModel.toolbarProgress(for: session.document)
-        progressLabel.stringValue = progress ?? ""
-        // Hidden, not just empty, so VoiceOver finds no blank element.
-        progressLabel.isHidden = progress == nil
-        progressLabel.setAccessibilityLabel(progress.map { _ in
-            let (done, total) = session.document.progress
-            return "\(done) of \(total) tasks done"
-        })
+        let (done, total) = session.document.progress
+        documentToolbar.showProgress(SidebarModel.toolbarProgress(for: session.document),
+                                     accessibilityLabel: "\(done) of \(total) tasks done")
+        window?.subtitle = WindowSubtitle.text(
+            isMissing: session.isFileMissing, isReadOnly: session.isReadOnly,
+            isValidUTF8: session.document.isValidUTF8, isInsideAppBundle: environment.isInsideAppBundle(session.url))
     }
 
     private func settingsChanged() {
@@ -348,18 +463,135 @@ final class PageInputs: Sendable {
         session.refreshTheme()
     }
 
-    /// A theme file may have gone or come back while the window was in the background.
+    /// A theme file may have gone or come back while the window was in the background, and
+    /// another app (or window) may have made a search since, which this window then offers. The
+    /// window becomes key again when the app is activated, so this covers switching apps too.
     func windowDidBecomeKey(_ notification: Notification) {
         applyAppearance()
+        takeFindPasteboard()
     }
 
+    /// The link status belongs to the pointer in the key window; it goes when the window stops being
+    /// key, and the page is told, so the same link shows again once pointed at.
+    func windowDidResignKey(_ notification: Notification) {
+        linkStatus.hide()
+        page.forgetLinkStatus()
+    }
+
+    // MARK: - Link status
+
+    /// The overlay showing where the link under the pointer goes (`LinkStatusOverlay`).
+    var linkStatus: LinkStatusOverlay { content.linkStatus }
+
+    /// Whether the window is key; tests replace it (their windows never are).
+    lazy var windowIsKey: @MainActor () -> Bool = { [weak self] in self?.window?.isKeyWindow ?? false }
+
+    /// Shows what following `href` (raw, from the page) would do, worded by `LinkStatus` against
+    /// this document; hides the status for nil. A report while the window is not key (WebKit can
+    /// track the pointer over a window in the background) shows nothing.
+    private func showLinkStatus(for href: String?) {
+        guard let href else {
+            linkStatus.hide()
+            return
+        }
+        guard windowIsKey() else {
+            linkStatus.hide()
+            // So the page reports this link again when it is next pointed at in the key window.
+            page.forgetLinkStatus()
+            return
+        }
+        linkStatus.show(LinkStatus.display(for: href, document: session.url, home: NSHomeDirectory()))
+    }
+
+    /// A click in the sidebar is a jump of its own; moving the selection with the keyboard is a step,
+    /// and a run of such steps is one jump for Back (`JumpHistory`).
     func headingPicked(_ index: Int, byClick: Bool) {
-        session.scrollToHeading(index)
+        session.scrollToHeading(index, as: byClick ? .leap : .sidebarKeys)
         // A click hands the keyboard back to the document; arrow keys stay in the sidebar.
         if byClick { window?.makeFirstResponder(page.webView) }
     }
 
     // MARK: - Window
+
+    /// Places a new window, once it has its content.
+    ///
+    /// Where it goes: with a document window on screen, one cascade step down and to the right of
+    /// the key (or frontmost) one, on that window's screen; with none, centred. A window the system
+    /// will put in a tab group when it is shown (`joinsTabGroup`) is not cascaded but given the
+    /// frame of the window it cascades from, which is the frame the group has; the system tabs it
+    /// "when a window is being shown" (`NSWindow.h`, `tabbingIdentifier`), after this.
+    ///
+    /// Which window saves its frame: only one that no other open document window holds the name
+    /// for, whether that holder is on screen, minimised, hidden or on another Space. AppKit accepts
+    /// one autosave name on two windows, and then both write to one saved frame. The holder takes
+    /// the saved frame (if any) as it gets the name. A window already open never takes the name
+    /// later; a new one does once the holder has closed.
+    ///
+    /// Restoration at launch: the document controller adds a document before making its windows
+    /// (`openDocument(withContentsOf:display:completionHandler:)` docs, whose reopening counterpart
+    /// they say to customise alike), so each restored window sees the windows restored before it,
+    /// and only the first made takes the name. Every
+    /// restored window still ends where it was: AppKit restores its state, frame included, once the
+    /// window is handed to restoration's completion handler, which is after this.
+    private func place(_ window: NSWindow, autosaves: Bool, otherWindows: [NSWindow],
+                       documentWindows: [DocumentWindowController])
+    {
+        // Placed here, once: whatever AppKit's own cascading does, it does not move it again.
+        shouldCascadeWindows = false
+        if let reference = Self.cascadeReference(among: otherWindows, keyWindow: NSApp?.keyWindow) {
+            let joinsTabs = Self.joinsTabGroup(
+                mode: window.tabbingMode, preference: NSWindow.userTabbingPreference,
+                referenceIsFullScreen: reference.styleMask.contains(.fullScreen))
+            if joinsTabs {
+                window.setFrame(reference.frame, display: false)
+            } else {
+                let visible = (reference.screen ?? NSScreen.main)?.visibleFrame
+                window.setFrame(WindowCascade.frame(after: reference.cascadingReferenceFrame, in: visible,
+                                                    step: Self.cascadeStep(of: window)), display: false)
+            }
+        } else {
+            window.center()
+        }
+        holdsFrameAutosave = Self.takesFrameAutosave(among: documentWindows)
+        if autosaves && holdsFrameAutosave { windowFrameAutosaveName = Self.frameAutosaveName }
+    }
+
+    /// Whether a new window takes the saved frame: none of the open document windows holds it.
+    static func takesFrameAutosave(among documentWindows: [DocumentWindowController]) -> Bool {
+        !documentWindows.contains { $0.holdsFrameAutosave }
+    }
+
+    /// Whether the system will add a window to a tab group when it is shown. The header says the
+    /// user's preference "should be queried anytime a new window is made to see if the user wants
+    /// to automatically show it in tabs", and that an automatic window follows it (`NSWindow.h`,
+    /// `userTabbingPreference`, `tabbingMode`). In full screen only, a window joins when the window
+    /// it would join is in full screen.
+    static func joinsTabGroup(mode: NSWindow.TabbingMode, preference: NSWindow.UserTabbingPreference,
+                              referenceIsFullScreen: Bool) -> Bool
+    {
+        switch mode {
+        case .preferred: true
+        case .disallowed: false
+        case .automatic: preference == .always || (preference == .inFullScreen && referenceIsFullScreen)
+        @unknown default: false
+        }
+    }
+
+    /// The cascade step for `window`: how far AppKit's own `cascadeTopLeft(from:)` moves the next
+    /// window's top-left from this one's. Asked with the zero point on the new window before it is
+    /// shown; this orders it nowhere, and its frame is set straight afterwards, so wherever the call
+    /// leaves it does not matter. If AppKit gives no step, the height of the title bar is used.
+    static func cascadeStep(of window: NSWindow) -> CGFloat {
+        let next = window.cascadeTopLeft(from: .zero)
+        let step = next.x - window.frame.minX
+        return step > 0 ? step : max(window.frame.height - window.contentLayoutRect.height, 1)
+    }
+
+    /// The window a new one cascades from: the key window if it is one of `windows` (front to
+    /// back), otherwise the frontmost.
+    static func cascadeReference(among windows: [NSWindow], keyWindow: NSWindow?) -> NSWindow? {
+        windows.first { $0 === keyWindow } ?? windows.first
+    }
 
     /// Whether the split view has a sidebar width saved from an earlier launch.
     private static var hasSavedSidebarWidth: Bool {
@@ -380,83 +612,6 @@ final class PageInputs: Sendable {
     }
 
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { ticksUndoManager }
-
-    // MARK: - Toolbar
-
-    private func makeToolbar() -> NSToolbar {
-        let toolbar = NSToolbar(identifier: Self.toolbarIdentifier)
-        toolbar.delegate = self
-        toolbar.displayMode = .iconOnly
-        toolbar.allowsUserCustomization = false
-        return toolbar
-    }
-
-    private var toolbarItems: [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, Self.progressItem, Self.searchItem]
-    }
-
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarItems }
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarItems }
-
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
-                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem?
-    {
-        switch itemIdentifier {
-        case Self.progressItem:
-            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-            progressLabel.textColor = .secondaryLabelColor
-            progressLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-            progressLabel.isSelectable = false
-            progressLabel.alignment = .right
-            item.view = progressLabel
-            item.label = "Progress"
-            item.toolTip = "Tasks done"
-            return item
-        case Self.searchItem:
-            let item = NSSearchToolbarItem(itemIdentifier: itemIdentifier)
-            item.searchField.placeholderString = "Find"
-            item.searchField.sendsWholeSearchString = true
-            item.searchField.delegate = self
-            item.searchField.setAccessibilityLabel("Find in document")
-            item.label = "Find"
-            searchToolbarItem = item
-            return item
-        default:
-            return nil
-        }
-    }
-
-    // MARK: - Search
-
-    var searchField: NSSearchField? { searchToolbarItem?.searchField }
-    /// What the search field holds: what Find Next and Find Previous look for.
-    var searchText: String { searchField?.stringValue ?? "" }
-
-    @objc func focusSearch(_ sender: Any?) {
-        searchToolbarItem?.beginSearchInteraction()
-    }
-
-    /// Return finds the next match, Shift-Return the previous one.
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        searchCommand(commandSelector, text: control.stringValue, modifiers: NSApp.currentEvent?.modifierFlags ?? [])
-    }
-
-    /// Handles a command from the search field: Return finds forwards, Shift-Return backwards.
-    /// True when the command was handled.
-    func searchCommand(_ command: Selector, text: String, modifiers: NSEvent.ModifierFlags) -> Bool {
-        guard command == #selector(NSResponder.insertNewline(_:)) else { return false }
-        find(text, backwards: modifiers.contains(.shift))
-        return true
-    }
-
-    fileprivate func find(_ text: String, backwards: Bool) {
-        guard !text.isEmpty else { return }
-        let page = page
-        let findInPage = findInPage
-        Task { @MainActor in
-            if await !findInPage(page, text, backwards) { NSSound.beep() }
-        }
-    }
 }
 
 // MARK: - Commands
@@ -467,6 +622,42 @@ extension DocumentWindowController {
 
     @objc func revealInFinder(_ sender: Any?) {
         NSWorkspace.shared.activateFileViewerSelecting([session.url])
+    }
+
+    /// Copy Path (Reveal in Finder with Option held): the document's path as plain text, the same
+    /// file Reveal in Finder selects. It is the path the document has now (AppKit follows a move or
+    /// rename), not resolved any further, so a document opened through a symbolic link in a folder
+    /// copies the path it was opened by.
+    @objc func copyPath(_ sender: Any?) {
+        environment.writeClipboard(session.url.path)
+    }
+
+    /// The tab bar's + (`NSResponder.h`: AppKit shows the button only when something in the
+    /// responder chain answers this, and tabs the next window shown). Asks for files with the Open
+    /// panel as a sheet, opens each as File ▸ Open does, and puts each new window in this window's
+    /// tab group if AppKit has not already.
+    @objc override func newWindowForTab(_ sender: Any?) {
+        guard let window else { return }
+        opener.presentOpenPanel(window) { [weak self] urls in
+            for url in urls { self?.openAsTab(url) }
+        }
+    }
+
+    /// A document this opened joins the group; one that was open already is only brought forward
+    /// (the document controller does that), wherever it is, and never moved into this group.
+    private func openAsTab(_ url: URL) {
+        opener.open(url) { [weak self] opened, wasAlreadyOpen in
+            guard let self, !wasAlreadyOpen, let window = self.window, let opened, opened !== window,
+                  !(window.tabbedWindows ?? []).contains(where: { $0 === opened })
+            else { return }
+            self.opener.addTab(window, opened)
+        }
+    }
+
+    /// Markdown files dropped on the page open as dropping them on the Dock icon does: each in its
+    /// own window (a tab, if the reader prefers tabs), or brought forward if already open.
+    private func openDropped(_ files: [URL]) {
+        for file in files { opener.open(file) { _, _ in } }
     }
 
     /// Opens the file in the reader's editor, or the default application for plain text. A
@@ -496,94 +687,71 @@ extension DocumentWindowController {
         syncInputs()
     }
 
-    @objc func findNextMatch(_ sender: Any?) { find(searchText, backwards: false) }
-    @objc func findPreviousMatch(_ sender: Any?) { find(searchText, backwards: true) }
+    /// Start Speaking and Stop Speaking, from wherever the keyboard is: the page's web view answers
+    /// them itself when it has the keyboard, but the sidebar's chain never reaches it, so they come
+    /// here and go to the web view, which speaks its selection, or the whole page with nothing
+    /// selected (`WebViewImpl::startSpeaking`). The Find field's editor still speaks its own text.
+    @objc func startSpeaking(_ sender: Any?) {
+        NSApp.sendAction(#selector(NSTextView.startSpeaking(_:)), to: page.webView, from: sender)
+    }
 
-    /// Puts the page's selected text in the search field.
-    @objc func useSelectionForFind(_ sender: Any?) {
-        let page = page
-        Task { @MainActor [weak self] in
-            let text = await page.selectedText()
-            guard let self, !text.isEmpty else {
-                NSSound.beep()
-                return
-            }
-            self.searchField?.stringValue = text
-        }
+    @objc func stopSpeaking(_ sender: Any?) {
+        NSApp.sendAction(#selector(NSTextView.stopSpeaking(_:)), to: page.webView, from: sender)
     }
 
     @objc func nextHeading(_ sender: Any?) {
-        if let index = session.adjacentHeading(forward: true) { session.scrollToHeading(index) }
+        if let index = session.adjacentHeading(forward: true) { session.scrollToHeading(index, as: .headingCommand) }
     }
 
     @objc func previousHeading(_ sender: Any?) {
-        if let index = session.adjacentHeading(forward: false) { session.scrollToHeading(index) }
+        if let index = session.adjacentHeading(forward: false) { session.scrollToHeading(index, as: .headingCommand) }
     }
 
-    @objc func scrollToTop(_ sender: Any?) { page.scrollToEdge(bottom: false) }
-    @objc func scrollToBottom(_ sender: Any?) { page.scrollToEdge(bottom: true) }
-
-    // MARK: Printing
-
-    /// The document's print settings, which Page Setup changes.
-    private var printInfo: NSPrintInfo { (document as? NSDocument)?.printInfo ?? NSPrintInfo.shared }
-
-    @objc func printDocument(_ sender: Any?) {
-        runPrintOperation(with: printInfo, showPanels: true)
+    /// Actual Size (Command-0) undoes both zooms: this window's magnification (pinch or smart zoom,
+    /// which no other window shares and nothing saves) and the page zoom, which is app-wide and so
+    /// returns to normal in every window. It reaches this controller before the app delegate, which
+    /// answers it (page zoom only) while no document window is key.
+    @objc func actualSize(_ sender: Any?) {
+        page.webView.magnification = 1
+        services.settings.resetZoom()
     }
 
-    /// Asks where to save, then prints the page to that PDF file.
-    @objc func exportAsPDF(_ sender: Any?) {
-        guard let window else { return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.pdf]
-        panel.nameFieldStringValue = session.url.deletingPathExtension().lastPathComponent + ".pdf"
-        panel.canCreateDirectories = true
-        panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            MainActor.assumeIsolated { self?.exportPDF(to: url) }
-        }
-    }
+    @objc func scrollToTop(_ sender: Any?) { session.scrollToEdge(bottom: false) }
+    @objc func scrollToBottom(_ sender: Any?) { session.scrollToEdge(bottom: true) }
 
-    /// Prints the page to a PDF file at `url`, as a sheet on the window, with no panels.
-    func exportPDF(to url: URL, completion: ((Bool) -> Void)? = nil) {
-        let info = (printInfo.copy() as? NSPrintInfo) ?? NSPrintInfo()
-        info.jobDisposition = .save
-        info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = url
-        runPrintOperation(with: info, showPanels: false, completion: completion)
-    }
-
-    /// WebKit's operation must run modally for the window (not `run()`), so the page can be drawn
-    /// while it waits.
-    private func runPrintOperation(with info: NSPrintInfo, showPanels: Bool, completion: ((Bool) -> Void)? = nil) {
-        guard let window, printCompletion == nil else {
-            completion?(false)
-            return
-        }
-        let operation = page.webView.printOperation(with: info)
-        operation.showsPrintPanel = showPanels
-        operation.showsProgressPanel = showPanels
-        operation.jobTitle = session.url.deletingPathExtension().lastPathComponent
-        printCompletion = completion ?? { _ in }
-        operation.runModal(for: window, delegate: self,
-                           didRun: #selector(printOperationDidRun(_:success:contextInfo:)), contextInfo: nil)
-    }
-
-    /// AppKit calls this on the thread the operation finished on, which is a background thread when
-    /// WebKit's operation runs without panels.
-    @objc private nonisolated func printOperationDidRun(_ operation: NSPrintOperation, success: Bool,
-                                                        contextInfo: UnsafeMutableRawPointer?)
-    {
-        Task { @MainActor in self.printFinished(success: success) }
-    }
-
-    private func printFinished(success: Bool) {
-        let completion = printCompletion
-        printCompletion = nil
-        completion?(success)
-    }
+    /// Go ▸ Back and Forward, through the places this window's jumps started from (`JumpHistory`).
+    /// Actions of the app's own: the focused web view answers WebKit's `goBack:` and `goForward:`
+    /// (`WKWebView.h`) and, having no web history, would grey them out before this saw them.
+    @objc func goBackInDocument(_ sender: Any?) { session.goBack() }
+    @objc func goForwardInDocument(_ sender: Any?) { session.goForward() }
 
     // MARK: Validation
+
+    /// A document inside the app's bundle (the Help, the notices) is neither revealed in Finder,
+    /// which would open a Finder window inside the app, nor opened in an editor, which must not change
+    /// a file in a signed app. Copy Path and Share still work: they only copy.
+    private var isInsideAppBundle: Bool { environment.isInsideAppBundle(session.url) }
+    private var canRevealInFinder: Bool { !session.isFileMissing && !isInsideAppBundle }
+    private func canOpen(in editor: URL?) -> Bool { editor != nil && !session.isFileMissing && !isInsideAppBundle }
+
+    /// The toolbar's Open in Editor and Reveal in Finder are enabled as File's items are; the
+    /// editor's tool tip names it, as the menu item's title does.
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        switch item.action {
+        case #selector(revealInFinder(_:)):
+            return canRevealInFinder
+        case #selector(openInEditor(_:)):
+            let editor = Editor.current(chosen: services.settings.editorURL)
+            item.toolTip = MainMenu.editorTitle(editor.map(Editor.displayName(of:)))
+            return canOpen(in: editor)
+        default:
+            return true
+        }
+    }
+
+    /// Whether the page is showing the document: it has rendered once and the session runs. Not
+    /// before the first render, nor on the failure screen (its session stopped), nor once closed.
+    private var hasLivePage: Bool { !session.isStopped && session.hasRendered }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
@@ -594,44 +762,71 @@ extension DocumentWindowController {
             menuItem.title = ticksUndoManager.redoMenuItemTitle
             return ticksUndoManager.canRedo
         case #selector(revealInFinder(_:)):
-            return !session.isFileMissing
+            return canRevealInFinder
         case #selector(openInEditor(_:)):
             let editor = Editor.current(chosen: services.settings.editorURL)
             menuItem.title = MainMenu.editorTitle(editor.map(Editor.displayName(of:)))
-            return editor != nil && !session.isFileMissing
+            return canOpen(in: editor)
         case #selector(toggleSidebar(_:)):
             let collapsed = splitViewController.splitViewItems.first?.isCollapsed ?? false
             menuItem.title = collapsed ? "Show Sidebar" : "Hide Sidebar"
             return true
         case #selector(loadRemoteImages(_:)):
-            return session.blockedRemoteImages > 0 && !session.allowsRemoteImages
+            return hasLivePage && session.blockedRemoteImages > 0 && !session.allowsRemoteImages
         case #selector(findNextMatch(_:)), #selector(findPreviousMatch(_:)):
-            return !searchText.isEmpty
+            return hasLivePage && (!searchText.isEmpty || findPasteboardSearch != nil)
         case #selector(nextHeading(_:)):
-            return session.adjacentHeading(forward: true) != nil
+            return hasLivePage && session.adjacentHeading(forward: true) != nil
         case #selector(previousHeading(_:)):
-            return session.adjacentHeading(forward: false) != nil
+            return hasLivePage && session.adjacentHeading(forward: false) != nil
+        case #selector(scrollToTop(_:)), #selector(scrollToBottom(_:)):
+            return hasLivePage
+        case #selector(goBackInDocument(_:)):
+            return session.canGoBack
+        case #selector(goForwardInDocument(_:)):
+            return session.canGoForward
         case #selector(printDocument(_:)), #selector(exportAsPDF(_:)):
-            return printCompletion == nil
+            return hasLivePage && printCompletion == nil
+        case #selector(actualSize(_:)):
+            return page.webView.magnification != 1 || services.settings.zoom != 1
+        case #selector(startSpeaking(_:)), #selector(stopSpeaking(_:)):
+            // As the web view validates them: Stop only while something is being spoken.
+            return page.webView.validateUserInterfaceItem(menuItem)
         default:
             return true
         }
     }
 }
 
-/// Holds the web view below the toolbar, so a rebuilt page can replace it in place.
+/// Holds the web view below the toolbar, so a rebuilt page can replace it in place, and the link
+/// status overlay above it.
 @MainActor final class PageContainerViewController: NSViewController {
+    /// Stays in the container whatever it shows, always in front.
+    let linkStatus = LinkStatusOverlay()
+
     override func loadView() {
         view = NSView()
+        linkStatus.attach(to: view)
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        linkStatus.maximumWidth = view.bounds.width * 2 / 3
     }
 
     private var onRetry: (() -> Void)?
 
+    /// Everything shown but the link status.
+    private func removeContent() {
+        view.subviews.filter { $0 !== linkStatus }.forEach { $0.removeFromSuperview() }
+    }
+
     func show(_ webView: WKWebView) {
         onRetry = nil
-        view.subviews.forEach { $0.removeFromSuperview() }
+        removeContent()
+        linkStatus.hide()
         webView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(webView)
+        view.addSubview(webView, positioned: .below, relativeTo: linkStatus)
         NSLayoutConstraint.activate([
             webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -643,7 +838,8 @@ extension DocumentWindowController {
     /// Shows that the page could not be displayed, with a button that calls `onRetry`.
     func showFailure(onRetry: @escaping () -> Void) {
         self.onRetry = onRetry
-        view.subviews.forEach { $0.removeFromSuperview() }
+        removeContent()
+        linkStatus.hide()
         let label = NSTextField(labelWithString: "This document could not be displayed.")
         label.font = .preferredFont(forTextStyle: .title3)
         label.textColor = .secondaryLabelColor
@@ -655,7 +851,7 @@ extension DocumentWindowController {
         stack.alignment = .centerX
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+        view.addSubview(stack, positioned: .below, relativeTo: linkStatus)
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),

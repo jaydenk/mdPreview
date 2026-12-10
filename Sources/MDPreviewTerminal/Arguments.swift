@@ -1,10 +1,18 @@
 import Foundation
 
-/// When the viewer may use colour. `auto` follows the terminal and `NO_COLOR`.
+/// When output may use colour. `auto` follows `ColourPolicy`: `NO_COLOR`, `CLICOLOR_FORCE`,
+/// `CLICOLOR`, then whether the output is a terminal and `TERM`.
 public enum ColourChoice: Sendable, Equatable { case auto, always, never }
 
 /// Where the document comes from.
-public enum Input: Sendable, Equatable { case file(URL), standardInput }
+public enum Input: Sendable, Equatable {
+    case file(URL)
+    /// Standard input, asked for with `-`. Empty, it is an empty document.
+    case standardInput
+    /// Standard input, read because no file was named and it is not a terminal
+    /// (`cat plan.md | mdpreview`). Empty, it is a usage error: nothing was asked for.
+    case impliedStandardInput
+}
 
 /// What the command line asks the tool to do.
 public enum Command: Sendable, Equatable {
@@ -22,7 +30,10 @@ public struct UsageError: Error, Equatable {
 }
 
 public enum Arguments {
-    public static let version = "0.1.0"
+    public static let version = "0.2.0"
+
+    /// The line that follows every usage error on standard error.
+    static let usageHint = "Try 'mdpreview --help' for usage."
 
     private static let widthMessage = "--width needs a whole number of 1 or more"
     private static let colourMessage = "--color must be auto, always or never"
@@ -72,7 +83,7 @@ public enum Arguments {
             }
         }
 
-        if input == nil, !standardInputIsTerminal { input = .standardInput }
+        if input == nil, !standardInputIsTerminal { input = .impliedStandardInput }
         guard let input else { throw UsageError(message: "no file given") }
         return .view(input: input, colour: colour, width: width)
     }
@@ -93,38 +104,65 @@ public enum Arguments {
         }
     }
 
-    public static let helpText = """
-        mdpreview \(version): read a Markdown file in the terminal and tick its task lists.
+    /// What `--help` prints. Every line fits 79 columns; the keys come from `KeyHelp.entries`.
+    public static let helpText: String = {
+        var lines = [
+            "mdpreview \(version): read a Markdown file in the terminal and tick its task lists.",
+            "",
+            "USAGE",
+            "  mdpreview [options] FILE",
+            "  mdpreview -",
+            "  command | mdpreview",
+            "",
+            "Use -, or pipe the document in without naming a file, to read it from standard",
+            "input. When standard output is not a terminal, the document is printed instead;",
+            "without colour, each link is numbered and listed at the end (local files as",
+            "paths). Only web and mail links are clickable, where the terminal allows; in",
+            "the viewer, l moves to a link and Enter follows it.",
+            "",
+            "OPTIONS",
+            helpRow("--color=auto|always|never", "When to use colour (default auto); also --colour"),
+            helpRow("--width N", "Wrap text to at most N columns"),
+            helpRow("--help, -h", "Show this help"),
+            helpRow("--version", "Show the version"),
+            "",
+            "KEYS",
+        ]
+        lines += KeyHelp.entries.map { helpRow($0.keys, $0.action) }
+        lines += [
+            "",
+            "ENVIRONMENT",
+            helpRow("NO_COLOR", "Not empty: no colour, unless --color=always"),
+            helpRow("CLICOLOR_FORCE", "Set and not 0: colour, printed output included,"),
+            helpRow("", "unless NO_COLOR is set or --color=never"),
+            helpRow("CLICOLOR", "0: no colour, unless CLICOLOR_FORCE is set or"),
+            helpRow("", "--color=always"),
+            helpRow("TERM", "dumb: the viewer uses no links, and no colour"),
+            helpRow("", "unless --color=always or CLICOLOR_FORCE"),
+            helpRow("VISUAL, EDITOR", "The editor e runs (VISUAL first), read by /bin/sh"),
+            helpRow("", "as git reads it; the file follows as an argument"),
+            helpRow("SSH_TTY, SSH_CONNECTION", "Either not empty: c copies through the terminal"),
+            helpRow("", "(OSC 52), not to this Mac's clipboard"),
+            helpRow("MDPREVIEW_STATE_DIR", "The folder for terminal-positions.json, where"),
+            helpRow("", "the place in each file is remembered; by default"),
+            helpRow("", "~/Library/Application Support/mdPreview"),
+            "",
+            "EXIT STATUS",
+            helpRow("0", "Success, also when a pipe's reader stops early"),
+            helpRow("64", "The command line is wrong, or names no file"),
+            helpRow("", "and standard input is empty"),
+            helpRow("66", "The file or standard input cannot be read"),
+            helpRow("70", "No terminal to read keys from"),
+            helpRow("74", "The output cannot be written"),
+            helpRow("128+n", "Ended by signal n (129: the terminal closed)"),
+        ]
+        return lines.joined(separator: "\n") + "\n"
+    }()
 
-        Usage:
-          mdpreview [options] FILE
-          mdpreview -
-          command | mdpreview
-
-        Use -, or pipe the document in without naming a file, to read it from standard input.
-
-        Options:
-          --color=auto|always|never   When to use colour (default auto). --colour is also accepted.
-          --width N                   Wrap text to at most N columns.
-          --help, -h                  Show this help.
-          --version                   Show the version.
-
-        Keys:
-          Tab / Shift-Tab             Next / previous stop (every heading and checkbox)
-          ] / [                       Next / previous heading, skipping checkboxes
-          Space or Enter              Tick or untick the focused checkbox
-          Up / Down, j / k            Scroll a line
-          PageUp / PageDown           Scroll a page
-          g / G                       Top / bottom
-          Left / Right                Scroll a wide table sideways
-          /                           Search
-          n / N                       Next / previous match
-          o                           Headings outline; pick one to jump
-          c                           Copy a code block (letters label each one when several show)
-          m                           Turn mouse support on or off
-          q                           Quit
-
-        """
+    /// One row of `--help`: `term` in a column of 28 cells after a two-space indent, then `text`.
+    private static func helpRow(_ term: String, _ text: String) -> String {
+        "  " + term + String(repeating: " ", count: max(28 - term.displayWidth, 1)) + text
+    }
 }
 
 private extension String {

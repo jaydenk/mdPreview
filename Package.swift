@@ -51,6 +51,7 @@ let package = Package(
             resources: [
                 .copy("Resources/Web"),
                 .copy("Resources/Themes"),
+                .copy("Resources/Help"),
             ]
         ),
         .testTarget(
