@@ -38,6 +38,9 @@ enum PseudoTerminalError: Error, CustomStringConvertible {
     case timedOut(String, output: String)
     case unsafeJob(String)
 
+    /// How much of the output a timeout reports: enough for several whole frames of the viewer.
+    private static let reportedOutputLength = 4000
+
     var description: String {
         switch self {
         case .executableMissing(let path):
@@ -47,7 +50,11 @@ enum PseudoTerminalError: Error, CustomStringConvertible {
         case .unsafeJob(let reason):
             "the announced job cannot be used: \(reason)"
         case .timedOut(let what, let output):
-            "timed out waiting for \(what); output so far: \(PseudoTerminal.visible(output))"
+            // What was awaited is said at both ends, and the output is cut to its end: on CI a failure whose
+            // line carried the whole output arrived without its start, so nothing said which wait had failed.
+            "timed out waiting for \(what); the end of the output so far: "
+                + "\(PseudoTerminal.visible(String(output.suffix(Self.reportedOutputLength)))) "
+                + "[timed out waiting for \(what)]"
         }
     }
 }
