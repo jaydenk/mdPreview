@@ -74,7 +74,9 @@ import os
         static let badWebLinkCopy = "That web address is badly formed, so it is not copied."
         static let longLink = "That link is too long, so it is not opened."
         static let longLinkCopy = "That link is too long, so it is not copied."
-        /// Fixed words: the file's name came from the document, so it is not repeated.
+        /// Fixed words: the anchor, like the file's name below, came from the document, so it is not
+        /// repeated.
+        static let noSuchHeading = "This document has no heading for that link."
         static let linkedDocumentNotOpened = "That linked document could not be opened."
     }
 
@@ -304,7 +306,7 @@ import os
         }
         switch Self.followable(href, document: url) {
         case .anchor(let anchor):
-            if let index = headingIndex(forAnchor: anchor) { scrollToHeading(index) }
+            scrollToAnchor(anchor)
         case .refused(let scheme):
             // An empty link has no scheme to name and nothing to open.
             if Self.isWebScheme(scheme) {
@@ -379,15 +381,20 @@ import os
         return parts.url?.absoluteString ?? file.absoluteString
     }
 
-    /// Scrolls to the heading whose anchor is `anchor`: now if the page has rendered, otherwise
-    /// straight after the first render (so it wins over the restored position).
+    /// Scrolls to where `anchor` leads (`place(forAnchor:)`): now if the page has rendered, otherwise
+    /// straight after the first render (so it wins over the restored position). A notice says when
+    /// it leads nowhere.
     public func scrollToAnchor(_ anchor: String) {
         guard !isStopped else { return }
         guard hasRendered else {
             pendingAnchor = anchor
             return
         }
-        if let index = headingIndex(forAnchor: anchor) { scrollToHeading(index) }
+        guard let place = place(forAnchor: anchor) else {
+            notify(Notice.noSuchHeading)
+            return
+        }
+        jump(to: place, kind: .leap)
     }
 
     /// The heading after (or before) `currentHeading`; nil when there is none. Above the first
@@ -499,6 +506,14 @@ import os
         return document.headings.first { $0.anchor.caseInsensitiveCompare(anchor) == .orderedSame }?.index
     }
 
+    /// Where a link to `anchor` leads, as in a browser: the heading with that anchor; failing that,
+    /// the top of the document for an empty anchor or `top` in any letter case (HTML Standard,
+    /// "Scrolling to a fragment"); otherwise nowhere.
+    private func place(forAnchor anchor: String) -> JumpHistory.Place? {
+        if let index = headingIndex(forAnchor: anchor) { return .heading(index) }
+        return anchor.isEmpty || anchor.lowercased() == "top" ? .edge(bottom: false) : nil
+    }
+
     // MARK: - Rendering
 
     private func render(_ document: Document) -> RenderedDocument {
@@ -550,10 +565,12 @@ import os
         if let anchor = pendingAnchor {
             pendingAnchor = nil
             // Not a jump: the place restored just before was never seen, so there is nothing to go
-            // back to. The reader is at the heading from now on.
-            if let index = headingIndex(forAnchor: anchor) {
-                here = .heading(index)
-                page.scrollToHeading(index)
+            // back to. The reader is at the anchor's place from now on.
+            if let place = place(forAnchor: anchor) {
+                move(to: place)
+            } else if !isFileMissing, document.isValidUTF8 {
+                // The page shows one notice at a time, and those about the file matter more.
+                page.showNotice(Notice.noSuchHeading)
             }
         }
     }

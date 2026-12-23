@@ -284,7 +284,10 @@ final class ResourceServer: Sendable {
             return Self.make(200, mimeType: "text/css", body: css)
         case "/image/local":
             guard let path = query("p") else { return Self.make(404) }
-            return localImage(path)
+            let asWritten = localImage(path)
+            // `q` is the path without its query or fragment (`ImageReference.local`).
+            guard asWritten.status != 200, let withoutSuffix = query("q") else { return asWritten }
+            return localImage(withoutSuffix)
         case "/image/remote":
             guard let raw = query("u") else { return Self.make(404) }
             return await remoteImage(raw)

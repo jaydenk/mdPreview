@@ -2,6 +2,17 @@
 
 All notable changes to mdPreview are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the app and the terminal tool share one version number.
 
+## [0.2.1] - Unreleased
+
+### Fixed
+
+- Mac app: some documents showed a blank page, such as one with images that have no alternative text, or thematic breaks or empty list items, followed by a list or quote starting with another.
+- Mac app: if the page ever refuses an update, the window now rebuilds it, and shows a message with Try Again if that keeps failing, instead of staying blank or out of date.
+- Mac app: in a document with more than 400 code blocks, the first ones lost their colours. Every block of a document up to 2 MiB now keeps them.
+- Mac app: a local image written with a query or fragment after its path (`a.png?raw=true`, `a.png#gh-dark-mode-only`) was not shown.
+- Mac app: a link to a heading the document does not have did nothing; a notice now says so. `#top` and `#` now go to the top of the document, as in a browser.
+- Terminal tool: in a document with more than 200 code blocks, the first ones lost their colours.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added

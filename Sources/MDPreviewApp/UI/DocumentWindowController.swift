@@ -265,7 +265,11 @@ final class PageInputs: Sendable {
         }
         page.onTerminate = { [weak self, weak page] in
             guard let self, let page, page === self.page else { return }
-            self.pageEnded()
+            self.pageFailed("its web content process ended")
+        }
+        page.onRefusePatch = { [weak self, weak page] in
+            guard let self, let page, page === self.page else { return }
+            self.pageFailed("it refused an update")
         }
         page.onDropFiles = { [weak self, weak page] files in
             guard let self, let page, page === self.page else { return }
@@ -325,21 +329,22 @@ final class PageInputs: Sendable {
     /// The fade for this window, from the setting as it is now.
     var revealDuration: TimeInterval { Self.revealDuration(reduceMotion: environment.reducesMotion()) }
 
-    /// The web content process ended, leaving the page blank: retire the page and its session (which
-    /// saves the position as it stops) and build new ones for the same file, which restore it. After
-    /// `rebuildLimit` rebuilds in `rebuildWindow`, the window shows a failure with Try Again instead.
-    private func pageEnded() {
+    /// The web content process ended or the page refused an update, so the page is blank or out of
+    /// date: retire the page and its session (which saves the position as it stops) and build new
+    /// ones for the same file, which restore it. After `rebuildLimit` rebuilds in `rebuildWindow`,
+    /// the window shows a failure with Try Again instead.
+    private func pageFailed(_ reason: String) {
         guard !isStopped else { return }
         let wasFocused = window?.firstResponder === page.webView
         retirePage()
         let now = ContinuousClock.now
         rebuilds = rebuilds.filter { now - $0 < Self.rebuildWindow } + [now]
         guard rebuilds.count <= Self.rebuildLimit else {
-            Self.log.fault("The page ended \(Self.rebuildLimit + 1, privacy: .public) times in a minute; showing the failure")
+            Self.log.fault("The page failed \(Self.rebuildLimit + 1, privacy: .public) times in a minute, lastly because \(reason, privacy: .public); showing the failure")
             content.showFailure { [weak self] in self?.rebuildPage(focus: true) }
             return
         }
-        Self.log.error("Rebuilding the page after its web content process ended")
+        Self.log.error("Rebuilding the page because \(reason, privacy: .public)")
         rebuildPage(focus: wasFocused)
     }
 
@@ -353,6 +358,7 @@ final class PageInputs: Sendable {
         page.onLink = nil
         page.onCopyLink = nil
         page.onTerminate = nil
+        page.onRefusePatch = nil
         page.onApply = nil
         page.onDropFiles = nil
     }
@@ -409,6 +415,7 @@ final class PageInputs: Sendable {
         page.onLink = nil
         page.onCopyLink = nil
         page.onTerminate = nil
+        page.onRefusePatch = nil
         page.onApply = nil
         page.onDropFiles = nil
         if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }

@@ -23,16 +23,17 @@ import MDPreviewCore
     /// Larger documents are not highlighted.
     static let maximumDocumentBytes = 2 * 1024 * 1024
 
+    /// How many bytes of code the cache keeps the tokens of, over every open document. Twice the
+    /// largest document highlighted, so a document's own blocks never push each other out.
+    static let defaultBudget = 2 * maximumDocumentBytes
+
     /// The size above which a document is not highlighted; `maximumDocumentBytes` unless a test
     /// sets another.
     let documentByteLimit: Int
 
     private let highlighter: Highlighter
-    private let capacity: Int
     private let timeout: Duration
-    private var entries: [CodeKey: [HighlightToken]] = [:]
-    /// Keys in `entries`, oldest first.
-    private var order: [CodeKey] = []
+    private var cache: HighlightTokenCache<CodeKey>
     private var failed: Set<CodeKey> = []
     /// Keys waiting to be highlighted, oldest first, and who to tell when each arrives. A key is
     /// in `waiting` from when it is queued until its answer comes back.
@@ -41,10 +42,10 @@ import MDPreviewCore
     private var worker: Task<Void, Never>?
 
     /// `timeout` is how long one block may take; tests change it.
-    init(highlighter: Highlighter, capacity: Int = 400, documentByteLimit: Int = HighlightCache.maximumDocumentBytes,
-         timeout: Duration = Highlighter.defaultTimeout) {
+    init(highlighter: Highlighter, budget: Int = HighlightCache.defaultBudget,
+         documentByteLimit: Int = HighlightCache.maximumDocumentBytes, timeout: Duration = Highlighter.defaultTimeout) {
         self.highlighter = highlighter
-        self.capacity = max(capacity, 0)
+        cache = HighlightTokenCache(budget: budget)
         self.documentByteLimit = documentByteLimit
         self.timeout = timeout
     }
@@ -52,8 +53,9 @@ import MDPreviewCore
     /// The arrival callbacks not yet called (for tests).
     var pendingCallbackCount: Int { waiting.values.reduce(0) { $0 + $1.count } }
 
+    /// The tokens of a block, if known. Asking counts as using them: the least recently used go first.
     func tokens(for key: CodeKey) -> [HighlightToken]? {
-        entries[key]
+        cache.tokens(for: key)
     }
 
     /// Calls `onOutcome` exactly once for each distinct key in `keys`: at once for a key already
@@ -65,7 +67,7 @@ import MDPreviewCore
         let isAvailable = highlighter.isAvailable
         var seen: Set<CodeKey> = []
         for key in keys where seen.insert(key).inserted {
-            if entries[key] != nil {
+            if cache.contains(key) {
                 onOutcome(key, .highlighted)
             } else if failed.contains(key) {
                 onOutcome(key, .failed)
@@ -114,17 +116,8 @@ import MDPreviewCore
             for callback in callbacks { callback(.failed) }
             return
         }
-        insert(tokens, for: key)
+        cache.insert(tokens, for: key, cost: key.language.utf8.count + key.text.utf8.count)
         for callback in callbacks { callback(.highlighted) }
-    }
-
-    private func insert(_ tokens: [HighlightToken], for key: CodeKey) {
-        if entries.updateValue(tokens, forKey: key) == nil { order.append(key) }
-        if order.count > capacity {
-            let evicted = order.count - capacity
-            for old in order.prefix(evicted) { entries.removeValue(forKey: old) }
-            order.removeFirst(evicted)
-        }
     }
 
     private func dropQueue() {

@@ -56,7 +56,7 @@ Click a link, or choose Open Link from its Control-click menu:
 - Web and email links open in your browser and your mail app. An email link keeps only its address and its `to`, `cc`, `bcc`, `subject` and `body` fields.
 - A link to another Markdown file opens it in mdPreview, at the linked heading if there is one. If the file is missing or cannot be read, a notice on the page says the linked document could not be opened.
 - A link to any other file or folder only reveals it in Finder; mdPreview never opens or runs it.
-- A link to a heading in the same document goes to it, as these do: [Ticking and Undo](#ticking-and-undo), [The terminal tool](#the-terminal-tool).
+- A link to a heading in the same document goes to it, as these do: [Ticking and Undo](#ticking-and-undo), [The terminal tool](#the-terminal-tool). A link to `#top` goes to the top of the document. If the document has no such heading, a notice says so.
 - Any other kind of link (`ftp:`, an app's own scheme and so on), a badly formed web address and an address that is too long are not opened; a notice says so.
 
 Resting the pointer on a link, or moving the keyboard focus to it, shows at the bottom of the window where it goes. Copy Link copies what the link would open.

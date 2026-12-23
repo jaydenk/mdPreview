@@ -174,6 +174,46 @@ private func httpResponse(_ url: URL, status: Int = 200, mime: String?) -> URLRe
         #expect(r.body == pngBytes)
     }
 
+    /// What the page gets for an image written as `source` in a document.
+    private func respond(_ server: ResourceServer, toImage source: String) async throws -> ResourceResponse {
+        let address = try #require(ImageReference.classify(source).pageURL(allowRemote: false))
+        return await server.respond(to: try #require(URL(string: address)))
+    }
+
+    /// Hosts such as GitHub read a query or fragment after an image's path; a file has neither.
+    @Test(arguments: ["a.png?raw=true", "a.png#gh-dark-mode-only", "a.png?raw=true#x", "./a.png?v=100%", "my%20pic%231.png?raw=true"])
+    func localImageWithASuffixIsServed(source: String) async throws {
+        let f = try Fixture(); defer { f.remove() }
+        try f.write("docs/a.png", pngBytes)
+        try f.write("docs/my pic#1.png", pngBytes)
+        let r = try await respond(f.server(), toImage: source)
+        #expect(r.status == 200)
+        #expect(r.body == pngBytes)
+    }
+
+    /// `#` and `?` can be part of a file's name: a file with exactly the name written comes first.
+    @Test func localImageNamedWithAHashOrQuestionMarkIsServedFirst() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        let other = pngBytes + Data([0])
+        try f.write("docs/Screenshot #2.png", pngBytes)
+        try f.write("docs/what?.png", pngBytes)
+        try f.write("docs/a.png", other)
+        try f.write("docs/a.png#b.png", pngBytes)
+        for source in ["Screenshot #2.png", "what?.png", "a.png#b.png"] {
+            #expect(try await respond(f.server(), toImage: source).body == pngBytes, "\(source)")
+        }
+    }
+
+    /// The path without its suffix is held to the same rules as any other.
+    @Test func aSuffixDoesNotLetANonImageThrough() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        try f.write("docs/notes.txt")
+        try f.write("docs/secret")
+        for source in ["notes.txt?a.png", "notes.txt#a.png", "secret?x=.png", "missing.png?raw=true"] {
+            #expect(try await respond(f.server(), toImage: source).status == 404, "\(source)")
+        }
+    }
+
     @Test func localNonImageIsRefused() async throws {
         let f = try Fixture(); defer { f.remove() }
         for name in ["secret.txt", "id_rsa", "x.html", "x.js", "x.pdf"] {

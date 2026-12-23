@@ -946,6 +946,47 @@ private let longDocument = (0..<6).map { section in
         #expect(!subviews(of: contentView).contains { ($0 as? NSButton)?.title == "Try Again" })
     }
 
+    /// Lines that go down: the page refuses such a patch.
+    private static let unsoundPatch = PagePatch(
+        keep: 0, remove: 0, insert: ["<p>a</p>", "<p>b</p>"], lines: [3, 1], firstTasks: [0, 0], firstHeadings: [0, 0])
+
+    /// A page that refused an update no longer shows what the session thinks it does, so it is
+    /// rebuilt from the file, as one whose web content process ended is.
+    @Test func aPageThatRefusesAnUpdateIsRebuilt() async throws {
+        let fixture = try WindowFixture("Some words\n")
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        #expect(await eventually { controller.session.hasRendered })
+        let refusing = controller.page
+        refusing.apply(Self.unsoundPatch)
+        #expect(await eventually { controller.page !== refusing && controller.session.hasRendered })
+        let text = try await controller.page.evaluateForTesting("return document.getElementById('doc').textContent") as? String
+        #expect(text?.contains("Some words") == true)
+    }
+
+    /// A document whose every render is refused ends at the failure message, not at a blank page.
+    @Test func refusedUpdatesEndInAFailureThatCanBeTriedAgain() async throws {
+        let fixture = try WindowFixture()
+        defer { fixture.cleanUp() }
+        let controller = try fixture.makeController()
+        defer { controller.stop() }
+        let contentView = try #require(controller.window?.contentView)
+        func showsFailure() -> Bool {
+            subviews(of: contentView).contains { ($0 as? NSButton)?.title == "Try Again" }
+        }
+        for _ in 0..<DocumentWindowController.rebuildLimit {
+            try #require(await eventually { controller.session.hasRendered })
+            let refusing = controller.page
+            refusing.apply(Self.unsoundPatch)
+            try #require(await eventually { controller.page !== refusing })
+            #expect(!showsFailure())
+        }
+        try #require(await eventually { controller.session.hasRendered })
+        controller.page.apply(Self.unsoundPatch)
+        #expect(await eventually { showsFailure() })
+    }
+
     @Test func serverFollowsAMovedFile() async throws {
         let fixture = try WindowFixture()
         defer { fixture.cleanUp() }
