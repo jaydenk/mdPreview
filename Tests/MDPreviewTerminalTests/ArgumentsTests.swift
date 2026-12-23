@@ -152,7 +152,7 @@ struct ArgumentsTests {
     }
 
     @Test func versionString() {
-        #expect(Arguments.version == "0.2.0")
+        #expect(Arguments.version == "0.2.1")
     }
 
     @Test func helpTextCoversUsageOptionsAndKeys() {

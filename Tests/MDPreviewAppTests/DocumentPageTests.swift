@@ -151,6 +151,18 @@ import WebKit
         }
     }
 
+    /// Documents whose blocks give no line of their own were refused whole in 0.2.0, leaving a blank page.
+    @Test(arguments: [
+        "Intro\n\n![](a.png)\n\n![](b.png)\n\n- ![](c.png)\n\nLast words\n",
+        "# Notes\n\n-\n\n---\n\n-\n\nLast words\n",
+    ])
+    func documentsWithEstimatedLinesAreShown(markdown: String) async throws {
+        try await Self.withPage { h in
+            try await h.render(markdown)
+            #expect(try await h.jsString("return document.querySelector('#doc').textContent").contains("Last words"))
+        }
+    }
+
     // MARK: Patches
 
     @Test func applyBuildsOneSectionPerChunk() async throws {

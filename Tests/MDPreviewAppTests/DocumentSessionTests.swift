@@ -1124,6 +1124,22 @@ private let tasksText = """
         try harness.expectPageMatchesFile()
     }
 
+    /// The cache holds every block of a document it is asked to highlight, however many there are.
+    @Test func everyBlockOfALongDocumentIsHighlighted() async throws {
+        let highlighter = Highlighter(makePerformer: {
+            { request in [HighlightToken(kind: "keyword", text: request.code)] }
+        })
+        let harness = try Harness(Self.codeBlocks(600), highlighter: highlighter, highlightRefreshInterval: .seconds(60))
+        defer { harness.cleanUp() }
+        harness.open()
+        let last = CodeKey(language: "swift", text: "let value599 = 599\n")
+        #expect(await eventually { harness.highlights.tokens(for: last) != nil && harness.highlights.pendingCallbackCount == 0 })
+        #expect(await harness.page.conditions.wait { harness.page.chunks.last?.contains("tok-") == true })
+        let plain = harness.page.chunks.count { !$0.contains("tok-") }
+        #expect(plain == 0, "\(plain) blocks without colour")
+        try harness.expectPageMatchesFile()
+    }
+
     /// Arrivals while others are still on their way are shown within the interval, not only once
     /// the last block is done.
     @Test func arrivalsAreShownWithinTheIntervalWhileOthersAreStillComing() async throws {
@@ -1794,9 +1810,69 @@ private let tasksText = """
         let mark = harness.page.mark
         harness.session.handleLink("#second-part")
         harness.session.handleLink("#Second-Part")
-        harness.session.handleLink("#nowhere")
         #expect(harness.page.events(since: mark) == [.heading(1), .heading(1)])
         #expect(harness.opened.isEmpty)
+    }
+
+    /// A link to a heading the document does not have says so, whether it was followed in this
+    /// document or from another one, before or after the first render.
+    @Test func aLinkToAMissingHeadingShowsANotice() throws {
+        let notice = RecordingPage.Event.notice("This document has no heading for that link.")
+        let harness = try Harness("# Intro\n\nText.\n")
+        defer { harness.cleanUp() }
+        harness.session.start()
+        harness.session.scrollToAnchor("nowhere")
+        harness.session.handle(.ready)
+        #expect(harness.page.events.last == notice)
+
+        let mark = harness.page.mark
+        harness.session.handleLink("#nowhere")
+        harness.session.scrollToAnchor("nowhere")
+        #expect(harness.page.events(since: mark) == [notice, notice])
+    }
+
+    /// As in a browser, `#` and `#top` (in any letter case) go to the top of the document: a jump,
+    /// so Back returns from it.
+    @Test(arguments: ["#", "#top", "#TOP"])
+    func aLinkToTheTopGoesThere(href: String) throws {
+        let harness = try Harness(Self.threeSections)
+        defer { harness.cleanUp() }
+        harness.open()
+        report(harness, 8, heading: 2)
+        let mark = harness.page.mark
+        harness.session.handleLink(href)
+        #expect(harness.page.events(since: mark) == [.edge(bottom: false)])
+        #expect(harness.session.canGoBack)
+    }
+
+    /// The same from another document's link, over the place this one was left at.
+    @Test func aLinkFromAnotherDocumentToTheTopGoesThere() throws {
+        let harness = try Harness(Self.threeSections, savedPosition: SavedPosition(line: 6, offset: 0))
+        defer { harness.cleanUp() }
+        harness.session.start()
+        harness.session.scrollToAnchor("top")
+        harness.session.handle(.ready)
+        #expect(harness.page.events.last == .edge(bottom: false))
+        #expect(!harness.session.canGoBack)
+    }
+
+    @Test func aHeadingNamedTopComesBeforeTheTopOfTheDocument() throws {
+        let harness = try Harness("# Intro\n\n## Top\n")
+        defer { harness.cleanUp() }
+        harness.open()
+        let mark = harness.page.mark
+        harness.session.handleLink("#top")
+        #expect(harness.page.events(since: mark) == [.heading(1)])
+    }
+
+    /// The page shows one notice at a time, and one about the file itself matters more.
+    @Test func aMissingHeadingDoesNotHideTheNoticeAboutTheFile() throws {
+        let harness = try Harness(Data([0x23, 0x20, 0xFF, 0x0A]))
+        defer { harness.cleanUp() }
+        harness.session.start()
+        harness.session.scrollToAnchor("nowhere")
+        harness.session.handle(.ready)
+        #expect(harness.page.events.last == .notice("This file is not valid UTF-8, so ticking is turned off."))
     }
 
     @Test func linkToAMarkdownFileGoesToOpen() throws {

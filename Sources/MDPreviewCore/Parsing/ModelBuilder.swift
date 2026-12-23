@@ -17,11 +17,12 @@ import CMD4C
 /// block resolved by its text takes the line of its opening fence instead.
 ///
 /// A block left without any, such as a thematic break or an empty item, is
-/// given one line past the later of the last text seen and its previous
-/// sibling; an empty table cell takes the line of the cell before it, or of
-/// its row. Open blocks around it that are still without a line take the
-/// same line, so a container never starts after its first child. That is an
-/// approximation: blank lines before such a block are not counted.
+/// given one line past the latest line known so far, whether from text or
+/// given to an earlier block in this way; an empty table cell takes the line
+/// of the cell before it, or of its row. Open blocks around it that are still
+/// without a line take the same line, so a container never starts after its first child. That is an
+/// approximation: blank lines before such a block are not counted. Lines
+/// never go down in document order, which the Mac app's page relies on.
 ///
 /// A task item comes from the detail md4c gives on entering a list item:
 /// md4c recognises the `[ ]`, `[x]` or `[X]` and reports the offset of its
@@ -113,7 +114,8 @@ final class ModelBuilder {
     /// emphasis, strong, strikethrough and link spans; see `maximumDepth`.
     private var containerDepth = 0
     private var nestingSpanDepth = 0
-    /// The line of the last pointer into the source md4c handed back.
+    /// The latest line known: that of the last pointer into the source md4c
+    /// handed back, or the one given to a block closed without any.
     private var lastLine = 0
     private var headings: [Heading] = []
     private var anchors = AnchorGenerator()
@@ -457,6 +459,7 @@ final class ModelBuilder {
         }
         if frame.line == 0, !frame.kind.isContainer {
             frame.line = fallbackLine(for: frame)
+            lastLine = max(lastLine, frame.line)
             resolveOpenBlocks(toLine: frame.line)
         }
         let kind: Block.Kind

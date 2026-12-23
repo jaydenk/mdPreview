@@ -161,25 +161,12 @@ struct HighlightTests {
 
     // MARK: Cache
 
-    @Test func cacheDropsTheOldestEntryPastItsLimit() {
-        var cache = HighlightCache(limit: 3)
-        for index in 0..<4 {
-            cache.insert([HighlightToken(kind: nil, text: "\(index)")], language: "swift", text: "code \(index)")
-        }
-        #expect(cache.tokens(language: "swift", text: "code 0") == nil)
-        #expect(cache.tokens(language: "swift", text: "code 1") != nil)
-        #expect(cache.tokens(language: "swift", text: "code 3") != nil)
-        #expect(cache.count == 3)
-    }
-
     @Test func cacheKeyIsTheLanguageTagAsWrittenPlusTheText() {
-        var cache = HighlightCache(limit: 10)
-        cache.insert([], language: "swift", text: "x")
-        #expect(cache.tokens(language: "swift", text: "x") != nil)
-        #expect(cache.tokens(language: "Swift", text: "x") == nil)
-        #expect(cache.tokens(language: "swift", text: "y") == nil)
-        cache.insert([HighlightToken(kind: nil, text: "x")], language: "swift", text: "x")
-        #expect(cache.count == 1)
+        let key = HighlightKey(language: "swift", text: "x")
+        #expect(key == HighlightKey(language: "swift", text: "x"))
+        #expect(key != HighlightKey(language: "Swift", text: "x"))
+        #expect(key != HighlightKey(language: "swift", text: "y"))
+        #expect(HighlightKey(language: "a", text: "bc") != HighlightKey(language: "ab", text: "c"))
     }
 
     // MARK: Store
@@ -237,6 +224,17 @@ struct HighlightTests {
         // The swift block is last, so the others have been dealt with by now.
         #expect(updates.count == 1)
         #expect(Array(store.known(for: blocks).keys) == [3])
+    }
+
+    /// The cache grows to hold the document shown, however many code blocks it has.
+    @MainActor @Test func everyBlockOfALongDocumentIsKept() async {
+        let engine = HeldEngine()
+        let store = HighlightStore(highlighter: engine.highlighter, timeout: Self.noDeadline)
+        let blocks = (0..<450).map { CodeBlock(language: "swift", text: "let value\($0) = \($0)\n") }
+        let updates = Updates()
+        store.request(blocks) { updates.count += 1 }
+        #expect(await updates.wait(for: blocks.count))
+        #expect(store.known(for: blocks).count == blocks.count)
     }
 
     /// The replacement is requested from inside the first update, so the first document's second

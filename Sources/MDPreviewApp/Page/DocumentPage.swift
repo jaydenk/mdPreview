@@ -92,6 +92,9 @@ public final class DocumentPage: NSObject, PageSink {
     var onTerminate: (() -> Void)?
     /// Called after new content is sent to the page (`apply(_:)`), once it is ready.
     var onApply: (() -> Void)?
+    /// Called when the page threw on a patch, so it no longer shows what its session thinks it does
+    /// and every later patch and click would go wrong: it must be recreated.
+    var onRefusePatch: (() -> Void)?
     /// The Markdown files dropped on the page (`DropPolicy.filesToOpen(on:)`), to be opened as
     /// documents. A drop of anything else never gets here, nor to WebKit.
     var onDropFiles: (([URL]) -> Void)?
@@ -129,7 +132,7 @@ public final class DocumentPage: NSObject, PageSink {
     private(set) var isReady = false
     private var loadRequested = false
     private var hasStartedLoading = false
-    private var queued: [(body: String, arguments: [String: Any])] = []
+    private var queued: [(body: String, arguments: [String: Any], onException: (@MainActor () -> Void)?)] = []
 
     /// `announce` asks VoiceOver to speak a notice or the remote-images bar's words
     /// (`liveAnnounce` in the app; a recorder in tests, so no test reaches the real accessibility
@@ -553,7 +556,7 @@ public final class DocumentPage: NSObject, PageSink {
             "firstTasks": patch.firstTasks,
             "firstHeadings": patch.firstHeadings,
             "revision": patch.revision,
-        ] as [String: Any]])
+        ] as [String: Any]], onException: { [weak self] in self?.onRefusePatch?() })
         if isReady { onApply?() }
     }
 
@@ -619,15 +622,18 @@ public final class DocumentPage: NSObject, PageSink {
 
     // MARK: Calls
 
-    private func call(_ body: String, _ arguments: [String: Any]) {
+    /// `onException` is called if the script throws, but not for other failures (the web content
+    /// process ending is reported by `onTerminate`).
+    private func call(_ body: String, _ arguments: [String: Any], onException: (@MainActor () -> Void)? = nil) {
         guard isReady else {
-            queued.append((body, arguments))
+            queued.append((body, arguments, onException))
             return
         }
         // The completion-handler form sends at once, so calls reach the page in the order made.
         webView.callAsyncJavaScript(body, arguments: arguments, in: nil, in: .page) { result in
             if case .failure(let error) = result {
                 Self.log.error("Page call failed: \(String(describing: error), privacy: .public)")
+                if (error as? WKError)?.code == .javaScriptExceptionOccurred { onException?() }
             }
         }
     }
@@ -658,7 +664,7 @@ public final class DocumentPage: NSObject, PageSink {
             isReady = true
             let pending = queued
             queued = []
-            for call in pending { self.call(call.body, call.arguments) }
+            for call in pending { self.call(call.body, call.arguments, onException: call.onException) }
         }
         onMessage?(decoded)
     }

@@ -17,6 +17,17 @@ import Testing
         #expect(ImageReference.classify("my%20pics/a%23b.png") == .local(path: "my pics/a#b.png"))
     }
 
+    /// The path as written comes first, since `?` and `#` can be in a file's name; the suffix is cut
+    /// before decoding, so an encoded one stays in the name.
+    @Test func aQueryOrFragmentGivesASecondPathWithoutIt() throws {
+        #expect(ImageReference.classify("a.png?raw=true") == .local(path: "a.png?raw=true", withoutSuffix: "a.png"))
+        #expect(ImageReference.classify("a%23b.png#x?y") == .local(path: "a#b.png#x?y", withoutSuffix: "a#b.png"))
+        #expect(ImageReference.classify("?raw=true") == .local(path: "?raw=true"))
+        let url = try #require(ImageReference.classify("a&b.png?raw=true").pageURL(allowRemote: false))
+        #expect(queryValue(url, "p") == "a&b.png?raw=true")
+        #expect(queryValue(url, "q") == "a&b.png")
+    }
+
     @Test func onlyHttpsIsRemote() {
         #expect(ImageReference.classify("https://h/a.png") == .remote(URL(string: "https://h/a.png")!))
         #expect(ImageReference.classify("HTTPS://h/a.png") == .remote(URL(string: "HTTPS://h/a.png")!))

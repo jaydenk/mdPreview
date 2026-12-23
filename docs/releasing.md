@@ -400,7 +400,7 @@ that is in `App/Info.plist`.
 
 1. Set `MARKETING_VERSION` in `App/project.yml` to the new version, `Arguments.version` in
    `Sources/MDPreviewTerminal/Arguments.swift` and the expectation in `ArgumentsTests.versionString` to the same, and
-   raise `CURRENT_PROJECT_VERSION` by one (0.1.0's was `1`, 0.2.0's is `2`): Sparkle offers an update only when its
+   raise `CURRENT_PROJECT_VERSION` by one (0.1.0's was `1`, 0.2.0's `2`, 0.2.1's is `3`): Sparkle offers an update only when its
    build is higher than the installed copy's. `Scripts/version.sh` prints the version and fails, naming the file, if
    they differ or the build is not a whole number, and `Scripts/release.sh` refuses, before building, a build that is
    not higher than the previous release tag's (the newest `v*` tag before the commit, its `App/project.yml` read with

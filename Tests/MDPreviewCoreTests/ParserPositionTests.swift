@@ -147,6 +147,47 @@ private func fixture(_ name: String) throws -> Data {
     #expect(outline(parse("***\n").blocks) == ["thematicBreak@1"])
 }
 
+/// An approximated line counts for what follows, also inside a list or quote opened after it: a page
+/// whose lines go down is refused by the Mac app's page.
+@Test func anApproximatedLineIsNotFollowedByAnEarlierOne() {
+    // The images have no alternative text, so nothing in them gives a line.
+    #expect(outline(parse("Intro\n\n![](a.png)\n\n![](b.png)\n\n- ![](c.png)\n\nLast words\n").blocks) == [
+        "paragraph@1", "paragraph@2", "paragraph@3", "list@4", "listItem@4", "paragraph@4", "paragraph@9",
+    ])
+    #expect(outline(parse("# Notes\n\n***\n\n***\n\n> ***\n\nLast words\n").blocks) == [
+        "heading@1", "thematicBreak@2", "thematicBreak@3", "blockQuote@4", "thematicBreak@4", "paragraph@9",
+    ])
+}
+
+/// Lines never go down in document order, whatever the document: random mixes of the pieces that
+/// give no line of their own with ones that do. The seed is fixed, so a failure repeats.
+@Test func linesNeverDecrease() {
+    let lines = [
+        "", "", "text", "# Heading", "#", "***", "- ", "- item", "  - nested", "1. ", "> ", "> quoted", "> #", "> - ",
+        "> ***", "- ***", "- #", "![](a.png)", "- ![](a.png)", "> ![](a.png)", "- [ ] task", "- [ ]", "```", "    code",
+        "| a | b |", "|---|---|", "| | |", "<div>", "</div>",
+    ]
+    var state: UInt64 = 0x0002_0001
+    func random(_ bound: Int) -> Int {
+        state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        return Int((state >> 33) % UInt64(bound))
+    }
+    func preorder(_ blocks: [Block]) -> [Int] { blocks.flatMap { [$0.line] + preorder($0.children) } }
+    var failures: [String] = []
+    for _ in 0..<5_000 {
+        let markdown = (0..<(2 + random(9))).map { _ in lines[random(lines.count)] + "\n" }.joined()
+        let document = parse(markdown)
+        let found = preorder(document.blocks)
+        let headings = document.headings.map(\.line)
+        if zip(found, found.dropFirst()).contains(where: >) || zip(headings, headings.dropFirst()).contains(where: >)
+            || found.contains(where: { $0 < 1 })
+        {
+            failures.append("\(markdown.debugDescription): \(found)")
+        }
+    }
+    #expect(failures.isEmpty, "\(failures.count) documents, such as \(failures.min { $0.count < $1.count } ?? "")")
+}
+
 @Test func crlfLines() {
     #expect(outline(parse("# A\r\n\r\ntext\r\n").blocks) == ["heading@1", "paragraph@3"])
 }

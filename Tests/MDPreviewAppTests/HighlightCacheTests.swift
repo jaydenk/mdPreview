@@ -118,15 +118,22 @@ final class EngineGate: Sendable {
         #expect(outcomes.count == 3)
     }
 
-    @Test func capacityEvictsTheOldest() async {
+    /// A block costs the bytes of its language and its code: 8, 8 and 10 here.
+    @Test func goingOverTheBudgetDropsTheOldest() async {
         let calls = Calls()
-        let cache = HighlightCache(highlighter: standInHighlighter(calls), capacity: 2)
+        let cache = HighlightCache(highlighter: standInHighlighter(calls), budget: 25)
         let outcomes = Outcomes()
         cache.request([key("one"), key("two"), key("three")], onOutcome: outcomes.callback)
         #expect(await outcomes.wait(for: 3))
         #expect(cache.tokens(for: key("one")) == nil)
         #expect(cache.tokens(for: key("two")) != nil)
         #expect(cache.tokens(for: key("three")) != nil)
+    }
+
+    /// So a document's own blocks can never push each other out: what is left after dropping (three
+    /// quarters of the budget) still holds the largest document highlighted.
+    @Test func theBudgetHoldsTheLargestDocumentHighlighted() {
+        #expect(HighlightCache.defaultBudget / 4 * 3 >= HighlightCache.maximumDocumentBytes)
     }
 
     @Test func outcomesArriveOnTheMainActorOncePerKeyPerRequest() async {
